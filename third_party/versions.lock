@@ -1,0 +1,8 @@
+# Versions used for the first macOS loopback development run.
+qt=6.8.2
+openssl=3.6.0
+cmake=4.3.4
+compiler=AppleClang 15.0.0 (clang-1500.0.40.1)
+xcode=15.0.1 (15A507)
+macos_sdk=14.0
+libwebrtc=pending
