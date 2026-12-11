@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QHostAddress>
 #include <QJsonObject>
 #include <QString>
 
@@ -45,6 +46,7 @@ struct Invitation {
     static Invitation parse(const QString &text);
 };
 
-int loopbackPort(const QString &endpoint);
+QHostAddress parseIpv4Address(const QString &text);
+bool isIpv4Endpoint(const QString &endpoint);
 
 } // namespace remote

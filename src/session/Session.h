@@ -6,6 +6,7 @@
 #include <QDeadlineTimer>
 #include <QLockFile>
 #include <QObject>
+#include <QStringList>
 #include <QTimer>
 
 class QWebSocket;
@@ -45,6 +46,8 @@ public:
 
     bool startListening(int port);
     Q_INVOKABLE void startListening() { startListening(47821); }
+    Q_INVOKABLE bool startListening(const QString &address, int port = 47821);
+    Q_INVOKABLE QStringList listenAddresses() const;
     Q_INVOKABLE void stopListening();
     Q_INVOKABLE void createInvitation();
     Q_INVOKABLE void connectTo(const QString &endpoint, const QString &invitation);

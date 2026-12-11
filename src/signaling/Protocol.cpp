@@ -79,20 +79,31 @@ Invitation Invitation::parse(const QString &text)
                           field(message, "tls_pin", PinBytes, PinBytes),
                           field(message, "host_id", PinBytes, PinBytes),
                           field(message, "token", TokenBytes, TokenBytes)};
-    if (!loopbackPort(invitation.endpoint) || invitation.tlsPin.isEmpty() ||
+    if (!isIpv4Endpoint(invitation.endpoint) || invitation.tlsPin.isEmpty() ||
         invitation.hostId.isEmpty() || invitation.token.isEmpty())
         return {};
     return invitation;
 }
 
-int loopbackPort(const QString &endpoint)
+QHostAddress parseIpv4Address(const QString &text)
 {
+    const QHostAddress address(text);
+    if (address.protocol() != QAbstractSocket::IPv4Protocol || address.toString() != text)
+        return {};
+    const auto firstOctet = address.toIPv4Address() >> 24;
+    return firstOctet > 0 && firstOctet < 224 ? address : QHostAddress{};
+}
+
+bool isIpv4Endpoint(const QString &endpoint)
+{
+    if (endpoint.size() > 21)
+        return false;
     const auto parts = endpoint.split(u':');
-    if (parts.size() != 2 || parts[0] != "127.0.0.1")
-        return 0;
+    if (parts.size() != 2 || parseIpv4Address(parts[0]).isNull())
+        return false;
     bool ok = false;
     const int port = parts[1].toInt(&ok);
-    return ok && port > 0 && port <= 65535 && QString::number(port) == parts[1] ? port : 0;
+    return ok && port > 0 && port <= 65535 && QString::number(port) == parts[1];
 }
 
 } // namespace remote

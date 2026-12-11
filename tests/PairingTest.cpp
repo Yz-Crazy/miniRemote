@@ -3,8 +3,10 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QNetworkProxy>
 #include <QSignalSpy>
 #include <QSslConfiguration>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <QWebSocket>
@@ -16,6 +18,8 @@ class PairingTest : public QObject {
 
 private slots:
     void initTestCase();
+    void invalidEndpointsAndWildcardListenerAreRejected();
+    void lanPairingRequiresPinAndApprovalAndSurvivesAddressChange();
     void approvalPersistsAndReconnectStillRequiresApproval();
     void approvedPairingRecoversWhenViewerTrustWriteFails();
     void replacedInviteAndReplayedTokenCannotPairAnotherViewer();
@@ -29,6 +33,102 @@ void PairingTest::initTestCase()
 {
     QVERIFY(QSslSocket::supportsSsl());
     qInfo() << "TLS" << QSslSocket::activeBackend() << QSslSocket::sslLibraryVersionString();
+}
+
+void PairingTest::invalidEndpointsAndWildcardListenerAreRejected()
+{
+    QTemporaryDir data;
+    QVERIFY(data.isValid());
+    Session host(Session::Host, data.filePath("host"));
+    Session viewer(Session::Viewer, data.filePath("viewer"));
+    QVERIFY(host.ready());
+    QVERIFY(viewer.ready());
+    QCOMPARE(host.listenAddresses().constFirst(), QStringLiteral("127.0.0.1"));
+    QVERIFY(!host.startListening("0.0.0.0", 0));
+    QVERIFY(!host.startListening("127.0.0.2", 0));
+    QVERIFY(!host.listening());
+
+    const QStringList endpoints{
+        "localhost:47821", "[::1]:47821", "2130706433:47821", "127.1:47821",
+        "0.0.0.0:47821", "224.0.0.1:47821", "255.255.255.255:47821",
+        "192.168.1.2:04821", "192.168.1.2:0", "192.168.1.2:65536",
+        "192.168.1.2:47821/", "192.168.1.2:47821@127.0.0.1"
+    };
+    for (const auto &endpoint : endpoints) {
+        QVERIFY2(!isIpv4Endpoint(endpoint), qPrintable(endpoint));
+        viewer.connectTo(endpoint, {});
+        QCOMPARE(viewer.state(), Session::Idle);
+        QVERIFY(viewer.endpoint().isEmpty());
+    }
+    QVERIFY(isIpv4Endpoint("127.0.0.1:1"));
+    QVERIFY(isIpv4Endpoint("192.168.1.2:65535"));
+}
+
+void PairingTest::lanPairingRequiresPinAndApprovalAndSurvivesAddressChange()
+{
+    QTemporaryDir data;
+    QVERIFY(data.isValid());
+    Session host(Session::Host, data.filePath("host"));
+    Session viewer(Session::Viewer, data.filePath("viewer"));
+    QVERIFY2(host.ready(), qPrintable(host.status()));
+    QVERIFY2(viewer.ready(), qPrintable(viewer.status()));
+    const auto addresses = host.listenAddresses();
+    if (addresses.size() < 2)
+        QSKIP("A non-loopback IPv4 interface is required.");
+    const auto address = addresses[1];
+    QVERIFY2(host.startListening(address, 0), qPrintable(host.status()));
+    const auto endpoint = host.endpoint();
+    QVERIFY(endpoint.startsWith(address + ':'));
+
+    QTcpSocket loopbackProbe;
+    loopbackProbe.setProxy(QNetworkProxy::NoProxy);
+    const auto port = endpoint.section(u':', 1).toUShort();
+    loopbackProbe.connectToHost(QHostAddress::LocalHost, port);
+    QVERIFY(!loopbackProbe.waitForConnected(1000));
+    QCOMPARE(loopbackProbe.error(), QAbstractSocket::ConnectionRefusedError);
+
+    host.createInvitation();
+    const auto invite = Invitation::parse(host.invitation());
+    QCOMPARE(invite.endpoint, endpoint);
+    auto badInvite = invite;
+    badInvite.endpoint = QString("127.0.0.1:%1").arg(port);
+    viewer.connectTo(endpoint, badInvite.text());
+    QCOMPARE(viewer.state(), Session::Idle);
+    QVERIFY(viewer.endpoint().isEmpty());
+    badInvite = invite;
+    badInvite.tlsPin[0] = char(quint8(invite.tlsPin.at(0)) ^ 1);
+    viewer.connectTo(endpoint, badInvite.text());
+    QTRY_COMPARE(viewer.state(), Session::Idle);
+    QVERIFY(viewer.status().contains("TLS"));
+    QCOMPARE(host.state(), Session::Idle);
+    QVERIFY(!host.paired());
+
+    viewer.connectTo(endpoint, invite.text());
+    QTRY_VERIFY2(host.state() == Session::Waiting, qPrintable(host.status() + ' ' + viewer.status()));
+    QCOMPARE(viewer.state(), Session::Waiting);
+    QVERIFY(!host.paired());
+    QVERIFY(!viewer.paired());
+    host.deny();
+    QTRY_COMPARE(viewer.state(), Session::Idle);
+    QVERIFY(!host.paired());
+    QVERIFY(!viewer.paired());
+
+    viewer.connectTo(endpoint, invite.text());
+    QTRY_COMPARE(host.state(), Session::Waiting);
+    host.approve();
+    QTRY_COMPARE(viewer.state(), Session::Connected);
+    QVERIFY(host.paired());
+    QVERIFY(viewer.paired());
+    QVERIFY(host.invitation().isEmpty());
+
+    host.stopListening();
+    QTRY_COMPARE(viewer.state(), Session::Idle);
+    QVERIFY2(host.startListening(0), qPrintable(host.status()));
+    viewer.connectTo(host.endpoint(), {});
+    QTRY_COMPARE(host.state(), Session::Waiting);
+    QCOMPARE(viewer.state(), Session::Waiting);
+    host.approve();
+    QTRY_COMPARE(viewer.state(), Session::Connected);
 }
 
 void PairingTest::approvalPersistsAndReconnectStillRequiresApproval()

@@ -46,7 +46,7 @@ ApplicationWindow {
                 font.weight: Font.DemiBold
             }
             Label {
-                text: qsTr("本机配对开发版 · 仅验证设备身份和会话批准")
+                text: qsTr("配对开发版 · 仅验证设备身份和会话批准")
                 color: Theme.muted
             }
         }

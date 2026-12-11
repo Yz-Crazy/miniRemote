@@ -2,7 +2,8 @@
 
 #include <QDir>
 #include <QFile>
-#include <QHostAddress>
+#include <QNetworkInterface>
+#include <QNetworkProxy>
 #include <QSslConfiguration>
 #include <QSslError>
 #include <QUrl>
@@ -125,11 +126,43 @@ bool Session::savePeer(const QByteArray &key, const QByteArray &pin)
     return true;
 }
 
+QStringList Session::listenAddresses() const
+{
+    QStringList addresses;
+    for (const auto &interface : QNetworkInterface::allInterfaces()) {
+        if (!interface.flags().testFlag(QNetworkInterface::IsUp) ||
+            interface.flags().testFlag(QNetworkInterface::IsLoopBack))
+            continue;
+        for (const auto &entry : interface.addressEntries()) {
+            const auto ip = entry.ip();
+            if (ip.protocol() != QAbstractSocket::IPv4Protocol || ip.isLoopback())
+                continue;
+            const auto address = ip.toString();
+            if (!parseIpv4Address(address).isNull())
+                addresses.append(address);
+        }
+    }
+    addresses.removeDuplicates();
+    addresses.sort();
+    addresses.prepend("127.0.0.1");
+    return addresses;
+}
+
 bool Session::startListening(int port)
+{
+    return startListening("127.0.0.1", port);
+}
+
+bool Session::startListening(const QString &address, int port)
 {
     if (!ready_ || role_ != Host || listening() || port < 0 || port > 65535)
         return false;
+    if (!listenAddresses().contains(address)) {
+        transition(Idle, tr("此 IPv4 地址当前不可用，请重新选择监听地址。"));
+        return false;
+    }
     auto *server = new QWebSocketServer("miniRemote", QWebSocketServer::SecureMode, this);
+    server->setProxy(QNetworkProxy::NoProxy);
     auto config = QSslConfiguration::defaultConfiguration();
     config.setProtocol(QSsl::TlsV1_2OrLater);
     config.setLocalCertificate(tls_.certificate);
@@ -138,16 +171,16 @@ bool Session::startListening(int port)
     server->setSslConfiguration(config);
     server->setHandshakeTimeout(HandshakeMs);
     server->setMaxPendingConnections(1);
-    if (!server->listen(QHostAddress::LocalHost, quint16(port))) {
+    if (!server->listen(QHostAddress(address), quint16(port))) {
         const auto error = server->errorString();
         server->deleteLater();
-        transition(Idle, tr("无法在本机端口 %1 开始监听。%2").arg(port).arg(error));
+        transition(Idle, tr("无法在 %1:%2 开始监听。%3").arg(address).arg(port).arg(error));
         return false;
     }
     server_ = server;
-    endpoint_ = QString("127.0.0.1:%1").arg(server_->serverPort());
+    endpoint_ = QString("%1:%2").arg(address).arg(server_->serverPort());
     connect(server_, &QWebSocketServer::newConnection, this, &Session::acceptConnections);
-    transition(Idle, tr("本机监听已开启。"));
+    transition(Idle, tr("监听已开启。"));
     return true;
 }
 
@@ -189,7 +222,7 @@ void Session::acceptConnections()
 {
     while (server_ && server_->hasPendingConnections()) {
         auto *socket = server_->nextPendingConnection();
-        if (socket_ || socket->peerAddress() != QHostAddress::LocalHost || (!paired() && invitation().isEmpty())) {
+        if (socket_ || (!paired() && invitation().isEmpty())) {
             socket->abort();
             socket->deleteLater();
             continue;
@@ -218,8 +251,8 @@ void Session::connectTo(const QString &endpoint, const QString &invitationText)
     if (!ready_ || role_ != Viewer || state_ != Idle)
         return;
     const auto address = endpoint.trimmed();
-    if (!loopbackPort(address)) {
-        transition(Idle, tr("请输入本机端点，例如 127.0.0.1:47821。"));
+    if (!isIpv4Endpoint(address)) {
+        transition(Idle, tr("请输入被控端显示的 IPv4 地址和端口。"));
         return;
     }
     if (paired()) {
@@ -236,6 +269,7 @@ void Session::connectTo(const QString &endpoint, const QString &invitationText)
         expectedHostId_ = invite.hostId;
     }
     auto *socket = new QWebSocket;
+    socket->setProxy(QNetworkProxy::NoProxy);
     attach(socket);
     auto config = QSslConfiguration::defaultConfiguration();
     config.setProtocol(QSsl::TlsV1_2OrLater);
@@ -246,6 +280,9 @@ void Session::connectTo(const QString &endpoint, const QString &invitationText)
             return;
         const auto cert = socket->sslConfiguration().peerCertificate();
         for (const auto &error : errors) {
+            // The pinned certificate stays valid when the host moves to another IPv4 address.
+            if (error.error() == QSslError::HostNameMismatch)
+                continue;
             if (error.certificate() != cert ||
                 (error.error() != QSslError::SelfSignedCertificate &&
                  error.error() != QSslError::CertificateUntrusted))

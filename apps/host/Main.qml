@@ -38,7 +38,7 @@ ApplicationWindow {
                 font.weight: Font.DemiBold
             }
             Label {
-                text: qsTr("本机配对开发版 · 仅验证设备身份和会话批准")
+                text: qsTr("配对开发版 · 仅验证设备身份和会话批准")
                 color: Theme.muted
             }
         }
@@ -61,20 +61,40 @@ ApplicationWindow {
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.minimumHeight: 34
+                    ComboBox {
+                        id: bindAddress
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("监听 IPv4 地址")
+                        visible: !window.session.listening
+                        enabled: window.session.ready
+                        model: window.session.listenAddresses()
+                        Connections {
+                            target: bindAddress.popup
+                            function onAboutToShow() {
+                                const addresses = window.session.listenAddresses()
+                                if (addresses.join(",") !== bindAddress.model.join(",")) {
+                                    const selected = bindAddress.currentText
+                                    bindAddress.model = addresses
+                                    bindAddress.currentIndex = Math.max(0, bindAddress.find(selected))
+                                }
+                            }
+                        }
+                    }
                     Label {
                         Layout.fillWidth: true
-                        text: window.session.listening ? window.session.endpoint : qsTr("本机监听")
+                        visible: window.session.listening
+                        text: window.session.endpoint
                         color: Theme.text
                         font.pixelSize: 18
                         font.weight: Font.DemiBold
-                        font.family: window.session.listening ? window.monospaceFamily : Qt.application.font.family
+                        font.family: window.monospaceFamily
                     }
                     Button {
                         text: window.session.listening ? qsTr("关闭监听") : qsTr("开启监听")
                         enabled: window.session.ready
                         highlighted: !window.session.listening
                         onClicked: window.session.listening ? window.session.stopListening()
-                                                           : window.session.startListening()
+                                                           : window.session.startListening(bindAddress.currentText)
                     }
                 }
 
@@ -96,7 +116,7 @@ ApplicationWindow {
                     TextField {
                         id: invitationField
                         Layout.fillWidth: true
-                        Accessible.name: qsTr("本机配对邀请")
+                        Accessible.name: qsTr("首次配对邀请")
                         placeholderText: qsTr("一次性邀请")
                         text: window.session.invitation
                         readOnly: true
