@@ -4,6 +4,8 @@
 #include <QIODevice>
 #include <QJsonDocument>
 #include <QMessageAuthenticationCode>
+#include <QRegularExpression>
+#include <openssl/evp.h>
 
 namespace remote {
 
@@ -79,6 +81,27 @@ bool isDeviceId(const QString &id)
             return false;
     }
     return true;
+}
+
+bool isCustomCode(const QString &code)
+{
+    static const QRegularExpression pattern(QStringLiteral("\\A(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{8,16}\\z"));
+    return pattern.match(code).hasMatch();
+}
+
+QByteArray verificationKey(const QString &deviceId, const QString &code)
+{
+    if (!isDeviceId(deviceId))
+        return {};
+    if (!isCustomCode(code) && field({{"code", code}}, "code", PasswordBytes, PasswordBytes).isEmpty())
+        return {};
+    const auto input = code.toLatin1();
+    const auto salt = QByteArray("miniRemote/verification/v3/") + deviceId.toLatin1();
+    QByteArray key(PinBytes, Qt::Uninitialized);
+    return EVP_PBE_scrypt(input.constData(), input.size(),
+                          reinterpret_cast<const unsigned char *>(salt.constData()), salt.size(),
+                          65'536, 8, 1, 80 * 1024 * 1024,
+                          reinterpret_cast<unsigned char *>(key.data()), key.size()) == 1 ? key : QByteArray{};
 }
 
 QByteArray discoveryProof(const QByteArray &password, const QString &id, const QByteArray &nonce,

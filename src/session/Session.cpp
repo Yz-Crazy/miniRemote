@@ -2,17 +2,20 @@
 
 #include "media/PreviewCodec.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QJsonDocument>
 #include <QNetworkDatagram>
 #include <QNetworkInterface>
 #include <QNetworkProxy>
-#include <QRandomGenerator>
 #include <QSslConfiguration>
 #include <QSslError>
 #include <QUrl>
 #include <QWebSocket>
 #include <QWebSocketServer>
+#include <QtEndian>
+#include <limits>
 
 namespace remote {
 namespace {
@@ -25,9 +28,10 @@ constexpr int HeartbeatTimeoutMs = 2'000;
 
 } // namespace
 
-Session::Session(Role role, const QString &directory, QObject *parent, int passwordLifetimeMs)
+Session::Session(Role role, const QString &directory, QObject *parent, int refreshHourMs)
     : QObject(parent), role_(role),
-      lock_(QDir(directory).filePath("instance.lock")), passwordLifetimeMs_(passwordLifetimeMs)
+      lock_(QDir(directory).filePath("instance.lock")),
+      verificationPath_(QDir(directory).filePath("verification.json")), refreshHourMs_(refreshHourMs)
 {
     const auto permissions = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
     if (!QDir().mkpath(directory) || !QFile::setPermissions(directory, permissions) || !lock_.tryLock(0)) {
@@ -42,8 +46,18 @@ Session::Session(Role role, const QString &directory, QObject *parent, int passw
         status_ = tr("无法加载本地设备身份或 TLS 配置。");
         return;
     }
+    if (role_ == Host) {
+        const auto digest = fingerprint(identity_.publicKey);
+        deviceId_ = QString::number(100'000'000 + qFromBigEndian<quint64>(digest.constData()) % 900'000'000);
+        if (!loadVerification() ||
+            ((verification_.temporaryKey.isEmpty() || verification_.refreshAfterSession || refreshRemainingMs() == 0) &&
+             !renewPassword())) {
+            status_ = tr("无法读取或保存本机验证码设置。");
+            return;
+        }
+    }
     ready_ = true;
-    status_ = role_ == Host ? tr("监听已关闭。") : tr("等待连接。");
+    status_ = role_ == Host ? tr("远程协助已关闭。") : tr("等待连接。");
 
     discovery_.setProxy(QNetworkProxy::NoProxy);
     if (role_ == Host)
@@ -55,17 +69,22 @@ Session::Session(Role role, const QString &directory, QObject *parent, int passw
     passwordTimer_.setSingleShot(true);
     passwordTimer_.setTimerType(Qt::PreciseTimer);
     connect(&passwordTimer_, &QTimer::timeout, this, [this] {
-        clearPassword();
-        if (state_ == Verifying)
-            finish(tr("临时密码已过期，已尝试更新。"), "denied");
-        else if (listening())
-            refreshPassword();
+        if (refreshRemainingMs() == 0) {
+            if (!renewPassword()) {
+                transition(state_, tr("无法自动刷新临时验证码，请检查设置目录权限。"));
+                return;
+            }
+            emit changed();
+        }
+        scheduleRefresh();
     });
+    if (role_ == Host)
+        scheduleRefresh();
     phaseTimer_.setSingleShot(true);
     phaseTimer_.setTimerType(Qt::PreciseTimer);
     connect(&phaseTimer_, &QTimer::timeout, this, [this] {
         if (!discoveryNonce_.isEmpty())
-            finish(tr("未找到可连接的设备，请检查 ID、临时密码和局域网。"));
+            finish(tr("未找到可连接的设备，请检查 ID、验证码和局域网。"));
         else
             finish(tr("设备连接验证超时。"), "close");
     });
@@ -97,7 +116,7 @@ Session::~Session()
 
 QString Session::temporaryPassword() const
 {
-    return password_.isEmpty() || passwordDeadline_.hasExpired() ? QString{} : encode(password_);
+    return verification_.temporaryKey.isEmpty() || refreshRemainingMs() == 0 ? QString{} : verification_.temporaryCode;
 }
 
 QString Session::localId() const
@@ -191,12 +210,10 @@ bool Session::startListening(const QString &address, int port)
         transition(Idle, tr("无法开启设备发现（UDP %1）。%2").arg(DiscoveryPort).arg(discovery_.errorString()));
         return false;
     }
-    if (deviceId_.isEmpty())
-        deviceId_ = QString::number(QRandomGenerator::system()->bounded(100'000'000u, 1'000'000'000u));
     server_ = server;
     endpoint_ = QString("%1:%2").arg(address).arg(server_->serverPort());
     connect(server_, &QWebSocketServer::newConnection, this, &Session::acceptConnections);
-    refreshPassword();
+    transition(Idle, tr("已允许远程协助。"));
     return true;
 }
 
@@ -210,32 +227,147 @@ void Session::stopListening()
     server->deleteLater();
     endpoint_.clear();
     discovery_.close();
-    clearPassword();
-    finish(tr("监听已关闭。"), "close");
+    finish(tr("远程协助已关闭。"), "close");
 }
 
 void Session::refreshPassword()
 {
-    if (!listening() || state_ != Idle)
+    if (!ready_ || role_ != Host || state_ != Idle)
         return;
-    transition(Idle, renewPassword() ? tr("监听已开启，临时密码有效期 5 分钟。") : tr("无法生成临时密码。"));
+    if (!renewPassword()) {
+        transition(Idle, tr("无法刷新临时验证码。"));
+        return;
+    }
+    scheduleRefresh();
+    transition(Idle, tr("已刷新临时验证码。"));
+}
+
+bool Session::setVerificationMode(VerificationMode mode)
+{
+    if (!ready_ || role_ != Host || state_ != Idle || mode < RandomOnly || mode > EitherCode)
+        return false;
+    if (verification_.mode == mode)
+        return true;
+    if (mode != RandomOnly && !customPasswordSet()) {
+        transition(Idle, tr("请先设置自定义验证码。"));
+        return false;
+    }
+    auto settings = verification_;
+    settings.mode = mode;
+    if (!saveVerification(settings)) {
+        transition(Idle, tr("无法保存验证方式。"));
+        return false;
+    }
+    emit changed();
+    return true;
+}
+
+bool Session::setRefreshPolicy(RefreshPolicy policy)
+{
+    if (!ready_ || role_ != Host || state_ != Idle ||
+        (policy != EachSessionEnd && policy != RefreshOff && policy != Hourly &&
+         policy != Every12Hours && policy != Every24Hours))
+        return false;
+    if (verification_.policy == policy)
+        return true;
+    auto settings = verification_;
+    settings.policy = policy;
+    if (!saveVerification(settings)) {
+        transition(Idle, tr("无法保存自动刷新设置。"));
+        return false;
+    }
+    scheduleRefresh();
+    emit changed();
+    return true;
+}
+
+bool Session::setCustomPassword(const QString &code)
+{
+    if (!ready_ || role_ != Host || state_ != Idle || !isCustomCode(code))
+        return false;
+    auto settings = verification_;
+    settings.customKey = verificationKey(deviceId_, code);
+    if (settings.customKey.isEmpty() || !saveVerification(settings)) {
+        transition(Idle, tr("无法保存自定义验证码。"));
+        return false;
+    }
+    transition(Idle, tr("已保存自定义验证码。"));
+    return true;
+}
+
+bool Session::loadVerification()
+{
+    QFile file(verificationPath_);
+    if (!file.exists())
+        return true;
+    if (!file.open(QIODevice::ReadOnly) || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+        return false;
+    const auto object = QJsonDocument::fromJson(file.read(4096)).object();
+    const auto mode = object.value("mode").toInt(-1);
+    const auto policy = object.value("refresh_policy").toInt(-2);
+    const auto code = object.value("temporary_code").toString();
+    const auto generatedAt = object.value("generated_at_ms").toInteger();
+    const auto customKey = field(object, "custom_key", PinBytes, PinBytes);
+    if (!file.atEnd() || object.value("version").toInt() != 1 || mode < RandomOnly || mode > EitherCode ||
+        (policy != EachSessionEnd && policy != RefreshOff && policy != Hourly &&
+         policy != Every12Hours && policy != Every24Hours) || generatedAt <= 0 ||
+        (customKey.isEmpty() && (mode != RandomOnly || !object.value("custom_key").toString().isEmpty())) ||
+        field({{"code", code}}, "code", PasswordBytes, PasswordBytes).isEmpty())
+        return false;
+    auto temporaryKey = verificationKey(deviceId_, code);
+    if (temporaryKey.isEmpty())
+        return false;
+    verification_ = {VerificationMode(mode), RefreshPolicy(policy), code, temporaryKey, customKey, generatedAt,
+                     object.value("refresh_after_session").toBool()};
+    return true;
+}
+
+bool Session::saveVerification(VerificationSettings settings)
+{
+    const QJsonObject object{{"version", 1}, {"mode", settings.mode}, {"refresh_policy", settings.policy},
+                             {"temporary_code", settings.temporaryCode}, {"custom_key", encode(settings.customKey)},
+                             {"generated_at_ms", settings.generatedAt}, {"refresh_after_session", settings.refreshAfterSession}};
+    if (!savePrivateFile(verificationPath_, QJsonDocument(object).toJson(QJsonDocument::Compact)))
+        return false;
+    verification_ = std::move(settings);
+    return true;
 }
 
 bool Session::renewPassword()
 {
-    clearPassword();
-    password_ = randomBytes(PasswordBytes);
-    if (password_.isEmpty())
-        return false;
-    passwordDeadline_.setRemainingTime(passwordLifetimeMs_, Qt::PreciseTimer);
-    passwordTimer_.start(passwordLifetimeMs_);
-    return true;
+    auto settings = verification_;
+    settings.temporaryCode = encode(randomBytes(PasswordBytes));
+    settings.temporaryKey = verificationKey(deviceId_, settings.temporaryCode);
+    settings.generatedAt = QDateTime::currentMSecsSinceEpoch();
+    settings.refreshAfterSession = false;
+    return !settings.temporaryKey.isEmpty() && saveVerification(settings);
 }
 
-void Session::clearPassword()
+qint64 Session::refreshRemainingMs() const
+{
+    if (verification_.policy <= RefreshOff)
+        return -1;
+    const auto interval = qint64(verification_.policy) * refreshHourMs_;
+    const auto elapsed = QDateTime::currentMSecsSinceEpoch() - verification_.generatedAt;
+    return interval - qBound(qint64(0), elapsed, interval);
+}
+
+void Session::scheduleRefresh()
 {
     passwordTimer_.stop();
-    password_.clear();
+    const auto remaining = refreshRemainingMs();
+    if (remaining >= 0)
+        passwordTimer_.start(int(qBound(qint64(1), remaining, qint64(std::numeric_limits<int>::max()))));
+}
+
+QList<QByteArray> Session::activeVerificationKeys() const
+{
+    QList<QByteArray> keys;
+    if (verification_.mode != CustomOnly && !verification_.temporaryKey.isEmpty() && refreshRemainingMs() != 0)
+        keys.append(verification_.temporaryKey);
+    if (verification_.mode != RandomOnly && !verification_.customKey.isEmpty())
+        keys.append(verification_.customKey);
+    return keys;
 }
 
 void Session::answerDiscovery()
@@ -244,7 +376,7 @@ void Session::answerDiscovery()
         const auto datagram = discovery_.receiveDatagram(MaxDiscoveryBytes + 1);
         const auto source = datagram.senderAddress();
         const auto destination = datagram.destinationAddress();
-        if (state_ != Idle || password_.isEmpty() || passwordDeadline_.hasExpired() ||
+        if (state_ != Idle ||
             datagram.data().size() > MaxDiscoveryBytes || datagram.senderPort() <= 0 ||
             parseIpv4Address(source.toString()).isNull() || source.isLoopback() != listenAddress_.isLoopback())
             continue;
@@ -257,15 +389,20 @@ void Session::answerDiscovery()
             continue;
         const auto query = readMessage(QString::fromUtf8(datagram.data()));
         const auto nonce = field(query, "nonce", NonceBytes, NonceBytes);
-        if (query.value("type") != "discover" || query.value("device_id") != deviceId_ || nonce.isEmpty() ||
-            !sameSecret(field(query, "proof", PinBytes, PinBytes), discoveryProof(password_, deviceId_, nonce)))
+        const auto proof = field(query, "proof", PinBytes, PinBytes);
+        if (query.value("type") != "discover" || query.value("device_id") != deviceId_ || nonce.isEmpty() || proof.isEmpty())
             continue;
-        const auto pin = fingerprint(tls_.certificate.toDer());
-        const auto hostId = fingerprint(identity_.publicKey);
-        const auto reply = writeMessage({{"type", "offer"}, {"device_id", deviceId_}, {"nonce", encode(nonce)},
-                                        {"endpoint", endpoint_}, {"tls_pin", encode(pin)}, {"host_id", encode(hostId)},
-                                        {"proof", encode(discoveryProof(password_, deviceId_, nonce, endpoint_, pin, hostId))}});
-        discovery_.writeDatagram(reply.toUtf8(), source, quint16(datagram.senderPort()));
+        for (const auto &key : activeVerificationKeys()) {
+            if (!sameSecret(proof, discoveryProof(key, deviceId_, nonce)))
+                continue;
+            const auto pin = fingerprint(tls_.certificate.toDer());
+            const auto hostId = fingerprint(identity_.publicKey);
+            const auto reply = writeMessage({{"type", "offer"}, {"device_id", deviceId_}, {"nonce", encode(nonce)},
+                                            {"endpoint", endpoint_}, {"tls_pin", encode(pin)}, {"host_id", encode(hostId)},
+                                            {"proof", encode(discoveryProof(key, deviceId_, nonce, endpoint_, pin, hostId))}});
+            discovery_.writeDatagram(reply.toUtf8(), source, quint16(datagram.senderPort()));
+            break;
+        }
     }
 }
 
@@ -273,7 +410,7 @@ void Session::acceptConnections()
 {
     while (server_ && server_->hasPendingConnections()) {
         auto *socket = server_->nextPendingConnection();
-        if (socket_ || password_.isEmpty() || passwordDeadline_.hasExpired()) {
+        if (socket_ || activeVerificationKeys().isEmpty()) {
             socket->abort();
             socket->deleteLater();
             continue;
@@ -302,9 +439,9 @@ void Session::connectTo(const QString &deviceId, const QString &password)
     if (!ready_ || role_ != Viewer || state_ != Idle)
         return;
     const auto id = deviceId.trimmed();
-    const auto secret = field({{"password", password.trimmed()}}, "password", PasswordBytes, PasswordBytes);
-    if (!isDeviceId(id) || secret.isEmpty()) {
-        transition(Idle, tr("请输入被控端显示的 9 位设备 ID 和完整临时密码。"));
+    const auto secret = verificationKey(id, password.trimmed());
+    if (secret.isEmpty()) {
+        transition(Idle, tr("请输入被控端的 9 位设备 ID 和有效验证码。"));
         return;
     }
     const auto nonce = randomBytes(NonceBytes);
@@ -327,7 +464,7 @@ void Session::connectTo(const QString &deviceId, const QString &password)
         }
     }
     targetId_ = id;
-    password_ = secret;
+    viewerVerificationKey_ = secret;
     discoveryNonce_ = nonce;
     phaseTimer_.start(DiscoveryMs);
     discoveryTimer_.start();
@@ -340,7 +477,7 @@ void Session::sendDiscovery()
     if (discoveryNonce_.isEmpty())
         return;
     const auto query = writeMessage({{"type", "discover"}, {"device_id", targetId_}, {"nonce", encode(discoveryNonce_)},
-                                     {"proof", encode(discoveryProof(password_, targetId_, discoveryNonce_))}}).toUtf8();
+                                     {"proof", encode(discoveryProof(viewerVerificationKey_, targetId_, discoveryNonce_))}}).toUtf8();
     for (const auto &target : discoveryTargets_)
         discovery_.writeDatagram(query, target, DiscoveryPort);
 }
@@ -360,7 +497,7 @@ void Session::receiveDiscovery()
             !isIpv4Endpoint(address) || address.section(u':', 0, 0) != datagram.senderAddress().toString() ||
             pin.isEmpty() || hostId.isEmpty() ||
             !sameSecret(field(offer, "proof", PinBytes, PinBytes),
-                        discoveryProof(password_, targetId_, discoveryNonce_, address, pin, hostId)))
+                        discoveryProof(viewerVerificationKey_, targetId_, discoveryNonce_, address, pin, hostId)))
             continue;
         discoveryTimer_.stop();
         discovery_.close();
@@ -436,7 +573,7 @@ void Session::attach(QWebSocket *socket)
         if (socket_ != socket)
             return;
         finish(error == QAbstractSocket::SslHandshakeFailedError
-               ? tr("TLS 握手失败，请重新核对被控端设备 ID 和临时密码。")
+               ? tr("TLS 握手失败，请重新核对被控端设备 ID 和验证码。")
                : tr("连接失败，请确认被控端正在监听。"));
     });
 }
@@ -464,7 +601,7 @@ void Session::receive(const QString &text)
     } else if (role_ == Viewer && state_ == Waiting && type == "approve") {
         receiveAuthorization(message);
     } else if (role_ == Viewer && state_ == Waiting && type == "denied") {
-        finish(tr("被控端拒绝连接，请检查临时密码后重试。"));
+        finish(tr("被控端拒绝连接，请检查验证码后重试。"));
     } else if (state_ == Connected && type == "heartbeat" && !heartbeatDeadline_.hasExpired()) {
         refreshHeartbeat();
     } else if (role_ == Host && state_ == Connected && previewEnabled_ && !heartbeatDeadline_.hasExpired() &&
@@ -543,8 +680,8 @@ void Session::receiveHello(const QJsonObject &message)
     auto request = transcript_.message("request");
     request.insert("viewer_nonce", encode(transcript_.viewerNonce));
     request.insert("viewer_key", encode(transcript_.viewerKey));
-    request.insert("proof", encode(transcript_.passwordProof(password_)));
-    clearPassword();
+    request.insert("proof", encode(transcript_.passwordProof(viewerVerificationKey_)));
+    viewerVerificationKey_.clear();
     if (transcript_.viewerNonce.isEmpty() || !sendSigned(request, "request")) {
         finish(tr("无法签署连接请求。"));
         return;
@@ -559,13 +696,22 @@ void Session::receiveRequest(const QJsonObject &message)
     transcript_.viewerKey = field(message, "viewer_key", 1, MaxKeyBytes);
     const auto signature = field(message, "signature", 1, MaxSignatureBytes);
     const auto proof = field(message, "proof", PinBytes, PinBytes);
-    if (password_.isEmpty() || passwordDeadline_.hasExpired() || transcript_.viewerNonce.isEmpty() ||
-        !sameSecret(proof, transcript_.passwordProof(password_)) ||
+    bool validProof = false;
+    for (const auto &key : activeVerificationKeys())
+        validProof |= sameSecret(proof, transcript_.passwordProof(key));
+    if (!validProof || transcript_.viewerNonce.isEmpty() ||
         !Identity::verify(transcript_.viewerKey, transcript_.bytes("request"), signature)) {
-        finish(tr("主控身份或临时密码验证失败。"), "denied");
+        finish(tr("主控身份或验证码验证失败。"), "denied");
         return;
     }
-    clearPassword();
+    if (verification_.policy == EachSessionEnd) {
+        auto settings = verification_;
+        settings.refreshAfterSession = true;
+        if (!saveVerification(settings)) {
+            finish(tr("无法保存验证码刷新状态。"), "denied");
+            return;
+        }
+    }
     auto authorization = transcript_.message("approve");
     if (previewEnabled_)
         authorization.insert("preview", PreviewVersion);
@@ -630,7 +776,7 @@ void Session::connected()
     phaseTimer_.stop();
     refreshHeartbeat();
     heartbeat_.start();
-    transition(Connected, tr("临时密码已验证，会话已连接。"));
+    transition(Connected, tr("验证码已验证，会话已连接。"));
 }
 
 void Session::refreshHeartbeat()
@@ -649,7 +795,7 @@ void Session::finish(const QString &status, const QString &peerMessage)
         discoveryTargets_.clear();
         targetId_.clear();
         endpoint_.clear();
-        clearPassword();
+        viewerVerificationKey_.clear();
     }
     heartbeat_.stop();
     watchdog_.stop();
@@ -677,8 +823,9 @@ void Session::finish(const QString &status, const QString &peerMessage)
     transcript_ = {};
     expectedHostId_.clear();
     clearPreviewFrame();
-    if (listening() && (password_.isEmpty() || passwordDeadline_.hasExpired()) && !renewPassword()) {
-        transition(Idle, status + u' ' + tr("无法生成新的临时密码。"));
+    if (role_ == Host && verification_.refreshAfterSession && !renewPassword()) {
+        verification_.temporaryKey.clear();
+        transition(Idle, status + u' ' + tr("无法生成新的临时验证码。"));
         return;
     }
     transition(Idle, status);

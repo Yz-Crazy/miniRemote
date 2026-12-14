@@ -3,9 +3,11 @@
 #include "session/Session.h"
 
 #include <QBuffer>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QJsonDocument>
 #include <QNetworkDatagram>
 #include <QNetworkProxy>
 #include <QSignalSpy>
@@ -26,7 +28,11 @@ private slots:
     void invalidEndpointsAndWildcardListenerAreRejected();
     void lanCredentialsResolveOnSelectedInterface();
     void validPasswordConnectsAutomaticallyAndCannotBeReused();
-    void expiredPasswordClosesUnauthenticatedConnection();
+    void rotatingCodeRejectsAnInFlightProof();
+    void verificationModeSelectsWhichCodesAreAccepted();
+    void deviceIdAndVerificationSettingsSurviveRestart();
+    void overdueRefreshUsesConfiguredHours_data();
+    void overdueRefreshUsesConfiguredHours();
     void mismatchedDiscoveryAndIdentityAreRejected_data();
     void mismatchedDiscoveryAndIdentityAreRejected();
     void staleSignatureCannotAuthenticateAFreshAttempt();
@@ -224,7 +230,7 @@ void PairingTest::validPasswordConnectsAutomaticallyAndCannotBeReused()
     QCOMPARE(host.peerId(), viewer.localId());
     QVERIFY(!host.previewRequested());
     QCOMPARE(viewer.peerId(), host.localId());
-    QVERIFY(host.temporaryPassword().isEmpty());
+    QVERIFY(host.temporaryPassword() == current);
     viewer.disconnectPeer();
     QTRY_COMPARE(host.state(), Session::Idle);
     QVERIFY(!host.temporaryPassword().isEmpty() && host.temporaryPassword() != current);
@@ -275,8 +281,10 @@ void PairingTest::mismatchedDiscoveryAndIdentityAreRejected()
     QVERIFY(server.listen(QHostAddress::LocalHost, 0));
     QSignalSpy connections(&server, &QWebSocketServer::newConnection);
     const auto id = QString("123456789");
-    const auto password = randomBytes(PasswordBytes);
-    viewer.connectTo(id, encode(password));
+    const auto code = encode(randomBytes(PasswordBytes));
+    const auto password = verificationKey(id, code);
+    QVERIFY(!password.isEmpty());
+    viewer.connectTo(id, code);
     QTRY_VERIFY(discovery.hasPendingDatagrams());
     const auto query = discovery.receiveDatagram();
     const auto nonce = mismatch == "nonce" ? randomBytes(NonceBytes)
@@ -346,28 +354,156 @@ static QString requestMessage(const Transcript &request, const QByteArray &passw
     return writeMessage(message);
 }
 
-void PairingTest::expiredPasswordClosesUnauthenticatedConnection()
+void PairingTest::rotatingCodeRejectsAnInFlightProof()
 {
     QTemporaryDir data;
     QVERIFY(data.isValid());
-    Session host(Session::Host, data.filePath("host"), nullptr, 1500);
-    Session viewer(Session::Viewer, data.filePath("viewer"));
-    QVERIFY2(host.startListening(0), qPrintable(host.status()));
-    const auto password = host.temporaryPassword();
+    Session host(Session::Host, data.filePath("host"), nullptr, 2000);
+    const auto viewer = Identity::load(data.filePath("viewer.pem"));
+    QVERIFY(host.setRefreshPolicy(Session::Hourly));
+    host.refreshPassword();
+    const auto code = host.temporaryPassword();
+    const auto password = verificationKey(host.deviceId(), code);
+    QVERIFY(!password.isEmpty());
     const auto pin = fingerprint(TlsIdentity::load(data.filePath("host")).certificate.toDer());
+    QVERIFY2(host.startListening(0), qPrintable(host.status()));
     QWebSocket socket;
     QSignalSpy messages(&socket, &QWebSocket::textMessageReceived);
     openTestPeer(socket, host.endpoint(), pin);
     QTRY_COMPARE(messages.count(), 1);
     QCOMPARE(host.state(), Session::Verifying);
+    const auto request = requestFor(readMessage(messages[0][0].toString()), pin, viewer);
+    QVERIFY(!host.setRefreshPolicy(Session::RefreshOff));
+    QTRY_VERIFY_WITH_TIMEOUT(!host.temporaryPassword().isEmpty() && host.temporaryPassword() != code, 3000);
+    QCOMPARE(host.state(), Session::Verifying);
+    socket.sendTextMessage(requestMessage(request, password, viewer.sign(request.bytes("request"))));
     QTRY_COMPARE_WITH_TIMEOUT(host.state(), Session::Idle, 2500);
     QTRY_COMPARE(socket.state(), QAbstractSocket::UnconnectedState);
     QCOMPARE(readMessage(messages.last()[0].toString()).value("type").toString(), QStringLiteral("denied"));
-    QVERIFY(!host.temporaryPassword().isEmpty() && host.temporaryPassword() != password);
-    viewer.connectTo(host.deviceId(), password);
-    QTRY_COMPARE_WITH_TIMEOUT(viewer.state(), Session::Idle, 3000);
-    QCOMPARE(host.state(), Session::Idle);
-    QVERIFY(!viewer.hasPreviewFrame());
+}
+
+void PairingTest::verificationModeSelectsWhichCodesAreAccepted()
+{
+    QTemporaryDir data;
+    QVERIFY(data.isValid());
+    Session host(Session::Host, data.filePath("host"));
+    Session viewer(Session::Viewer, data.filePath("viewer"));
+    const auto custom = QStringLiteral("AbCd2391");
+    const auto replacement = QStringLiteral("AbCdEf1234567890");
+    QVERIFY(!host.setVerificationMode(Session::CustomOnly));
+    for (const auto &invalid : {"abc1234", "a1234567890123456", "abcdefgh", "12345678", "abcdefgh123456_1", " a1234567"})
+        QVERIFY(!host.setCustomPassword(QString::fromLatin1(invalid)));
+    QVERIFY(host.setCustomPassword(custom));
+    QVERIFY(host.setRefreshPolicy(Session::RefreshOff));
+    QVERIFY2(host.startListening(0), qPrintable(host.status()));
+    const auto randomCode = host.temporaryPassword();
+    const auto expectConnection = [&](const QString &code) {
+        viewer.connectTo(host.deviceId(), code);
+        QTRY_COMPARE(viewer.state(), Session::Connected);
+        QCOMPARE(host.state(), Session::Connected);
+        host.disconnectPeer();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+    };
+    const auto expectRejection = [&](const QString &code) {
+        viewer.connectTo(host.deviceId(), code);
+        QCOMPARE(viewer.state(), Session::Verifying);
+        QTRY_COMPARE_WITH_TIMEOUT(viewer.state(), Session::Idle, 3000);
+        QVERIFY(viewer.endpoint().isEmpty());
+        QCOMPARE(host.state(), Session::Idle);
+    };
+    expectRejection(custom);
+    expectConnection(randomCode);
+    QVERIFY(host.setVerificationMode(Session::CustomOnly));
+    expectRejection(randomCode);
+    expectConnection(custom);
+    QVERIFY(host.setVerificationMode(Session::EitherCode));
+    expectConnection(randomCode);
+    expectConnection(custom);
+    QVERIFY(host.setCustomPassword(replacement));
+    expectRejection(custom);
+    expectConnection(replacement);
+    QVERIFY(host.temporaryPassword() == randomCode);
+    host.refreshPassword();
+    QVERIFY(!host.temporaryPassword().isEmpty() && host.temporaryPassword() != randomCode);
+    expectConnection(host.temporaryPassword());
+    host.stopListening();
+    expectRejection(replacement);
+}
+
+void PairingTest::deviceIdAndVerificationSettingsSurviveRestart()
+{
+    QTemporaryDir data;
+    QVERIFY(data.isValid());
+    const auto path = data.filePath("host");
+    const auto custom = QStringLiteral("Support123");
+    QString id;
+    QString savedCode;
+    {
+        Session host(Session::Host, path);
+        QVERIFY(host.ready());
+        id = host.deviceId();
+        QVERIFY(isDeviceId(id));
+        QVERIFY(!host.listening());
+        QVERIFY(host.setCustomPassword(custom));
+        QVERIFY(host.setVerificationMode(Session::EitherCode));
+        QVERIFY(host.setRefreshPolicy(Session::RefreshOff));
+        savedCode = host.temporaryPassword();
+    }
+    QFile settings(QDir(path).filePath("verification.json"));
+    QVERIFY(settings.open(QIODevice::ReadOnly));
+    QVERIFY(!settings.readAll().contains(custom.toLatin1()));
+    Session host(Session::Host, path);
+    QCOMPARE(host.deviceId(), id);
+    QCOMPARE(host.verificationMode(), Session::EitherCode);
+    QCOMPARE(host.refreshPolicy(), Session::RefreshOff);
+    QVERIFY(host.customPasswordSet());
+    QVERIFY(host.temporaryPassword() == savedCode);
+    QVERIFY(!host.listening());
+    QVERIFY2(host.startListening(0), qPrintable(host.status()));
+    Session viewer(Session::Viewer, data.filePath("viewer"));
+    viewer.connectTo(id, custom);
+    QTRY_COMPARE(viewer.state(), Session::Connected);
+    host.stopListening();
+    QTRY_COMPARE(viewer.state(), Session::Idle);
+    QCOMPARE(host.deviceId(), id);
+    QVERIFY(host.temporaryPassword() == savedCode);
+}
+
+void PairingTest::overdueRefreshUsesConfiguredHours_data()
+{
+    QTest::addColumn<int>("hours");
+    QTest::addColumn<bool>("overdue");
+    for (const int hours : {1, 12, 24}) {
+        QTest::newRow(qPrintable(QString("%1_hours_pending").arg(hours))) << hours << false;
+        QTest::newRow(qPrintable(QString("%1_hours_elapsed").arg(hours))) << hours << true;
+    }
+}
+
+void PairingTest::overdueRefreshUsesConfiguredHours()
+{
+    QFETCH(int, hours);
+    QFETCH(bool, overdue);
+    QTemporaryDir data;
+    QVERIFY(data.isValid());
+    QString code;
+    {
+        Session host(Session::Host, data.path());
+        QVERIFY(host.ready());
+        QVERIFY(host.setRefreshPolicy(Session::RefreshPolicy(hours)));
+        code = host.temporaryPassword();
+    }
+    QFile settings(data.filePath("verification.json"));
+    QVERIFY(settings.open(QIODevice::ReadOnly));
+    auto object = QJsonDocument::fromJson(settings.readAll()).object();
+    settings.close();
+    const qint64 marginMs = 60'000;
+    const qint64 ageMs = qint64(hours) * 3'600'000 + (overdue ? marginMs : -marginMs);
+    object.insert("generated_at_ms", QDateTime::currentMSecsSinceEpoch() - ageMs);
+    QVERIFY(savePrivateFile(settings.fileName(), QJsonDocument(object).toJson(QJsonDocument::Compact)));
+    Session host(Session::Host, data.path());
+    QVERIFY(host.ready());
+    QVERIFY(!host.temporaryPassword().isEmpty());
+    QCOMPARE(host.temporaryPassword() != code, overdue);
 }
 
 void PairingTest::staleSignatureCannotAuthenticateAFreshAttempt()
@@ -378,7 +514,7 @@ void PairingTest::staleSignatureCannotAuthenticateAFreshAttempt()
     const auto viewer = Identity::load(data.filePath("viewer.pem"));
     QVERIFY2(host.startListening(0), qPrintable(host.status()));
     const auto pin = fingerprint(TlsIdentity::load(data.filePath("host")).certificate.toDer());
-    const auto password = QByteArray::fromBase64(host.temporaryPassword().toLatin1(), QByteArray::Base64UrlEncoding);
+    const auto password = verificationKey(host.deviceId(), host.temporaryPassword());
     Transcript prior;
     {
         QWebSocket socket;
@@ -397,7 +533,7 @@ void PairingTest::staleSignatureCannotAuthenticateAFreshAttempt()
     QTRY_COMPARE(messages.count(), 1);
     const auto fresh = requestFor(readMessage(messages[0][0].toString()), pin, viewer);
     QVERIFY(prior.session != fresh.session);
-    const auto current = QByteArray::fromBase64(host.temporaryPassword().toLatin1(), QByteArray::Base64UrlEncoding);
+    const auto current = verificationKey(host.deviceId(), host.temporaryPassword());
     QVERIFY(!current.isEmpty() && current != password);
     socket.sendTextMessage(requestMessage(fresh, current, viewer.sign(prior.bytes("request"))));
     QTRY_COMPARE(host.state(), Session::Idle);
@@ -413,7 +549,7 @@ void PairingTest::silenceClosesAnAuthenticatedSession()
     const auto viewer = Identity::load(data.filePath("viewer.pem"));
     QVERIFY2(host.startListening(0), qPrintable(host.status()));
     const auto pin = fingerprint(TlsIdentity::load(data.filePath("host")).certificate.toDer());
-    const auto password = QByteArray::fromBase64(host.temporaryPassword().toLatin1(), QByteArray::Base64UrlEncoding);
+    const auto password = verificationKey(host.deviceId(), host.temporaryPassword());
     QWebSocket socket;
     QSignalSpy messages(&socket, &QWebSocket::textMessageReceived);
     openTestPeer(socket, host.endpoint(), pin);
@@ -446,7 +582,7 @@ void PairingTest::previewWaitsForAcknowledgement()
     });
     QVERIFY2(host.startListening(0), qPrintable(host.status()));
     const auto pin = fingerprint(TlsIdentity::load(data.filePath("host")).certificate.toDer());
-    const auto password = QByteArray::fromBase64(host.temporaryPassword().toLatin1(), QByteArray::Base64UrlEncoding);
+    const auto password = verificationKey(host.deviceId(), host.temporaryPassword());
     QWebSocket socket;
     QSignalSpy messages(&socket, &QWebSocket::textMessageReceived);
     QSignalSpy frames(&socket, &QWebSocket::binaryMessageReceived);

@@ -7,7 +7,7 @@
 
 namespace remote {
 
-inline constexpr int ProtocolVersion = 2;
+inline constexpr int ProtocolVersion = 3;
 inline constexpr int MaxMessageBytes = 4096;
 inline constexpr int MaxDiscoveryBytes = 512;
 inline constexpr quint16 DiscoveryPort = 47822;
@@ -23,6 +23,8 @@ QString writeMessage(QJsonObject message);
 QString encode(const QByteArray &bytes);
 QByteArray field(const QJsonObject &object, const QString &name, int minBytes, int maxBytes);
 bool isDeviceId(const QString &id);
+bool isCustomCode(const QString &code);
+QByteArray verificationKey(const QString &deviceId, const QString &code);
 QByteArray discoveryProof(const QByteArray &password, const QString &id, const QByteArray &nonce,
                           const QString &endpoint = {}, const QByteArray &pin = {}, const QByteArray &hostId = {});
 

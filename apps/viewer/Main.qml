@@ -75,20 +75,22 @@ ApplicationWindow {
                     font.family: window.monospaceFamily
                 }
                 Label {
-                    text: qsTr("临时密码")
+                    text: qsTr("验证码")
                     color: Theme.text
                 }
                 TextField {
                     id: passwordField
                     Layout.fillWidth: true
                     enabled: window.session.ready && window.session.state === Session.Idle
-                    Accessible.name: qsTr("临时密码")
-                    placeholderText: qsTr("输入被控端显示的临时密码")
+                    Accessible.name: qsTr("验证码")
+                    placeholderText: qsTr("输入被控端提供的验证码")
                     echoMode: TextInput.Password
                     selectByMouse: true
                     maximumLength: 16
                     inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
-                    validator: RegularExpressionValidator { regularExpression: /[A-Za-z0-9_-]{16}/ }
+                    validator: RegularExpressionValidator {
+                        regularExpression: /(?:[A-Za-z0-9_-]{16}|(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{8,16})/
+                    }
                 }
                 RowLayout {
                     Layout.fillWidth: true

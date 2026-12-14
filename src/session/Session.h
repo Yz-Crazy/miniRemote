@@ -21,8 +21,11 @@ class Session : public QObject {
     Q_PROPERTY(State state READ state NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(QString endpoint READ endpoint NOTIFY changed)
-    Q_PROPERTY(QString deviceId READ deviceId NOTIFY changed)
+    Q_PROPERTY(QString deviceId READ deviceId CONSTANT)
     Q_PROPERTY(QString temporaryPassword READ temporaryPassword NOTIFY changed)
+    Q_PROPERTY(VerificationMode verificationMode READ verificationMode NOTIFY changed)
+    Q_PROPERTY(RefreshPolicy refreshPolicy READ refreshPolicy NOTIFY changed)
+    Q_PROPERTY(bool customPasswordSet READ customPasswordSet NOTIFY changed)
     Q_PROPERTY(QString peerId READ peerId NOTIFY changed)
     Q_PROPERTY(QString localId READ localId CONSTANT)
     Q_PROPERTY(bool listening READ listening NOTIFY changed)
@@ -36,8 +39,12 @@ public:
     enum Role { Host, Viewer };
     enum State { Idle, Verifying, Waiting, Connected };
     Q_ENUM(State)
+    enum VerificationMode { RandomOnly, CustomOnly, EitherCode };
+    Q_ENUM(VerificationMode)
+    enum RefreshPolicy { EachSessionEnd = -1, RefreshOff = 0, Hourly = 1, Every12Hours = 12, Every24Hours = 24 };
+    Q_ENUM(RefreshPolicy)
 
-    Session(Role role, const QString &directory, QObject *parent = nullptr, int passwordLifetimeMs = 300'000);
+    Session(Role role, const QString &directory, QObject *parent = nullptr, int refreshHourMs = 3'600'000);
     ~Session() override;
 
     State state() const { return state_; }
@@ -45,6 +52,9 @@ public:
     QString endpoint() const { return endpoint_; }
     QString deviceId() const { return deviceId_; }
     QString temporaryPassword() const;
+    VerificationMode verificationMode() const { return verification_.mode; }
+    RefreshPolicy refreshPolicy() const { return verification_.policy; }
+    bool customPasswordSet() const { return !verification_.customKey.isEmpty(); }
     QString peerId() const;
     QString localId() const;
     bool listening() const { return server_ != nullptr; }
@@ -63,6 +73,9 @@ public:
     Q_INVOKABLE QStringList listenAddresses() const;
     Q_INVOKABLE void stopListening();
     Q_INVOKABLE void refreshPassword();
+    Q_INVOKABLE bool setVerificationMode(VerificationMode mode);
+    Q_INVOKABLE bool setRefreshPolicy(RefreshPolicy policy);
+    Q_INVOKABLE bool setCustomPassword(const QString &code);
     Q_INVOKABLE void connectTo(const QString &deviceId, const QString &password);
     Q_INVOKABLE void disconnectPeer();
 
@@ -71,8 +84,22 @@ signals:
     void previewFrameChanged();
 
 private:
+    struct VerificationSettings {
+        VerificationMode mode = RandomOnly;
+        RefreshPolicy policy = EachSessionEnd;
+        QString temporaryCode;
+        QByteArray temporaryKey;
+        QByteArray customKey;
+        qint64 generatedAt = 0;
+        bool refreshAfterSession = false;
+    };
+
+    bool loadVerification();
+    bool saveVerification(VerificationSettings settings);
     bool renewPassword();
-    void clearPassword();
+    qint64 refreshRemainingMs() const;
+    void scheduleRefresh();
+    QList<QByteArray> activeVerificationKeys() const;
     void answerDiscovery();
     void sendDiscovery();
     void receiveDiscovery();
@@ -109,8 +136,10 @@ private:
     TlsIdentity tls_;
     Transcript transcript_;
     QString deviceId_;
-    QByteArray password_;
-    const int passwordLifetimeMs_;
+    const QString verificationPath_;
+    VerificationSettings verification_;
+    QByteArray viewerVerificationKey_;
+    const int refreshHourMs_;
     QString targetId_;
     QByteArray discoveryNonce_;
     QList<QHostAddress> discoveryTargets_;
@@ -119,7 +148,6 @@ private:
     int listenPrefix_ = -1;
     int listenInterface_ = 0;
     QByteArray expectedHostId_;
-    QDeadlineTimer passwordDeadline_;
     QDeadlineTimer heartbeatDeadline_;
     QWebSocketServer *server_ = nullptr;
     QWebSocket *socket_ = nullptr;
