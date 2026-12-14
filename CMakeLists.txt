@@ -51,7 +51,82 @@ set_source_files_properties(apps/Theme.js PROPERTIES QT_RESOURCE_ALIAS Theme.js)
 add_remote_app(host MiniRemote.Host)
 add_remote_app(viewer MiniRemote.Viewer)
 
+if(WIN32)
+    if(OPENSSL_ROOT_DIR)
+        get_filename_component(openssl_deploy_root "${OPENSSL_ROOT_DIR}" ABSOLUTE)
+    else()
+        get_filename_component(openssl_deploy_root "${OPENSSL_INCLUDE_DIR}" DIRECTORY)
+    endif()
+
+    install(TARGETS remote-host remote-viewer RUNTIME DESTINATION bin)
+    string(CONFIGURE [=[
+        set(stage_bin "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin")
+        execute_process(
+            COMMAND "$<TARGET_FILE:Qt6::windeployqt>"
+                --qtpaths "$<TARGET_FILE:Qt6::qtpaths>"
+                --qmldir "@CMAKE_CURRENT_SOURCE_DIR@/apps"
+                --openssl-root "@openssl_deploy_root@"
+                --plugindir "${stage_bin}/plugins"
+                --include-plugins qjpeg,qopensslbackend
+                "${stage_bin}/$<TARGET_FILE_NAME:remote-host>"
+                "${stage_bin}/$<TARGET_FILE_NAME:remote-viewer>"
+            COMMAND_ERROR_IS_FATAL ANY
+        )
+        foreach(runtime_file IN ITEMS
+            "plugins/platforms/$<TARGET_FILE_NAME:Qt6::QWindowsIntegrationPlugin>"
+            "plugins/imageformats/$<TARGET_FILE_NAME:Qt6::QJpegPlugin>"
+            "plugins/tls/$<TARGET_FILE_NAME:Qt6::QTlsBackendOpenSSLPlugin>"
+            "qml/QtQuick/Controls/Basic/qmldir"
+        )
+            if(NOT EXISTS "${stage_bin}/${runtime_file}")
+                message(FATAL_ERROR "Windows deployment is missing ${stage_bin}/${runtime_file}")
+            endif()
+        endforeach()
+        file(WRITE "${stage_bin}/qt.conf" "[Paths]\nPrefix=.\n")
+    ]=] windows_deploy_code @ONLY)
+    install(CODE "${windows_deploy_code}")
+endif()
+
 include(CTest)
+set(MINIREMOTE_M0_RTC_DIR "" CACHE PATH "Output of scripts/build-webrtc-m0.py")
+if(MINIREMOTE_M0_RTC_DIR)
+    if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+        message(FATAL_ERROR "The M0 WebRTC probe requires the Windows x64 MSVC ABI.")
+    endif()
+
+    set(rtc_revision_file "${MINIREMOTE_M0_RTC_DIR}/miniremote-webrtc-revision.txt")
+    set(rtc_dll "${MINIREMOTE_M0_RTC_DIR}/miniremote_m0_rtc.dll")
+    set(rtc_implib "${MINIREMOTE_M0_RTC_DIR}/miniremote_m0_rtc.dll.lib")
+    foreach(rtc_file IN ITEMS "${rtc_revision_file}" "${rtc_dll}" "${rtc_implib}")
+        if(NOT EXISTS "${rtc_file}")
+            message(FATAL_ERROR "Missing ${rtc_file}. Run scripts/build-webrtc-m0.py first.")
+        endif()
+    endforeach()
+
+    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/versions.lock" rtc_pin REGEX "^libwebrtc=")
+    file(READ "${rtc_revision_file}" rtc_revision)
+    string(STRIP "${rtc_revision}" rtc_revision)
+    if(NOT rtc_pin STREQUAL "libwebrtc=${rtc_revision}")
+        message(FATAL_ERROR "M0 WebRTC revision ${rtc_revision} does not match ${rtc_pin}.")
+    endif()
+
+    add_library(miniremote-m0-rtc SHARED IMPORTED)
+    set_target_properties(miniremote-m0-rtc PROPERTIES
+        IMPORTED_LOCATION "${rtc_dll}"
+        IMPORTED_IMPLIB "${rtc_implib}"
+        INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webrtc-m0"
+    )
+    qt_add_executable(remote-m0-h264-probe tests/M0H264Probe.cpp)
+    target_link_libraries(remote-m0-h264-probe PRIVATE miniremote-m0-rtc Qt6::Core)
+    configure_file("${rtc_dll}" "${CMAKE_CURRENT_BINARY_DIR}/miniremote_m0_rtc.dll" COPYONLY)
+    install(TARGETS remote-m0-h264-probe RUNTIME DESTINATION bin)
+    install(FILES "${rtc_dll}" DESTINATION bin)
+    if(BUILD_TESTING)
+        add_test(NAME m0-h264-profile-level COMMAND remote-m0-h264-probe)
+        set_tests_properties(m0-h264-profile-level PROPERTIES TIMEOUT 10)
+    endif()
+endif()
+
 if(BUILD_TESTING)
     find_package(Qt6 6.8.2 EXACT REQUIRED COMPONENTS Test)
     qt_add_executable(pairing-tests tests/PairingTest.cpp)

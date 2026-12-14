@@ -1,0 +1,10 @@
+target_os = "win"
+target_cpu = "x64"
+is_debug = false
+is_component_build = false
+use_siso = false
+symbol_level = 0
+rtc_build_examples = false
+rtc_build_tools = false
+rtc_include_tests = true
+rtc_use_h264 = false

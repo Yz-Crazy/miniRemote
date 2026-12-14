@@ -20,15 +20,20 @@ macOS 被控端加 `--test-picture` 时共享带帧号的动态测试图。默�
 
 ### Windows 原生构建（待实机验证）
 
-在 VS 2022 的 x64 开发者终端中使用 Ninja、Qt 6.8.2 的 MSVC x64 版及匹配架构的 OpenSSL 3.6.0 开发库。`PATH` 需要包含 Qt 和 OpenSSL 的运行库目录，Qt 安装需提供 OpenSSL TLS 后端和 JPEG 插件。`QT_ROOT` 与 `OPENSSL_ROOT` 指向各自的安装根目录。
+在 VS 2022 的 x64 开发者终端中使用 Ninja、Qt 6.8.2 的 MSVC x64 版及匹配架构的 OpenSSL 3.6.0 开发库。`PATH` 需要包含 Qt 和 OpenSSL 的运行库目录，Qt 安装需提供 `windeployqt`、OpenSSL TLS 后端和 JPEG 插件。`QT_ROOT` 与 `OPENSSL_ROOT` 指向各自的安装根目录，`OPENSSL_ROOT` 的 `bin` 下应有同一套 `libcrypto` 和 `libssl` DLL。
 
 ```powershell
 cmake --preset windows-release "-DCMAKE_PREFIX_PATH=$env:QT_ROOT" "-DOPENSSL_ROOT_DIR=$env:OPENSSL_ROOT"
 cmake --build --preset windows-release
 ctest --preset windows-release --output-on-failure
+cmake --install out/build/windows-release --config Release --prefix out/stage
 ```
 
-输出是 `out/build/windows-release/remote-host.exe` 和 `remote-viewer.exe`，不是可分发安装包。开发版 Windows 身份仍使用当前用户应用数据目录内的 PEM 文件，安全性依赖该用户目录的 ACL；正式 CNG 存储尚未接入。
+安装入口把 `remote-host.exe`、`remote-viewer.exe`、Qt/QML、插件和 OpenSSL DLL 放入 `out/stage/bin`。在安装了 x64 Visual C++ 运行库的 Windows 上，从资源管理器打开该目录中的两端，按下文验证连接和画面。用新的暂存目录验收可以避免上一轮残留的文件影响结果。
+
+开发版 Windows 身份使用当前用户应用数据目录内的 PEM 文件，安全性依赖该用户目录的 ACL。正式 CNG 存储尚未接入。
+
+M0 的固定版本 WebRTC 构建入口、Qt 探针和验收步骤见 [实验手册](docs/lab.md)。
 
 ### 本机和局域网连接
 

@@ -5,4 +5,6 @@ cmake=4.3.4
 compiler=AppleClang 15.0.0 (clang-1500.0.40.1)
 xcode=15.0.1 (15A507)
 macos_sdk=14.0
-libwebrtc=pending
+
+# M0 Windows source revision. GN, Clang and Ninja come from its DEPS and hooks.
+libwebrtc=67c03390d234d0b6cdff0fdb88ce0d5cc8b31425

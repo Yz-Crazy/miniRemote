@@ -1,0 +1,57 @@
+# M0 实验手册
+
+验收以 [MVP 设计与验收](自建低延迟远程控制_MVP设计与验收.md) 第 9 节为准。每轮使用 `artifacts/<build-id>/<run-id>/` 保存命令、退出码、提交及工作区状态、系统、工具版本和原始输出。运行并达标记 `PASS`，执行后不达标记 `FAIL`，缺设备或必要证据记 `NOT_RUN`。
+
+## Windows 构建与 H.264 参数探针
+
+使用干净的 Windows x64 参考机以及 README 中的 Qt、OpenSSL、CMake 和 VS 2022 x64 工具链。在 `PATH` 中提供 Git、`depot_tools`、Python 3.9 或更高版本及 Ninja。同步会下载 WebRTC 和 Chromium 构建依赖。GN、Clang 和 WebRTC 构建用的 Ninja 版本由固定提交的 `DEPS` 指定。同步后查看 `src/build/vs_toolchain.py` 的 `SDK_VERSION`，安装对应 SDK 和 Debugging Tools for Windows，再在 VS x64 开发者终端运行构建。
+
+在仓库根目录的 VS x64 开发者 PowerShell 中运行。`$webrtc` 指向本轮新建的独立源码目录，每步成功后再继续。
+
+```powershell
+$env:DEPOT_TOOLS_WIN_TOOLCHAIN = '0'
+$revision = (Select-String '^libwebrtc=([0-9a-f]{40})$' third_party/versions.lock).Matches[0].Groups[1].Value
+$webrtc = 'C:\src\webrtc-m0'
+New-Item -ItemType Directory $webrtc
+Push-Location $webrtc
+gclient config --name src https://webrtc.googlesource.com/src.git
+gclient sync --revision "src@$revision"
+Pop-Location
+Select-String '^SDK_VERSION\s*=' "$webrtc\src\build\vs_toolchain.py"
+```
+
+```powershell
+python .\scripts\build-webrtc-m0.py "$webrtc\src"
+$rtc = "$webrtc\src\out\miniremote-m0-win-x64"
+cmake --preset windows-release "-DCMAKE_PREFIX_PATH=$env:QT_ROOT" "-DOPENSSL_ROOT_DIR=$env:OPENSSL_ROOT" "-DMINIREMOTE_M0_RTC_DIR=$rtc"
+cmake --build --preset windows-release
+$run = New-Item -ItemType Directory .\artifacts\m0-win-local\windows-link-001
+ctest --preset windows-release -V --output-junit "$($run.FullName)\ctest.xml"
+cmake --install out/build/windows-release --config Release --prefix out/stage-m0
+```
+
+GN 产出上游 `webrtc_lib_link_test.exe` 和供 CMake 导入的 H.264 探针 DLL。`m0-h264-profile-level` 检查 High 5.1、对称时降级、允许非对称时的应答级别，以及 profile 不匹配与非法参数。探针调用 WebRTC 的应答参数逻辑。参数测试和 `PeerConnection` 双端会话、RTP 媒体链路分别记录。
+
+在 `PATH` 无构建树和 Qt 安装目录的普通终端运行 `out/stage-m0/bin/remote-m0-h264-probe.exe`，保存输出和退出码。同一暂存目录内从资源管理器启动主控端和被控端，按 README 的正常入口完成本机预览并结束连接，记录两端启动、画面与清屏。保存 `cl /Bv`、GN、Ninja、Clang 版本与 Windows SDK、VC 运行库实际版本。
+
+## 合成 H.264 基线
+
+用带 `libx264` 和 `trace_headers` 的 FFmpeg，在本轮证据目录生成和检查一秒码流。
+
+```sh
+ffmpeg -hide_banner -f lavfi -i 'testsrc2=size=1920x1080:rate=120' -frames:v 120 -an -c:v libx264 -preset veryfast -tune zerolatency -profile:v high -level:v 5.1 -pix_fmt yuv420p -bf 0 -g 120 -b:v 12M -maxrate 12M -bufsize 12M high51-1080p120.mp4 >encode.log 2>&1
+ffmpeg -hide_banner -i high51-1080p120.mp4 -map 0:v:0 -c copy -bsf:v trace_headers -f null - >trace-headers.log 2>&1
+ffmpeg -hide_banner -threads 2 -i high51-1080p120.mp4 -vf showinfo -f null - >decode.log 2>&1
+```
+
+检查尺寸 `1920×1080`、帧率 `120`、SPS 的 `profile_idc=100` 和 `level_idc=51`，以及 120 帧中没有 `type:B`。逐帧向上取整得到 `120×68` 个宏块，每秒 `979200` 个宏块，接近 Level 5.1 的 `983040` 上限。软件基线只记录合成码流参数和解码结果。
+
+## NVIDIA 真机验收
+
+| 用例 | 证据 |
+| --- | --- |
+| 回环 RTC | 保存双方 SDP 的 H.264 FMTP、实际发送方向的 profile/level、RTP 帧统计和收到的 SPS。确认 `1080p120` 下无 B 帧。 |
+| 硬编、硬解与呈现 | 记录两端 GPU、驱动、显示器刷新率和 Qt 渲染后端。保存 NVENC、NVDEC、CUDA/D3D11 互操作、纹理交接及实际呈现帧率，并记录 GPU 拷贝。 |
+| 游戏采集与输入 | 记录有授权的本机测试游戏、版本、全屏或窗口模式。保存 DXGI 采帧与游戏内 `SendInput` 响应结果，并验证本地结束后的输入清理。 |
+
+截至 2026-12-14，本轮 macOS 构建、配对回归和合成 H.264 基线为 `PASS`。Windows 原生构建、发布包启动、WebRTC 参数探针运行及 NVIDIA 真机用例为 `NOT_RUN`。运行记录见 `artifacts/m0-dev-9059bc8/h264-macos-20261214/manifest.json`。

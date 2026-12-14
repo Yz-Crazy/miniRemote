@@ -1,0 +1,23 @@
+import("//webrtc.gni")
+
+group("m0") {
+  testonly = true
+  deps = [
+    ":miniremote_m0_rtc",
+    "//:webrtc_lib_link_test",
+  ]
+}
+
+rtc_shared_library("miniremote_m0_rtc") {
+  output_dir = root_out_dir
+  deps = [
+    "//api:rtp_parameters",
+    "//api/video_codecs:video_codecs_api",
+    "//media:rtc_sdp_video_format_utils",
+  ]
+  defines = [ "MINIREMOTE_M0_RTC_EXPORTS" ]
+  sources = [
+    "H264LevelBridge.cpp",
+    "H264LevelBridge.h",
+  ]
+}
