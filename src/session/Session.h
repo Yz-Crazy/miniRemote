@@ -9,6 +9,7 @@
 #include <QObject>
 #include <QStringList>
 #include <QTimer>
+#include <QUdpSocket>
 
 class QWebSocket;
 class QWebSocketServer;
@@ -20,11 +21,11 @@ class Session : public QObject {
     Q_PROPERTY(State state READ state NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(QString endpoint READ endpoint NOTIFY changed)
-    Q_PROPERTY(QString invitation READ invitation NOTIFY changed)
+    Q_PROPERTY(QString deviceId READ deviceId NOTIFY changed)
+    Q_PROPERTY(QString temporaryPassword READ temporaryPassword NOTIFY changed)
     Q_PROPERTY(QString peerId READ peerId NOTIFY changed)
     Q_PROPERTY(QString localId READ localId CONSTANT)
     Q_PROPERTY(bool listening READ listening NOTIFY changed)
-    Q_PROPERTY(bool paired READ paired NOTIFY changed)
     Q_PROPERTY(bool ready READ ready CONSTANT)
     Q_PROPERTY(bool previewAvailable READ previewAvailable NOTIFY changed)
     Q_PROPERTY(bool previewRequested READ previewRequested NOTIFY changed)
@@ -36,17 +37,17 @@ public:
     enum State { Idle, Verifying, Waiting, Connected };
     Q_ENUM(State)
 
-    Session(Role role, const QString &directory, QObject *parent = nullptr);
+    Session(Role role, const QString &directory, QObject *parent = nullptr, int passwordLifetimeMs = 300'000);
     ~Session() override;
 
     State state() const { return state_; }
     QString status() const { return status_; }
     QString endpoint() const { return endpoint_; }
-    QString invitation() const;
+    QString deviceId() const { return deviceId_; }
+    QString temporaryPassword() const;
     QString peerId() const;
     QString localId() const;
     bool listening() const { return server_ != nullptr; }
-    bool paired() const { return !peerKey_.isEmpty(); }
     bool ready() const { return ready_; }
     bool previewAvailable() const { return previewAvailable_; }
     QImage previewFrame() const { return previewFrame_; }
@@ -61,20 +62,21 @@ public:
     Q_INVOKABLE bool startListening(const QString &address, int port = 47821);
     Q_INVOKABLE QStringList listenAddresses() const;
     Q_INVOKABLE void stopListening();
-    Q_INVOKABLE void createInvitation();
-    Q_INVOKABLE void connectTo(const QString &endpoint, const QString &invitation);
-    Q_INVOKABLE void approve();
-    Q_INVOKABLE void deny();
+    Q_INVOKABLE void refreshPassword();
+    Q_INVOKABLE void connectTo(const QString &deviceId, const QString &password);
     Q_INVOKABLE void disconnectPeer();
-    Q_INVOKABLE void forgetPeer();
 
 signals:
     void changed();
     void previewFrameChanged();
 
 private:
-    bool readPeer();
-    bool savePeer(const QByteArray &key, const QByteArray &pin);
+    bool renewPassword();
+    void clearPassword();
+    void answerDiscovery();
+    void sendDiscovery();
+    void receiveDiscovery();
+    void openEndpoint(const QString &address);
     void acceptConnections();
     void attach(QWebSocket *socket);
     void receive(const QString &text);
@@ -82,14 +84,13 @@ private:
     void clearPreviewFrame();
     void receiveHello(const QJsonObject &message);
     void receiveRequest(const QJsonObject &message);
-    void receiveApproval(const QJsonObject &message);
+    void receiveAuthorization(const QJsonObject &message);
     bool sendSigned(QJsonObject message, const QByteArray &purpose);
     bool send(const QJsonObject &message);
     void transition(State state, const QString &status);
     void connected();
     void refreshHeartbeat();
     void finish(const QString &status, const QString &peerMessage = {});
-    void clearInvitation();
     bool checkCertificate() const;
 
     Role role_;
@@ -103,20 +104,28 @@ private:
     QTimer previewFrameTimer_;
     QString status_;
     QString endpoint_;
-    QString trustPath_;
     QLockFile lock_;
     Identity identity_;
     TlsIdentity tls_;
-    QByteArray peerKey_;
-    QByteArray peerPin_;
     Transcript transcript_;
-    Invitation invitation_;
+    QString deviceId_;
+    QByteArray password_;
+    const int passwordLifetimeMs_;
+    QString targetId_;
+    QByteArray discoveryNonce_;
+    QList<QHostAddress> discoveryTargets_;
+    QHostAddress listenAddress_;
+    QHostAddress listenBroadcast_;
+    int listenPrefix_ = -1;
+    int listenInterface_ = 0;
     QByteArray expectedHostId_;
-    QDeadlineTimer invitationDeadline_;
+    QDeadlineTimer passwordDeadline_;
     QDeadlineTimer heartbeatDeadline_;
     QWebSocketServer *server_ = nullptr;
     QWebSocket *socket_ = nullptr;
-    QTimer invitationTimer_;
+    QUdpSocket discovery_;
+    QTimer discoveryTimer_;
+    QTimer passwordTimer_;
     QTimer phaseTimer_;
     QTimer heartbeat_;
     QTimer watchdog_;

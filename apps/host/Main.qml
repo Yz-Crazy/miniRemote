@@ -39,7 +39,7 @@ ApplicationWindow {
                 font.weight: Font.DemiBold
             }
             Label {
-                text: window.previewDescription.length === 0 ? qsTr("配对开发版")
+                text: window.previewDescription.length === 0 ? qsTr("局域网连接开发版")
                       : window.session.previewRequested ? qsTr("正在共享：%1").arg(window.previewDescription)
                       : qsTr("待共享：%1").arg(window.previewDescription)
                 color: Theme.muted
@@ -108,40 +108,41 @@ ApplicationWindow {
                     wrapMode: Text.Wrap
                 }
 
-                RowLayout {
+                GridLayout {
                     Layout.fillWidth: true
-                    visible: window.session.listening && !window.session.paired
-                    Button {
-                        text: qsTr("生成邀请")
-                        enabled: window.session.state === Session.Idle
-                        onClicked: window.session.createInvitation()
+                    visible: window.session.listening
+                    columns: 2
+                    Label {
+                        text: qsTr("设备 ID")
+                        color: Theme.text
                     }
                     TextField {
-                        id: invitationField
                         Layout.fillWidth: true
-                        Accessible.name: qsTr("首次配对邀请")
-                        placeholderText: qsTr("一次性邀请")
-                        text: window.session.invitation
+                        Accessible.name: qsTr("设备 ID")
+                        text: window.session.deviceId
                         readOnly: true
                         selectByMouse: true
-                        maximumLength: 4096
+                        font.family: window.monospaceFamily
                     }
-                    Button {
-                        id: copyButton
-                        property bool copied: false
-                        text: copied ? qsTr("已复制") : qsTr("复制")
-                        enabled: window.session.invitation.length > 0
-                        onClicked: {
-                            invitationField.selectAll()
-                            invitationField.copy()
-                            invitationField.deselect()
-                            copied = true
-                            copyFeedback.restart()
+                    Label {
+                        text: qsTr("临时密码")
+                        color: Theme.text
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        TextField {
+                            Layout.fillWidth: true
+                            Accessible.name: qsTr("临时密码")
+                            text: window.session.temporaryPassword
+                            placeholderText: qsTr("当前不可用")
+                            readOnly: true
+                            selectByMouse: true
+                            font.family: window.monospaceFamily
                         }
-                        Timer {
-                            id: copyFeedback
-                            interval: 1500
-                            onTriggered: copyButton.copied = false
+                        Button {
+                            text: qsTr("刷新密码")
+                            enabled: window.session.state === Session.Idle
+                            onClicked: window.session.refreshPassword()
                         }
                     }
                 }
@@ -153,7 +154,7 @@ ApplicationWindow {
             visible: window.session.peerId.length > 0
             spacing: 8
             Label {
-                text: window.session.state === Session.Waiting ? qsTr("请求设备指纹") : qsTr("已配对设备指纹")
+                text: qsTr("已连接设备指纹")
                 color: Theme.muted
             }
             Label {
@@ -163,29 +164,11 @@ ApplicationWindow {
                 font.family: window.monospaceFamily
                 wrapMode: Text.WrapAnywhere
             }
-            RowLayout {
-                Button {
-                    text: qsTr("拒绝")
-                    visible: window.session.state === Session.Waiting
-                    onClicked: window.session.deny()
-                }
-                Button {
-                    text: window.previewDescription.length > 0 ? qsTr("批准连接并允许共享") : qsTr("批准连接")
-                    visible: window.session.state === Session.Waiting
-                    highlighted: true
-                    onClicked: window.session.approve()
-                }
-                Button {
-                    text: qsTr("本地结束")
-                    visible: window.session.state === Session.Connected
-                    highlighted: true
-                    onClicked: window.session.disconnectPeer()
-                }
-                Button {
-                    text: qsTr("撤销配对")
-                    visible: window.session.paired
-                    onClicked: window.session.forgetPeer()
-                }
+            Button {
+                text: qsTr("本地结束")
+                visible: window.session.state === Session.Connected
+                highlighted: true
+                onClicked: window.session.disconnectPeer()
             }
         }
 

@@ -24,14 +24,6 @@ ApplicationWindow {
     palette.highlightedText: Theme.ink
     palette.accent: Theme.accent
 
-    Connections {
-        target: window.session
-        function onChanged() {
-            if (window.session.paired)
-                invitationField.clear()
-        }
-    }
-
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 28
@@ -67,47 +59,52 @@ ApplicationWindow {
                 spacing: 9
 
                 Label {
-                    text: qsTr("被控端地址")
+                    text: qsTr("被控端设备 ID")
                     color: Theme.text
                 }
                 TextField {
-                    id: addressField
+                    id: deviceIdField
                     Layout.fillWidth: true
-                    text: "127.0.0.1:47821"
-                    Accessible.name: qsTr("被控端地址")
+                    placeholderText: qsTr("输入 9 位设备 ID")
+                    Accessible.name: qsTr("被控端设备 ID")
                     enabled: window.session.ready && window.session.state === Session.Idle
                     selectByMouse: true
-                    maximumLength: 21
+                    maximumLength: 9
+                    inputMethodHints: Qt.ImhDigitsOnly
+                    validator: RegularExpressionValidator { regularExpression: /[1-9][0-9]{8}/ }
                     font.family: window.monospaceFamily
                 }
                 Label {
-                    visible: !window.session.paired
-                    text: qsTr("首次配对邀请")
+                    text: qsTr("临时密码")
                     color: Theme.text
                 }
                 TextField {
-                    id: invitationField
+                    id: passwordField
                     Layout.fillWidth: true
-                    visible: !window.session.paired
                     enabled: window.session.ready && window.session.state === Session.Idle
-                    Accessible.name: qsTr("首次配对邀请")
-                    placeholderText: qsTr("粘贴被控端复制的邀请")
-                    echoMode: TextInput.PasswordEchoOnEdit
+                    Accessible.name: qsTr("临时密码")
+                    placeholderText: qsTr("输入被控端显示的临时密码")
+                    echoMode: TextInput.Password
                     selectByMouse: true
-                    maximumLength: 4096
+                    maximumLength: 16
+                    inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                    validator: RegularExpressionValidator { regularExpression: /[A-Za-z0-9_-]{16}/ }
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.topMargin: 6
                     Button {
                         text: window.session.state === Session.Idle ? qsTr("请求连接") : qsTr("断开")
-                        enabled: window.session.ready
+                        enabled: window.session.ready && (window.session.state !== Session.Idle ||
+                                                         (deviceIdField.acceptableInput && passwordField.acceptableInput))
                         highlighted: true
                         onClicked: {
-                            if (window.session.state === Session.Idle)
-                                window.session.connectTo(addressField.text, invitationField.text)
-                            else
+                            if (window.session.state === Session.Idle) {
+                                window.session.connectTo(deviceIdField.text, passwordField.text)
+                                passwordField.clear()
+                            } else {
                                 window.session.disconnectPeer()
+                            }
                         }
                     }
                     Label {
@@ -122,10 +119,10 @@ ApplicationWindow {
 
         ColumnLayout {
             Layout.fillWidth: true
-            visible: window.session.paired
+            visible: window.session.state === Session.Connected
             spacing: 8
             Label {
-                text: qsTr("已配对被控端指纹")
+                text: qsTr("已连接被控端指纹")
                 color: Theme.muted
             }
             Label {
@@ -134,10 +131,6 @@ ApplicationWindow {
                 color: Theme.text
                 font.family: window.monospaceFamily
                 wrapMode: Text.WrapAnywhere
-            }
-            Button {
-                text: qsTr("撤销本地配对")
-                onClicked: window.session.forgetPeer()
             }
         }
         Rectangle {

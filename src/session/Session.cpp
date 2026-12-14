@@ -4,8 +4,10 @@
 
 #include <QDir>
 #include <QFile>
+#include <QNetworkDatagram>
 #include <QNetworkInterface>
 #include <QNetworkProxy>
+#include <QRandomGenerator>
 #include <QSslConfiguration>
 #include <QSslError>
 #include <QUrl>
@@ -15,18 +17,17 @@
 namespace remote {
 namespace {
 
-constexpr int InvitationMs = 300'000;
+constexpr int DiscoveryMs = 2'000;
+constexpr int DiscoveryRetryMs = 300;
 constexpr int HandshakeMs = 8'000;
-constexpr int ApprovalMs = 60'000;
 constexpr int HeartbeatMs = 500;
 constexpr int HeartbeatTimeoutMs = 2'000;
 
 } // namespace
 
-Session::Session(Role role, const QString &directory, QObject *parent)
+Session::Session(Role role, const QString &directory, QObject *parent, int passwordLifetimeMs)
     : QObject(parent), role_(role),
-      trustPath_(QDir(directory).filePath("peer.json")),
-      lock_(QDir(directory).filePath("instance.lock"))
+      lock_(QDir(directory).filePath("instance.lock")), passwordLifetimeMs_(passwordLifetimeMs)
 {
     const auto permissions = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
     if (!QDir().mkpath(directory) || !QFile::setPermissions(directory, permissions) || !lock_.tryLock(0)) {
@@ -36,29 +37,37 @@ Session::Session(Role role, const QString &directory, QObject *parent)
     identity_ = Identity::load(QDir(directory).filePath("device-key.pem"));
     if (role_ == Host)
         tls_ = TlsIdentity::load(directory);
-    if (identity_.publicKey.isEmpty() || !QSslSocket::supportsSsl() || !readPeer() ||
+    if (identity_.publicKey.isEmpty() || !QSslSocket::supportsSsl() ||
         (role_ == Host && (!isCurrent(tls_.certificate) || tls_.key.isNull()))) {
-        status_ = tr("无法加载本地设备身份、信任记录或 TLS 配置。");
+        status_ = tr("无法加载本地设备身份或 TLS 配置。");
         return;
     }
     ready_ = true;
     status_ = role_ == Host ? tr("监听已关闭。") : tr("等待连接。");
 
-    invitationTimer_.setSingleShot(true);
-    invitationTimer_.setTimerType(Qt::PreciseTimer);
-    connect(&invitationTimer_, &QTimer::timeout, this, [this] {
-        clearInvitation();
-        if (state_ == Waiting && !paired())
-            finish(tr("邀请已过期。"), "denied");
-        else if (state_ == Idle)
-            transition(Idle, tr("邀请已过期，请生成新邀请。"));
-        else
-            emit changed();
+    discovery_.setProxy(QNetworkProxy::NoProxy);
+    if (role_ == Host)
+        connect(&discovery_, &QUdpSocket::readyRead, this, &Session::answerDiscovery);
+    else
+        connect(&discovery_, &QUdpSocket::readyRead, this, &Session::receiveDiscovery);
+    discoveryTimer_.setInterval(DiscoveryRetryMs);
+    connect(&discoveryTimer_, &QTimer::timeout, this, &Session::sendDiscovery);
+    passwordTimer_.setSingleShot(true);
+    passwordTimer_.setTimerType(Qt::PreciseTimer);
+    connect(&passwordTimer_, &QTimer::timeout, this, [this] {
+        clearPassword();
+        if (state_ == Verifying)
+            finish(tr("临时密码已过期，已尝试更新。"), "denied");
+        else if (listening())
+            refreshPassword();
     });
     phaseTimer_.setSingleShot(true);
     phaseTimer_.setTimerType(Qt::PreciseTimer);
     connect(&phaseTimer_, &QTimer::timeout, this, [this] {
-        finish(state_ == Waiting ? tr("本地批准超时。") : tr("连接验证超时。"), "close");
+        if (!discoveryNonce_.isEmpty())
+            finish(tr("未找到可连接的设备，请检查 ID、临时密码和局域网。"));
+        else
+            finish(tr("设备连接验证超时。"), "close");
     });
     heartbeat_.setInterval(HeartbeatMs);
     heartbeat_.setTimerType(Qt::PreciseTimer);
@@ -86,10 +95,9 @@ Session::~Session()
     }
 }
 
-QString Session::invitation() const
+QString Session::temporaryPassword() const
 {
-    return invitation_.token.isEmpty() || invitationDeadline_.hasExpired()
-           ? QString{} : invitation_.text();
+    return password_.isEmpty() || passwordDeadline_.hasExpired() ? QString{} : encode(password_);
 }
 
 QString Session::localId() const
@@ -99,36 +107,10 @@ QString Session::localId() const
 
 QString Session::peerId() const
 {
-    const auto &key = role_ == Host && state_ == Waiting ? transcript_.viewerKey : peerKey_;
+    if (state_ != Waiting && state_ != Connected)
+        return {};
+    const auto &key = role_ == Host ? transcript_.viewerKey : transcript_.hostKey;
     return key.isEmpty() ? QString{} : QString::fromLatin1(fingerprint(key).toHex());
-}
-
-bool Session::readPeer()
-{
-    QFile file(trustPath_);
-    if (!file.exists())
-        return true;
-    if (!file.open(QIODevice::ReadOnly))
-        return false;
-    const auto message = readMessage(QString::fromUtf8(file.read(MaxMessageBytes + 1)));
-    const auto key = field(message, "key", 1, MaxKeyBytes);
-    const auto pin = field(message, "tls_pin", PinBytes, PinBytes);
-    if (message.value("type") != "peer" || !Identity::validPublicKey(key) ||
-        (role_ == Viewer && pin.isEmpty()))
-        return false;
-    peerKey_ = key;
-    peerPin_ = pin;
-    return true;
-}
-
-bool Session::savePeer(const QByteArray &key, const QByteArray &pin)
-{
-    const auto record = writeMessage({{"type", "peer"}, {"key", encode(key)}, {"tls_pin", encode(pin)}});
-    if (!savePrivateFile(trustPath_, record.toUtf8()))
-        return false;
-    peerKey_ = key;
-    peerPin_ = pin;
-    return true;
 }
 
 QStringList Session::listenAddresses() const
@@ -182,10 +164,39 @@ bool Session::startListening(const QString &address, int port)
         transition(Idle, tr("无法在 %1:%2 开始监听。%3").arg(address).arg(port).arg(error));
         return false;
     }
+    listenAddress_ = QHostAddress(address);
+    listenInterface_ = 0;
+    listenPrefix_ = -1;
+    listenBroadcast_.clear();
+    if (!listenAddress_.isLoopback()) {
+        for (const auto &interface : QNetworkInterface::allInterfaces()) {
+            if (!interface.flags().testFlag(QNetworkInterface::IsUp))
+                continue;
+            for (const auto &entry : interface.addressEntries()) {
+                if (entry.ip() != listenAddress_)
+                    continue;
+                listenInterface_ = interface.index();
+                listenPrefix_ = entry.prefixLength();
+                listenBroadcast_ = entry.broadcast();
+                break;
+            }
+            if (listenInterface_ != 0)
+                break;
+        }
+    }
+    const QHostAddress discoveryAddress = listenAddress_.isLoopback() ? listenAddress_ : QHostAddress::AnyIPv4;
+    if (!discovery_.bind(discoveryAddress, DiscoveryPort, QUdpSocket::DontShareAddress)) {
+        server->close();
+        server->deleteLater();
+        transition(Idle, tr("无法开启设备发现（UDP %1）。%2").arg(DiscoveryPort).arg(discovery_.errorString()));
+        return false;
+    }
+    if (deviceId_.isEmpty())
+        deviceId_ = QString::number(QRandomGenerator::system()->bounded(100'000'000u, 1'000'000'000u));
     server_ = server;
     endpoint_ = QString("%1:%2").arg(address).arg(server_->serverPort());
     connect(server_, &QWebSocketServer::newConnection, this, &Session::acceptConnections);
-    transition(Idle, tr("监听已开启。"));
+    refreshPassword();
     return true;
 }
 
@@ -198,36 +209,71 @@ void Session::stopListening()
     server->close();
     server->deleteLater();
     endpoint_.clear();
-    clearInvitation();
+    discovery_.close();
+    clearPassword();
     finish(tr("监听已关闭。"), "close");
 }
 
-void Session::createInvitation()
+void Session::refreshPassword()
 {
-    if (!listening() || paired() || state_ != Idle)
+    if (!listening() || state_ != Idle)
         return;
-    auto token = randomBytes(TokenBytes);
-    if (token.isEmpty()) {
-        transition(Idle, tr("无法生成邀请。"));
-        return;
-    }
-    invitation_ = {endpoint_, fingerprint(tls_.certificate.toDer()), fingerprint(identity_.publicKey), token};
-    invitationDeadline_.setRemainingTime(InvitationMs, Qt::PreciseTimer);
-    invitationTimer_.start(InvitationMs);
-    transition(Idle, tr("邀请已生成，有效期 5 分钟。"));
+    transition(Idle, renewPassword() ? tr("监听已开启，临时密码有效期 5 分钟。") : tr("无法生成临时密码。"));
 }
 
-void Session::clearInvitation()
+bool Session::renewPassword()
 {
-    invitationTimer_.stop();
-    invitation_ = {};
+    clearPassword();
+    password_ = randomBytes(PasswordBytes);
+    if (password_.isEmpty())
+        return false;
+    passwordDeadline_.setRemainingTime(passwordLifetimeMs_, Qt::PreciseTimer);
+    passwordTimer_.start(passwordLifetimeMs_);
+    return true;
+}
+
+void Session::clearPassword()
+{
+    passwordTimer_.stop();
+    password_.clear();
+}
+
+void Session::answerDiscovery()
+{
+    while (discovery_.hasPendingDatagrams()) {
+        const auto datagram = discovery_.receiveDatagram(MaxDiscoveryBytes + 1);
+        const auto source = datagram.senderAddress();
+        const auto destination = datagram.destinationAddress();
+        if (state_ != Idle || password_.isEmpty() || passwordDeadline_.hasExpired() ||
+            datagram.data().size() > MaxDiscoveryBytes || datagram.senderPort() <= 0 ||
+            parseIpv4Address(source.toString()).isNull() || source.isLoopback() != listenAddress_.isLoopback())
+            continue;
+        if (!listenAddress_.isLoopback() && source != listenAddress_ &&
+            (listenPrefix_ < 0 || !source.isInSubnet(listenAddress_, listenPrefix_)))
+            continue;
+        if ((!destination.isNull() && destination != listenAddress_ && destination != listenBroadcast_) ||
+            (source != listenAddress_ && datagram.interfaceIndex() && listenInterface_ &&
+             datagram.interfaceIndex() != uint(listenInterface_)))
+            continue;
+        const auto query = readMessage(QString::fromUtf8(datagram.data()));
+        const auto nonce = field(query, "nonce", NonceBytes, NonceBytes);
+        if (query.value("type") != "discover" || query.value("device_id") != deviceId_ || nonce.isEmpty() ||
+            !sameSecret(field(query, "proof", PinBytes, PinBytes), discoveryProof(password_, deviceId_, nonce)))
+            continue;
+        const auto pin = fingerprint(tls_.certificate.toDer());
+        const auto hostId = fingerprint(identity_.publicKey);
+        const auto reply = writeMessage({{"type", "offer"}, {"device_id", deviceId_}, {"nonce", encode(nonce)},
+                                        {"endpoint", endpoint_}, {"tls_pin", encode(pin)}, {"host_id", encode(hostId)},
+                                        {"proof", encode(discoveryProof(password_, deviceId_, nonce, endpoint_, pin, hostId))}});
+        discovery_.writeDatagram(reply.toUtf8(), source, quint16(datagram.senderPort()));
+    }
 }
 
 void Session::acceptConnections()
 {
     while (server_ && server_->hasPendingConnections()) {
         auto *socket = server_->nextPendingConnection();
-        if (socket_ || (!paired() && invitation().isEmpty())) {
+        if (socket_ || password_.isEmpty() || passwordDeadline_.hasExpired()) {
             socket->abort();
             socket->deleteLater();
             continue;
@@ -251,28 +297,83 @@ void Session::acceptConnections()
     }
 }
 
-void Session::connectTo(const QString &endpoint, const QString &invitationText)
+void Session::connectTo(const QString &deviceId, const QString &password)
 {
     if (!ready_ || role_ != Viewer || state_ != Idle)
         return;
-    const auto address = endpoint.trimmed();
-    if (!isIpv4Endpoint(address)) {
-        transition(Idle, tr("请输入被控端显示的 IPv4 地址和端口。"));
+    const auto id = deviceId.trimmed();
+    const auto secret = field({{"password", password.trimmed()}}, "password", PasswordBytes, PasswordBytes);
+    if (!isDeviceId(id) || secret.isEmpty()) {
+        transition(Idle, tr("请输入被控端显示的 9 位设备 ID 和完整临时密码。"));
         return;
     }
-    if (paired()) {
-        transcript_.tlsPin = peerPin_;
-        expectedHostId_ = fingerprint(peerKey_);
-    } else {
-        const auto invite = Invitation::parse(invitationText.trimmed());
-        if (invite.endpoint != address) {
-            transition(Idle, tr("请输入与地址匹配的有效邀请。"));
-            return;
-        }
-        transcript_.tlsPin = invite.tlsPin;
-        transcript_.token = invite.token;
-        expectedHostId_ = invite.hostId;
+    const auto nonce = randomBytes(NonceBytes);
+    if (nonce.isEmpty() || !discovery_.bind(QHostAddress::AnyIPv4, 0, QUdpSocket::DontShareAddress)) {
+        transition(Idle, tr("无法启动局域网设备发现。"));
+        return;
     }
+    discoveryTargets_ = {QHostAddress::LocalHost};
+    for (const auto &interface : QNetworkInterface::allInterfaces()) {
+        if (!interface.flags().testFlag(QNetworkInterface::IsUp) ||
+            interface.flags().testFlag(QNetworkInterface::IsLoopBack))
+            continue;
+        for (const auto &entry : interface.addressEntries()) {
+            if (parseIpv4Address(entry.ip().toString()).isNull() || entry.ip().isLoopback())
+                continue;
+            if (!discoveryTargets_.contains(entry.ip()))
+                discoveryTargets_.append(entry.ip());
+            if (!entry.broadcast().isNull() && !discoveryTargets_.contains(entry.broadcast()))
+                discoveryTargets_.append(entry.broadcast());
+        }
+    }
+    targetId_ = id;
+    password_ = secret;
+    discoveryNonce_ = nonce;
+    phaseTimer_.start(DiscoveryMs);
+    discoveryTimer_.start();
+    transition(Verifying, tr("正在查找被控设备。"));
+    sendDiscovery();
+}
+
+void Session::sendDiscovery()
+{
+    if (discoveryNonce_.isEmpty())
+        return;
+    const auto query = writeMessage({{"type", "discover"}, {"device_id", targetId_}, {"nonce", encode(discoveryNonce_)},
+                                     {"proof", encode(discoveryProof(password_, targetId_, discoveryNonce_))}}).toUtf8();
+    for (const auto &target : discoveryTargets_)
+        discovery_.writeDatagram(query, target, DiscoveryPort);
+}
+
+void Session::receiveDiscovery()
+{
+    while (!discoveryNonce_.isEmpty() && phaseTimer_.remainingTime() > 0 && discovery_.hasPendingDatagrams()) {
+        const auto datagram = discovery_.receiveDatagram(MaxDiscoveryBytes + 1);
+        if (datagram.data().size() > MaxDiscoveryBytes || datagram.senderPort() != DiscoveryPort)
+            continue;
+        const auto offer = readMessage(QString::fromUtf8(datagram.data()));
+        const auto address = offer.value("endpoint").toString();
+        const auto pin = field(offer, "tls_pin", PinBytes, PinBytes);
+        const auto hostId = field(offer, "host_id", PinBytes, PinBytes);
+        if (offer.value("type") != "offer" || offer.value("device_id") != targetId_ ||
+            field(offer, "nonce", NonceBytes, NonceBytes) != discoveryNonce_ ||
+            !isIpv4Endpoint(address) || address.section(u':', 0, 0) != datagram.senderAddress().toString() ||
+            pin.isEmpty() || hostId.isEmpty() ||
+            !sameSecret(field(offer, "proof", PinBytes, PinBytes),
+                        discoveryProof(password_, targetId_, discoveryNonce_, address, pin, hostId)))
+            continue;
+        discoveryTimer_.stop();
+        discovery_.close();
+        discoveryNonce_.clear();
+        transcript_.tlsPin = pin;
+        expectedHostId_ = hostId;
+        openEndpoint(address);
+        return;
+    }
+}
+
+void Session::openEndpoint(const QString &address)
+{
     auto *socket = new QWebSocket;
     socket->setProxy(QNetworkProxy::NoProxy);
     attach(socket);
@@ -297,7 +398,7 @@ void Session::connectTo(const QString &endpoint, const QString &invitationText)
     });
     connect(socket, &QWebSocket::connected, this, [this, socket] {
         if (socket_ == socket && !checkCertificate())
-            finish(tr("被控端 TLS 证书与本地信任不匹配。"));
+            finish(tr("被控端 TLS 证书与设备发现结果不匹配。"));
     });
     endpoint_ = address;
     phaseTimer_.start(HandshakeMs);
@@ -335,7 +436,7 @@ void Session::attach(QWebSocket *socket)
         if (socket_ != socket)
             return;
         finish(error == QAbstractSocket::SslHandshakeFailedError
-               ? tr("TLS 握手失败，请核对邀请或已保存的设备。")
+               ? tr("TLS 握手失败，请重新核对被控端设备 ID 和临时密码。")
                : tr("连接失败，请确认被控端正在监听。"));
     });
 }
@@ -343,7 +444,7 @@ void Session::attach(QWebSocket *socket)
 void Session::receive(const QString &text)
 {
     if ((state_ == Verifying || state_ == Waiting) && phaseTimer_.remainingTime() <= 0) {
-        finish(state_ == Waiting ? tr("本地批准超时。") : tr("连接验证超时。"), "close");
+        finish(tr("设备连接验证超时。"), "close");
         return;
     }
     const auto message = readMessage(text);
@@ -361,9 +462,9 @@ void Session::receive(const QString &text)
     } else if (role_ == Host && state_ == Verifying && type == "request") {
         receiveRequest(message);
     } else if (role_ == Viewer && state_ == Waiting && type == "approve") {
-        receiveApproval(message);
+        receiveAuthorization(message);
     } else if (role_ == Viewer && state_ == Waiting && type == "denied") {
-        finish(tr("被控端未批准连接。"));
+        finish(tr("被控端拒绝连接，请检查临时密码后重试。"));
     } else if (state_ == Connected && type == "heartbeat" && !heartbeatDeadline_.hasExpired()) {
         refreshHeartbeat();
     } else if (role_ == Host && state_ == Connected && previewEnabled_ && !heartbeatDeadline_.hasExpired() &&
@@ -442,69 +543,46 @@ void Session::receiveHello(const QJsonObject &message)
     auto request = transcript_.message("request");
     request.insert("viewer_nonce", encode(transcript_.viewerNonce));
     request.insert("viewer_key", encode(transcript_.viewerKey));
-    request.insert("token", encode(transcript_.token));
+    request.insert("proof", encode(transcript_.passwordProof(password_)));
+    clearPassword();
     if (transcript_.viewerNonce.isEmpty() || !sendSigned(request, "request")) {
         finish(tr("无法签署连接请求。"));
         return;
     }
-    phaseTimer_.start(ApprovalMs + HandshakeMs);
-    transition(Waiting, tr("等待被控端本地批准。"));
+    phaseTimer_.start(HandshakeMs);
+    transition(Waiting, tr("正在等待被控端完成连接验证。"));
 }
 
 void Session::receiveRequest(const QJsonObject &message)
 {
     transcript_.viewerNonce = field(message, "viewer_nonce", NonceBytes, NonceBytes);
     transcript_.viewerKey = field(message, "viewer_key", 1, MaxKeyBytes);
-    transcript_.token = field(message, "token", TokenBytes, TokenBytes);
     const auto signature = field(message, "signature", 1, MaxSignatureBytes);
-    const bool canRequest = paired() ? peerKey_ == transcript_.viewerKey
-                            : !invitationDeadline_.hasExpired() && sameSecret(invitation_.token, transcript_.token);
-    if (!canRequest || !message.value("token").isString() ||
-        message.value("token").toString() != encode(transcript_.token) || transcript_.viewerNonce.isEmpty() ||
+    const auto proof = field(message, "proof", PinBytes, PinBytes);
+    if (password_.isEmpty() || passwordDeadline_.hasExpired() || transcript_.viewerNonce.isEmpty() ||
+        !sameSecret(proof, transcript_.passwordProof(password_)) ||
         !Identity::verify(transcript_.viewerKey, transcript_.bytes("request"), signature)) {
-        finish(tr("主控身份或邀请验证失败。"), "denied");
+        finish(tr("主控身份或临时密码验证失败。"), "denied");
         return;
     }
-    phaseTimer_.start(ApprovalMs);
-    transition(Waiting, tr("收到连接请求，请核对设备指纹后批准。"));
-}
-
-void Session::approve()
-{
-    if (role_ != Host || state_ != Waiting)
-        return;
-    if (phaseTimer_.remainingTime() <= 0 ||
-        (!paired() && (invitationDeadline_.hasExpired() || !sameSecret(invitation_.token, transcript_.token)))) {
-        finish(tr("批准窗口或邀请已过期。"), "denied");
-        return;
-    }
-    if (!paired() && !savePeer(transcript_.viewerKey, {})) {
-        finish(tr("无法保存主控设备信任。"), "denied");
-        return;
-    }
-    clearInvitation();
-    auto approval = transcript_.message("approve");
+    clearPassword();
+    auto authorization = transcript_.message("approve");
     if (previewEnabled_)
-        approval.insert("preview", PreviewVersion);
-    if (!sendSigned(approval, "approve")) {
-        finish(tr("无法签署批准消息。"));
+        authorization.insert("preview", PreviewVersion);
+    if (!sendSigned(authorization, "approve")) {
+        finish(tr("无法签署会话授权消息。"));
         return;
     }
     connected();
 }
 
-void Session::receiveApproval(const QJsonObject &message)
+void Session::receiveAuthorization(const QJsonObject &message)
 {
     const auto signature = field(message, "signature", 1, MaxSignatureBytes);
     if (!Identity::verify(transcript_.hostKey, transcript_.bytes("approve"), signature)) {
-        finish(tr("被控端批准签名无效。"), "close");
+        finish(tr("被控端授权签名无效。"), "close");
         return;
     }
-    if (!paired() && !savePeer(transcript_.hostKey, transcript_.tlsPin)) {
-        finish(tr("无法保存被控设备信任。"), "close");
-        return;
-    }
-    // Older peers omit the opt-in field and keep their pairing-only behavior.
     if (message.value("preview").toInt() == PreviewVersion) {
         socket_->setMaxAllowedIncomingFrameSize(PreviewMaxBytes);
         socket_->setMaxAllowedIncomingMessageSize(PreviewMaxBytes);
@@ -517,31 +595,10 @@ void Session::receiveApproval(const QJsonObject &message)
     connected();
 }
 
-void Session::deny()
-{
-    if (role_ == Host && state_ == Waiting)
-        finish(tr("已拒绝连接请求。"), "denied");
-}
-
 void Session::disconnectPeer()
 {
     if (state_ != Idle)
         finish(tr("已结束会话。"), "close");
-}
-
-void Session::forgetPeer()
-{
-    if (!paired())
-        return;
-    QFile trust(trustPath_);
-    if (trust.exists() && !trust.remove()) {
-        finish(tr("无法删除信任记录。"), "close");
-        return;
-    }
-    peerKey_.clear();
-    peerPin_.clear();
-    clearInvitation();
-    finish(tr("已撤销本地设备信任。"), "close");
 }
 
 bool Session::sendSigned(QJsonObject message, const QByteArray &purpose)
@@ -573,7 +630,7 @@ void Session::connected()
     phaseTimer_.stop();
     refreshHeartbeat();
     heartbeat_.start();
-    transition(Connected, tr("身份已验证，会话已获本地批准。"));
+    transition(Connected, tr("临时密码已验证，会话已连接。"));
 }
 
 void Session::refreshHeartbeat()
@@ -585,6 +642,15 @@ void Session::refreshHeartbeat()
 void Session::finish(const QString &status, const QString &peerMessage)
 {
     phaseTimer_.stop();
+    if (role_ == Viewer) {
+        discoveryTimer_.stop();
+        discovery_.close();
+        discoveryNonce_.clear();
+        discoveryTargets_.clear();
+        targetId_.clear();
+        endpoint_.clear();
+        clearPassword();
+    }
     heartbeat_.stop();
     watchdog_.stop();
     const bool hadPreviewInFlight = previewInFlight_;
@@ -611,6 +677,10 @@ void Session::finish(const QString &status, const QString &peerMessage)
     transcript_ = {};
     expectedHostId_.clear();
     clearPreviewFrame();
+    if (listening() && (password_.isEmpty() || passwordDeadline_.hasExpired()) && !renewPassword()) {
+        transition(Idle, status + u' ' + tr("无法生成新的临时密码。"));
+        return;
+    }
     transition(Idle, status);
 }
 

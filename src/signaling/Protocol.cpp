@@ -3,6 +3,7 @@
 #include <QDataStream>
 #include <QIODevice>
 #include <QJsonDocument>
+#include <QMessageAuthenticationCode>
 
 namespace remote {
 
@@ -45,11 +46,16 @@ QByteArray Transcript::bytes(const QByteArray &purpose) const
     QByteArray result;
     QDataStream stream(&result, QIODevice::WriteOnly);
     stream.setVersion(QDataStream::Qt_6_0);
-    stream << QByteArray("miniRemote/loopback-pairing") << qint32(ProtocolVersion) << purpose
+    stream << QByteArray("miniRemote/session") << qint32(ProtocolVersion) << purpose
            << session << attempt << tlsPin << hostNonce << hostKey;
     if (purpose != "hello")
-        stream << viewerNonce << viewerKey << (token.isEmpty() ? QByteArray("") : token);
+        stream << viewerNonce << viewerKey;
     return result;
+}
+
+QByteArray Transcript::passwordProof(const QByteArray &password) const
+{
+    return QMessageAuthenticationCode::hash(bytes("password-proof"), password, QCryptographicHash::Sha256);
 }
 
 QJsonObject Transcript::message(const QString &type) const
@@ -64,25 +70,28 @@ bool Transcript::matches(const QJsonObject &message) const
            field(message, "attempt", IdBytes, IdBytes) == attempt;
 }
 
-QString Invitation::text() const
+bool isDeviceId(const QString &id)
 {
-    return writeMessage({{"type", "invite"}, {"endpoint", endpoint}, {"tls_pin", encode(tlsPin)},
-                         {"host_id", encode(hostId)}, {"token", encode(token)}});
+    if (id.size() != 9 || id.startsWith(u'0'))
+        return false;
+    for (const auto digit : id) {
+        if (digit < u'0' || digit > u'9')
+            return false;
+    }
+    return true;
 }
 
-Invitation Invitation::parse(const QString &text)
+QByteArray discoveryProof(const QByteArray &password, const QString &id, const QByteArray &nonce,
+                          const QString &endpoint, const QByteArray &pin, const QByteArray &hostId)
 {
-    const auto message = readMessage(text);
-    if (message.value("type") != "invite")
-        return {};
-    Invitation invitation{message.value("endpoint").toString(),
-                          field(message, "tls_pin", PinBytes, PinBytes),
-                          field(message, "host_id", PinBytes, PinBytes),
-                          field(message, "token", TokenBytes, TokenBytes)};
-    if (!isIpv4Endpoint(invitation.endpoint) || invitation.tlsPin.isEmpty() ||
-        invitation.hostId.isEmpty() || invitation.token.isEmpty())
-        return {};
-    return invitation;
+    QByteArray data;
+    QDataStream stream(&data, QIODevice::WriteOnly);
+    stream.setVersion(QDataStream::Qt_6_0);
+    stream << QByteArray("miniRemote/discovery") << qint32(ProtocolVersion)
+           << QByteArray(endpoint.isEmpty() ? "query" : "reply") << id << nonce;
+    if (!endpoint.isEmpty())
+        stream << endpoint << pin << hostId;
+    return QMessageAuthenticationCode::hash(data, password, QCryptographicHash::Sha256);
 }
 
 QHostAddress parseIpv4Address(const QString &text)
