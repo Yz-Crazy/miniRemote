@@ -8,10 +8,10 @@ ApplicationWindow {
     id: window
     required property Session session
     required property string monospaceFamily
-    width: 610
-    height: 530
+    width: 820
+    height: 760
     minimumWidth: 490
-    minimumHeight: 500
+    minimumHeight: 630
     visible: true
     title: qsTr("miniRemote · 主控端")
     color: Theme.background
@@ -46,7 +46,7 @@ ApplicationWindow {
                 font.weight: Font.DemiBold
             }
             Label {
-                text: qsTr("配对开发版 · 仅验证设备身份和会话批准")
+                text: qsTr("局域网 · 只读预览")
                 color: Theme.muted
             }
         }
@@ -140,7 +140,28 @@ ApplicationWindow {
                 onClicked: window.session.forgetPeer()
             }
         }
-        Item { Layout.fillHeight: true }
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumHeight: 120
+            color: Theme.ink
+            border.color: Theme.outline
+            clip: true
+
+            PreviewItem {
+                anchors.fill: parent
+                anchors.margins: 1
+                visible: window.session.hasPreviewFrame
+                frame: window.session.previewFrame
+            }
+            Label {
+                anchors.centerIn: parent
+                visible: !window.session.hasPreviewFrame
+                color: Theme.muted
+                text: window.session.previewAvailable ? qsTr("等待画面")
+                      : window.session.state === Session.Connected ? qsTr("被控端未提供画面") : qsTr("未连接")
+            }
+        }
         ColumnLayout {
             Layout.fillWidth: true
             visible: window.session.ready

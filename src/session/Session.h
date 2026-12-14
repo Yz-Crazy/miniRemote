@@ -4,6 +4,7 @@
 #include "signaling/Protocol.h"
 
 #include <QDeadlineTimer>
+#include <QImage>
 #include <QLockFile>
 #include <QObject>
 #include <QStringList>
@@ -25,6 +26,10 @@ class Session : public QObject {
     Q_PROPERTY(bool listening READ listening NOTIFY changed)
     Q_PROPERTY(bool paired READ paired NOTIFY changed)
     Q_PROPERTY(bool ready READ ready CONSTANT)
+    Q_PROPERTY(bool previewAvailable READ previewAvailable NOTIFY changed)
+    Q_PROPERTY(bool previewRequested READ previewRequested NOTIFY changed)
+    Q_PROPERTY(QImage previewFrame READ previewFrame NOTIFY previewFrameChanged)
+    Q_PROPERTY(bool hasPreviewFrame READ hasPreviewFrame NOTIFY previewFrameChanged)
 
 public:
     enum Role { Host, Viewer };
@@ -43,6 +48,13 @@ public:
     bool listening() const { return server_ != nullptr; }
     bool paired() const { return !peerKey_.isEmpty(); }
     bool ready() const { return ready_; }
+    bool previewAvailable() const { return previewAvailable_; }
+    QImage previewFrame() const { return previewFrame_; }
+    bool hasPreviewFrame() const { return !previewFrame_.isNull(); }
+    void enablePreview();
+    bool previewRequested() const { return state_ == Connected && previewRequested_; }
+    bool canSendPreview() const;
+    void sendPreview(const QByteArray &jpeg);
 
     bool startListening(int port);
     Q_INVOKABLE void startListening() { startListening(47821); }
@@ -58,6 +70,7 @@ public:
 
 signals:
     void changed();
+    void previewFrameChanged();
 
 private:
     bool readPeer();
@@ -65,6 +78,8 @@ private:
     void acceptConnections();
     void attach(QWebSocket *socket);
     void receive(const QString &text);
+    void receivePreview(const QByteArray &jpeg);
+    void clearPreviewFrame();
     void receiveHello(const QJsonObject &message);
     void receiveRequest(const QJsonObject &message);
     void receiveApproval(const QJsonObject &message);
@@ -80,6 +95,12 @@ private:
     Role role_;
     State state_ = Idle;
     bool ready_ = false;
+    bool previewEnabled_ = false;
+    bool previewAvailable_ = false;
+    bool previewRequested_ = false;
+    bool previewInFlight_ = false;
+    QImage previewFrame_;
+    QTimer previewFrameTimer_;
     QString status_;
     QString endpoint_;
     QString trustPath_;

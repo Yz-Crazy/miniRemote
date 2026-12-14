@@ -1,5 +1,7 @@
 #include "Session.h"
 
+#include "media/PreviewCodec.h"
+
 #include <QDir>
 #include <QFile>
 #include <QNetworkInterface>
@@ -71,6 +73,9 @@ Session::Session(Role role, const QString &directory, QObject *parent)
     connect(&watchdog_, &QTimer::timeout, this, [this] {
         finish(tr("连接心跳超时。"), "close");
     });
+    previewFrameTimer_.setSingleShot(true);
+    previewFrameTimer_.setInterval(HeartbeatTimeoutMs);
+    connect(&previewFrameTimer_, &QTimer::timeout, this, &Session::clearPreviewFrame);
 }
 
 Session::~Session()
@@ -318,9 +323,9 @@ void Session::attach(QWebSocket *socket)
         if (socket_ == socket)
             receive(text);
     });
-    connect(socket, &QWebSocket::binaryMessageReceived, this, [this, socket] {
+    connect(socket, &QWebSocket::binaryMessageReceived, this, [this, socket](const QByteArray &jpeg) {
         if (socket_ == socket)
-            finish(tr("收到不受支持的消息。"));
+            receivePreview(jpeg);
     });
     connect(socket, &QWebSocket::disconnected, this, [this, socket] {
         if (socket_ == socket)
@@ -361,8 +366,61 @@ void Session::receive(const QString &text)
         finish(tr("被控端未批准连接。"));
     } else if (state_ == Connected && type == "heartbeat" && !heartbeatDeadline_.hasExpired()) {
         refreshHeartbeat();
+    } else if (role_ == Host && state_ == Connected && previewEnabled_ && !heartbeatDeadline_.hasExpired() &&
+               type == "preview_start" && !previewRequested_) {
+        previewRequested_ = true;
+        emit changed();
+    } else if (role_ == Host && previewRequested() && !heartbeatDeadline_.hasExpired() &&
+               type == "preview_ack" && previewInFlight_) {
+        previewInFlight_ = false;
     } else {
         finish(tr("收到与当前会话状态不符的消息。"));
+    }
+}
+
+void Session::enablePreview()
+{
+    if (role_ == Host && !listening())
+        previewEnabled_ = true;
+}
+
+bool Session::canSendPreview() const
+{
+    return socket_ && previewRequested() && !previewInFlight_ && !heartbeatDeadline_.hasExpired() &&
+           socket_->bytesToWrite() == 0;
+}
+
+void Session::sendPreview(const QByteArray &jpeg)
+{
+    if (!canSendPreview() || jpeg.isEmpty() || jpeg.size() > PreviewMaxBytes)
+        return;
+    previewInFlight_ = true;
+    if (socket_->sendBinaryMessage(jpeg) != jpeg.size())
+        finish(tr("无法发送桌面预览。"));
+}
+
+void Session::receivePreview(const QByteArray &jpeg)
+{
+    if (role_ != Viewer || state_ != Connected || !previewAvailable_ || heartbeatDeadline_.hasExpired()) {
+        finish(tr("收到与当前会话状态不符的画面。"));
+        return;
+    }
+    const auto image = decodePreview(jpeg);
+    if (image.isNull() || !send(transcript_.message("preview_ack"))) {
+        finish(tr("无法接收桌面预览。"));
+        return;
+    }
+    previewFrame_ = image;
+    previewFrameTimer_.start();
+    emit previewFrameChanged();
+}
+
+void Session::clearPreviewFrame()
+{
+    previewFrameTimer_.stop();
+    if (!previewFrame_.isNull()) {
+        previewFrame_ = {};
+        emit previewFrameChanged();
     }
 }
 
@@ -425,7 +483,10 @@ void Session::approve()
         return;
     }
     clearInvitation();
-    if (!sendSigned(transcript_.message("approve"), "approve")) {
+    auto approval = transcript_.message("approve");
+    if (previewEnabled_)
+        approval.insert("preview", PreviewVersion);
+    if (!sendSigned(approval, "approve")) {
         finish(tr("无法签署批准消息。"));
         return;
     }
@@ -442,6 +503,16 @@ void Session::receiveApproval(const QJsonObject &message)
     if (!paired() && !savePeer(transcript_.hostKey, transcript_.tlsPin)) {
         finish(tr("无法保存被控设备信任。"), "close");
         return;
+    }
+    // Older peers omit the opt-in field and keep their pairing-only behavior.
+    if (message.value("preview").toInt() == PreviewVersion) {
+        socket_->setMaxAllowedIncomingFrameSize(PreviewMaxBytes);
+        socket_->setMaxAllowedIncomingMessageSize(PreviewMaxBytes);
+        if (!send(transcript_.message("preview_start"))) {
+            finish(tr("无法请求桌面预览。"));
+            return;
+        }
+        previewAvailable_ = true;
     }
     connected();
 }
@@ -484,7 +555,9 @@ bool Session::sendSigned(QJsonObject message, const QByteArray &purpose)
 
 bool Session::send(const QJsonObject &message)
 {
-    return socket_ && socket_->bytesToWrite() <= MaxMessageBytes &&
+    // A single queued JPEG must not make the control heartbeat fail.
+    const auto queueLimit = role_ == Host && previewInFlight_ ? PreviewMaxBytes + MaxMessageBytes : MaxMessageBytes;
+    return socket_ && socket_->bytesToWrite() <= queueLimit &&
            socket_->sendTextMessage(writeMessage(message)) > 0;
 }
 
@@ -514,10 +587,14 @@ void Session::finish(const QString &status, const QString &peerMessage)
     phaseTimer_.stop();
     heartbeat_.stop();
     watchdog_.stop();
+    const bool hadPreviewInFlight = previewInFlight_;
+    previewInFlight_ = false;
+    previewRequested_ = false;
+    previewAvailable_ = false;
     if (auto *socket = socket_) {
         socket_ = nullptr;
         QObject::disconnect(socket, nullptr, this, nullptr);
-        if (!peerMessage.isEmpty() && !transcript_.session.isEmpty() &&
+        if (!hadPreviewInFlight && !peerMessage.isEmpty() && !transcript_.session.isEmpty() &&
             socket->state() == QAbstractSocket::ConnectedState && socket->bytesToWrite() <= MaxMessageBytes) {
             socket->sendTextMessage(writeMessage(transcript_.message(peerMessage)));
             connect(socket, &QWebSocket::disconnected, socket, &QObject::deleteLater);
@@ -533,6 +610,7 @@ void Session::finish(const QString &status, const QString &peerMessage)
     }
     transcript_ = {};
     expectedHostId_.clear();
+    clearPreviewFrame();
     transition(Idle, status);
 }
 

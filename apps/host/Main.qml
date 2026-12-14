@@ -8,6 +8,7 @@ ApplicationWindow {
     id: window
     required property Session session
     required property string monospaceFamily
+    required property string previewDescription
     width: 610
     height: 500
     minimumWidth: 490
@@ -38,7 +39,9 @@ ApplicationWindow {
                 font.weight: Font.DemiBold
             }
             Label {
-                text: qsTr("配对开发版 · 仅验证设备身份和会话批准")
+                text: window.previewDescription.length === 0 ? qsTr("配对开发版")
+                      : window.session.previewRequested ? qsTr("正在共享：%1").arg(window.previewDescription)
+                      : qsTr("待共享：%1").arg(window.previewDescription)
                 color: Theme.muted
             }
         }
@@ -167,7 +170,7 @@ ApplicationWindow {
                     onClicked: window.session.deny()
                 }
                 Button {
-                    text: qsTr("批准连接")
+                    text: window.previewDescription.length > 0 ? qsTr("批准连接并允许共享") : qsTr("批准连接")
                     visible: window.session.state === Session.Waiting
                     highlighted: true
                     onClicked: window.session.approve()
