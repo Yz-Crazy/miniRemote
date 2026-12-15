@@ -51,6 +51,28 @@ $LASTEXITCODE | Set-Content "$($run.FullName)\dxgi-invalid-display-exit-code.txt
 
 动态场景应有 `desktop_frames > 0`、有效的纹理尺寸和退出码 `0`。无效显示器应报告 `find_display`、`0x887a0002` 和退出码 `1`。若切换显示模式或全屏状态后出现 `DXGI_ERROR_ACCESS_LOST`，保留 HRESULT 和退出码，待场景稳定后另开一轮测量。探针 `PASS` 只计入 DXGI 采集用例，端到端呈现帧率单独测量。
 
+## Windows 游戏输入探针
+
+从 Windows MSVC 暂存包运行 `remote-m0-sendinput-probe.exe`。它是本地验收工具，不监听网络、不改游戏配置、不尝试提升权限。仅在授权的本地离线测试场景中运行，确认当前账号与游戏使用普通权限，并记录游戏版本、画面模式和键位。键盘场景将左 Shift 与物理 W 键按住约 800 ms；鼠标场景在按住右键时发送十次向右的相对移动。选择能分别观察到这两种操作的游戏场景。
+
+```powershell
+$run = New-Item -ItemType Directory .\artifacts\m0-win-local\windows-sendinput-001
+$probe = '.\out\stage-m0\bin\remote-m0-sendinput-probe.exe'
+$title = '替换为游戏实际窗口标题'
+$scenario = 'keyboard'
+& $probe --scenario $scenario --window-title $title |
+    Set-Content -Encoding utf8 "$($run.FullName)\$scenario.json"
+$LASTEXITCODE | Set-Content "$($run.FullName)\$scenario-exit-code.txt"
+```
+
+键盘测完后将 `$scenario` 改为 `mouse`，再单独运行。每项启动后五秒内切到对应游戏窗口，松开本地键鼠。标题不符或已有相关键鼠按住时不注入。按 `Esc` 或切走窗口可中断；普通取消、失焦和部分发送失败均尝试释放探针已成功按下的键鼠。避免强制结束进程，强制结束不保证执行清理。
+
+- 完整序列应分别收到 `accepted_events=4`（键盘）和 `accepted_events=12`（鼠标），`release_failures` 与 `unreleased_controls` 均为 `0`，退出码为 `0`。
+- 用错误标题复跑应为 `foreground_title_mismatch`、`accepted_events=0`、退出码 `2`；在按住期间切走游戏窗口或按 `Esc`，应停止发送新的按下和移动，记录 `foreground_changed` 或 `cancelled`，且 `unreleased_controls=0`。用不同的文件名或证据目录保留各自的 JSON 和退出码。
+- `SendInput` 返回成功仅说明事件被系统接收。单独在录像或人工记录中确认游戏内组合键动作、镜头转向及结束后无粘键或粘鼠标，填写实测结果；仅探针 `PASS` 不代表游戏响应通过。若 `SendInput` 返回失败，保留错误值，不能仅凭该值判定是否为权限隔离。
+
+`m0-input-sequence` 用替身回归事件顺序、取消、部分失败和释放重试，不计入游戏输入验收。
+
 ## 合成 H.264 基线
 
 用带 `libx264` 和 `trace_headers` 的 FFmpeg，在本轮证据目录生成和检查一秒码流。
