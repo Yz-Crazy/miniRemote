@@ -34,6 +34,23 @@ GN 产出上游 `webrtc_lib_link_test.exe` 和供 CMake 导入的 H.264 探针 D
 
 在 `PATH` 无构建树和 Qt 安装目录的普通终端运行 `out/stage-m0/bin/remote-m0-h264-probe.exe`，保存输出和退出码。同一暂存目录内从资源管理器启动主控端和被控端，按 README 的正常入口完成本机预览并结束连接，记录两端启动、画面与清屏。保存 `cl /Bv`、GN、Ninja、Clang 版本与 Windows SDK、VC 运行库实际版本。
 
+## Windows DXGI 采集探针
+
+Windows MSVC 构建会生成 `remote-m0-dxgi-probe.exe`，可独立于 libwebrtc 运行。`m0-dxgi-probe-help` 通过 CTest 检查程序可启动。真机测量在本地登录的桌面会话中执行。先让目标显示器播放连续动态画面，或在指定游戏中重复同一段操作，再运行安装后的探针。
+
+```powershell
+$run = New-Item -ItemType Directory .\artifacts\m0-win-local\windows-dxgi-001
+$probe = '.\out\stage-m0\bin\remote-m0-dxgi-probe.exe'
+& $probe --seconds 10 | Set-Content -Encoding utf8 "$($run.FullName)\dxgi-capture.json"
+$LASTEXITCODE | Set-Content "$($run.FullName)\dxgi-exit-code.txt"
+& $probe --seconds 1 --display '\\.\DISPLAY9999' | Set-Content -Encoding utf8 "$($run.FullName)\dxgi-invalid-display.json"
+$LASTEXITCODE | Set-Content "$($run.FullName)\dxgi-invalid-display-exit-code.txt"
+```
+
+默认采集主屏，可用 `--display '\\.\DISPLAY2'` 指定另一块已连接的显示器。探针在采集期间只读取 D3D11 纹理描述与 DXGI 帧信息，退出时输出一次 JSON。`desktop_capture_fps` 按收到的桌面图像更新计数，鼠标指针更新单列，`additional_accumulated_updates` 记录 DXGI 在各次采集前合并的额外更新。另行记录 Windows 显示设置中的实际刷新率、GPU 驱动、游戏版本及重复场景。
+
+动态场景应有 `desktop_frames > 0`、有效的纹理尺寸和退出码 `0`。无效显示器应报告 `find_display`、`0x887a0002` 和退出码 `1`。若切换显示模式或全屏状态后出现 `DXGI_ERROR_ACCESS_LOST`，保留 HRESULT 和退出码，待场景稳定后另开一轮测量。探针 `PASS` 只计入 DXGI 采集用例，端到端呈现帧率单独测量。
+
 ## 合成 H.264 基线
 
 用带 `libx264` 和 `trace_headers` 的 FFmpeg，在本轮证据目录生成和检查一秒码流。

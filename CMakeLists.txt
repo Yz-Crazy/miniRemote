@@ -88,6 +88,22 @@ if(WIN32)
 endif()
 
 include(CTest)
+if(WIN32 AND MSVC)
+    qt_add_executable(remote-m0-dxgi-probe
+        tests/M0DxgiCaptureProbe.cpp
+        src/media/windows/DxgiCapture.cpp
+        src/media/windows/DxgiCapture.h
+    )
+    target_include_directories(remote-m0-dxgi-probe PRIVATE src)
+    target_compile_definitions(remote-m0-dxgi-probe PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(remote-m0-dxgi-probe PRIVATE Qt6::Core d3d11 dxgi user32)
+    install(TARGETS remote-m0-dxgi-probe RUNTIME DESTINATION bin)
+    if(BUILD_TESTING)
+        add_test(NAME m0-dxgi-probe-help COMMAND remote-m0-dxgi-probe --help)
+        set_tests_properties(m0-dxgi-probe-help PROPERTIES TIMEOUT 10)
+    endif()
+endif()
+
 set(MINIREMOTE_M0_RTC_DIR "" CACHE PATH "Output of scripts/build-webrtc-m0.py")
 if(MINIREMOTE_M0_RTC_DIR)
     if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
