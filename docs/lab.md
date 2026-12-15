@@ -89,6 +89,25 @@ $LASTEXITCODE | Set-Content "$run\exit-code.txt"
 
 ## NVIDIA 真机验收
 
+### NVENC → RTP → NVDEC 回环
+
+在 Windows NVIDIA 参考机上使用支持 `h264_nvenc`、CUDA 硬解、`trace_headers` 和 `framehash` 的 FFmpeg。测试使用设备索引 `0`。从仓库根目录运行以下命令，使用新的证据目录。
+
+```powershell
+$run = '.\artifacts\m0-win-local\windows-nvidia-rtp-001'
+$ffmpeg = (Get-Command ffmpeg.exe).Source
+python .\scripts\check-h264-rtp-m0.py --nvidia --ffmpeg $ffmpeg .\out\stage-m0\bin\remote-m0-h264-rtp-probe.exe $run
+$result = $LASTEXITCODE
+if (Test-Path $run) {
+    $result | Set-Content "$run\exit-code.txt"
+    & $ffmpeg -version | Set-Content "$run\ffmpeg-version.txt"
+    nvidia-smi -L | Set-Content "$run\gpu-list.txt"
+    nvidia-smi '--query-gpu=index,name,driver_version' --format=csv | Set-Content "$run\gpu-driver.txt"
+}
+```
+
+`PASS` 要求 NVENC 产出 `1080p120` 合成码流，SPS 为 High 5.1，画面仅包含 I/P 切片。RTP 须实际执行分片和聚合，负载上限为 1200 字节。原始码流和重组码流分别交给 NVDEC，解码为 `1920×1080` CUDA 帧并回读为 NV12，比较 120 帧的 SHA-256。保留 `encode.log`、`trace-headers.log`、`rtp-stats.json`、两份解码日志和 `framehash`。该用例验证进程内 RTP 封包和 GPU 编解码的正确性。双端 RTC 传输、零 CPU 回读的 Qt 纹理交接及呈现帧率仍需单独实测。
+
 | 用例 | 证据 |
 | --- | --- |
 | 回环 RTC | 保存双方 SDP 的 H.264 FMTP、实际发送方向的 profile/level、RTP 帧统计和收到的 SPS。确认 `1080p120` 下无 B 帧。 |
