@@ -75,6 +75,18 @@ $LASTEXITCODE | Set-Content "$run\exit-code.txt"
 
 使用新的证据目录。脚本生成带 AUD 的 High 5.1 `1080p120` Annex B 码流。探针逐帧分包、解析 RTP 头并重组码流，检查序列号、90 kHz 时间戳和帧尾标记。`PASS` 要求实际经过 FU-A 分片和 STAP-A 聚合、最大 RTP 负载不超过 1200 字节，且回环前后的 120 帧软件解码 SHA-256 全部一致。保留 `rtp-stats.json`、两份 `framehash` 文件、编解码日志和退出码，随 `manifest.json` 记录构建版本和 FFmpeg 版本。该用例在单进程中运行，随后按 NVIDIA 真机用例验证 `PeerConnection`、硬件编解码和实际呈现帧率。
 
+## H.264 PeerConnection 双端回环
+
+按前面的 Windows 步骤重建固定提交的 WebRTC 和暂存包。以下用例在同一进程内创建两个 `PeerConnection`，通过 `127.0.0.1` 上的 UDP 套接字建立 ICE 和 DTLS-SRTP 连接，无需信令服务器、STUN 或 TURN。
+
+```powershell
+$run = '.\artifacts\m0-win-local\windows-h264-peer-001'
+python .\scripts\check-h264-rtp-m0.py --peer-connection .\out\stage-m0\bin\remote-m0-h264-peer-probe.exe $run
+$LASTEXITCODE | Set-Content "$run\exit-code.txt"
+```
+
+探针检查 offer 和 answer 使用相同的 H.264 RTP 负载类型，以及 `profile-level-id=640033`、`packetization-mode=1` 和 `level-asymmetry-allowed=1`。两端的视频 DTLS 传输须已连接并协商出相同的 SRTP 密码套件。发送端回放一帧 `320×240` 的 High 5.1 合成码流，接收端保存经过解包重组的压缩帧。FFmpeg 软件解码前后的帧并比较 SHA-256。将 `peer-stats.json`、`peer-probe.log`、两份 `framehash` 和退出码与提交和工具版本一起记录。硬件编解码、`1080p120` 和 Qt 呈现需要下方的真机用例验证。
+
 ## NVIDIA 真机验收
 
 | 用例 | 证据 |

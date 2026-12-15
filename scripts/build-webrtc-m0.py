@@ -45,7 +45,8 @@ def build(source):
     subprocess.run([str(gn), "gen", str(output), f"--root-target=//{overlay}",
                     "--fail-on-unused-args"], cwd=source, env=tool_env, check=True)
     subprocess.run([str(ninja), "-C", str(output), "m0"], cwd=source, env=tool_env, check=True)
-    for name in ("miniremote_m0_rtc.dll", "miniremote_m0_rtc.dll.lib", "webrtc_lib_link_test.exe"):
+    for name in ("miniremote_m0_rtc.dll", "miniremote_m0_rtc.dll.lib", "webrtc_lib_link_test.exe",
+                 "remote-m0-h264-peer-probe.exe"):
         if not (output / name).is_file():
             raise ValueError(f"Missing expected GN output: {name}")
     stamp.write_text(revision + "\n", encoding="utf-8")
