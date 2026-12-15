@@ -13,11 +13,18 @@ rtc_shared_library("miniremote_m0_rtc") {
   deps = [
     "//api:rtp_parameters",
     "//api/video_codecs:video_codecs_api",
+    "//common_video",
     "//media:rtc_sdp_video_format_utils",
+    "//modules/rtp_rtcp",
+    "//modules/rtp_rtcp:rtp_rtcp_format",
+    "//modules/video_coding",
+    "//modules/video_coding:codec_globals_headers",
   ]
   defines = [ "MINIREMOTE_M0_RTC_EXPORTS" ]
   sources = [
     "H264LevelBridge.cpp",
     "H264LevelBridge.h",
+    "H264RtpBridge.cpp",
+    "H264RtpBridge.h",
   ]
 }
