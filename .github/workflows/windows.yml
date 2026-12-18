@@ -1,0 +1,126 @@
+name: Windows Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Windows x64 / ${{ matrix.variant }}
+    runs-on: windows-2022
+    timeout-minutes: ${{ matrix.variant == 'm0-rtc' && 330 || 45 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [clients, m0-rtc]
+    env:
+      OPENSSL_ROOT: 'C:\Program Files\OpenSSL'
+      DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Restore M0 WebRTC binaries
+        if: matrix.variant == 'm0-rtc'
+        id: rtc
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: out/rtc
+          key: rtc-win2022-x64-${{ hashFiles('third_party/versions.lock', 'third_party/webrtc-m0/**', 'scripts/build-webrtc-m0.py') }}
+
+      - name: Install Windows SDK 10.0.28000.2270 and debugging tools
+        if: matrix.variant == 'm0-rtc' && steps.rtc.outputs.cache-hit != 'true'
+        run: |
+          $setup = "$env:RUNNER_TEMP\winsdksetup.exe"
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2370315' -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne 'e9f1bde566381355e594e2f90daf4f714eb5c7ef2c45c501ce236afe2abea300') {
+            throw 'Unexpected Windows SDK installer SHA-256'
+          }
+          $install = Start-Process $setup -ArgumentList '/quiet /norestart' -Wait -PassThru
+          if ($install.ExitCode -notin 0, 3010) { throw "SDK setup failed: $($install.ExitCode)" }
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits\10"
+          Get-Item "$kits\Include\10.0.28000.0\um\Windows.h", "$kits\Debuggers\x64\dbghelp.dll"
+
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+          vsversion: '2022'
+
+      - name: Build pinned WebRTC and M0 probes
+        if: matrix.variant == 'm0-rtc' && steps.rtc.outputs.cache-hit != 'true'
+        env:
+          DEPOT_TOOLS_UPDATE: '0'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $lock = Get-Content third_party/versions.lock -Raw | ConvertFrom-StringData
+          $revision = $lock.libwebrtc
+          if ($revision -notmatch '^[0-9a-f]{40}$') { throw 'Missing WebRTC revision' }
+          $root = Join-Path ([IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)) 'rtc'
+          $tools = "$root\depot_tools"
+          $checkout = "$root\webrtc"
+          New-Item -ItemType Directory -Path $tools, $checkout
+          git config --global core.longpaths true
+          git init $tools
+          git -C $tools fetch --depth=1 https://chromium.googlesource.com/chromium/tools/depot_tools.git ecd6ec0d094a6c4f08bf392ee533fe16c21708a2
+          git -C $tools checkout --detach FETCH_HEAD
+          $env:PATH = "$tools;$env:PATH"
+          & "$tools\cipd_bin_setup.bat"
+          & "$tools\bootstrap\win_tools.bat"
+          Push-Location $checkout
+          gclient.bat config --name src https://webrtc.googlesource.com/src.git
+          gclient.bat sync --no-history --revision "src@$revision"
+          Pop-Location
+          python scripts/build-webrtc-m0.py "$checkout\src"
+          $bin = "$checkout\src\out\miniremote-m0-win-x64"
+          New-Item -ItemType Directory -Path out/rtc -Force
+          Copy-Item "$bin\miniremote_m0_rtc.dll", "$bin\miniremote_m0_rtc.dll.lib", "$bin\miniremote-webrtc-revision.txt", "$bin\remote-m0-h264-peer-probe.exe", "$bin\webrtc_lib_link_test.exe" out/rtc
+
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: '6.8.2'
+          arch: win64_msvc2022_64
+          modules: qtwebsockets
+          cache: true
+
+      - name: Configure, build and stage Release
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $options = @("-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR", "-DOPENSSL_ROOT_DIR=$env:OPENSSL_ROOT")
+          if ('${{ matrix.variant }}' -eq 'm0-rtc') {
+            Get-Item out/rtc/remote-m0-h264-peer-probe.exe
+            $options += "-DMINIREMOTE_M0_RTC_DIR=$env:GITHUB_WORKSPACE\out\rtc"
+          }
+          & "$env:OPENSSL_ROOT\bin\openssl.exe" version
+          cmake --preset windows-release @options
+          cmake --build --preset windows-release --parallel 4
+          cmake --install out/build/windows-release --config Release --prefix out/stage
+          Get-Item out/stage/bin/remote-host.exe, out/stage/bin/remote-viewer.exe, out/stage/bin/libcrypto-3-x64.dll, out/stage/bin/libssl-3-x64.dll
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: miniRemote-windows-x64-${{ matrix.variant }}
+          path: out/stage/
+          if-no-files-found: error
+
+      - name: Run CTest
+        run: ctest --preset windows-release --output-on-failure --no-tests=error --output-junit "$env:GITHUB_WORKSPACE\out\ctest.xml"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tests-windows-x64-${{ matrix.variant }}
+          path: |
+            out/ctest.xml
+            out/build/windows-release/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
