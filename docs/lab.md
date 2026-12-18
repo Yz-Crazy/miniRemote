@@ -130,6 +130,34 @@ FFmpeg 预编码一秒 `1920×1080`、120 fps、12 Mbps 的 Annex B 合成流。
 
 接收探针保存压缩帧，向 WebRTC 回送的黑帧只用于完成回调；实际解码与哈希比较在回环结束后由 FFmpeg 完成。`metrics.json` 的 `rtp_timestamp_fps` 来自首尾 RTP 时间戳与 90 kHz 时钟，不是实测硬解吞吐或屏幕呈现帧率。本项不能替代实时 NVDEC → CUDA/D3D11 → Qt 呈现测试。配置时找到 Python 3.9 或以上版本会注册 `m0-h264-peer-verifier`，仅回归统计与时间戳判定，不建立 RTC 连接。
 
+## Windows Qt Quick 纹理交接与拍屏
+
+从 Windows Release 暂存包或 Actions 的 `miniRemote-windows-x64-clients` 解压目录运行 `bin/remote-m0-texture-probe.exe`。它不需要 WebRTC 或 CUDA。先将主显示器设为 `1920×1080`、144 Hz 或以上，记录 GPU、驱动及实际刷新率。以下命令使用本地暂存包路径，在正常登录的桌面上运行，采样期间保持窗口可见。
+
+```powershell
+$run = New-Item -ItemType Directory .\artifacts\m0-win-local\windows-texture-001
+& .\out\stage-m0\bin\remote-m0-texture-probe.exe --seconds 10 |
+    Set-Content -Encoding utf8 "$run\texture.json"
+$LASTEXITCODE | Set-Content "$run\texture-exit-code.txt"
+```
+
+全屏画面包含移动色条和黑白帧号。源帧号由 QPC 按 120 fps 生成；延迟时跳过过期帧，不补播。Qt 渲染线程从同一 D3D11 设备创建三张 RGBA 纹理并一次性包装，直接写入渲染目标，不做显式纹理拷贝或 CPU 回读。切换纹理时在旧纹理最后一次使用之后插入 GPU 事件，查询完成后才复用；没有可写纹理时保留当前画面。`pool_busy_updates` 是无可用纹理的更新次数，不是丢帧数。
+
+仅当采样正常结束、发生纹理复用且采样期内至少记录一次换帧，探针才输出 `PASS` 并退出 `0`。检查 `adapter`、`backend` 和 `texture_reuses`，留存 `swap_frame_id_qpc`（每项为源帧号和首次 Qt 换帧的 QPC 值）。探针在采样结束后保留末帧约 500 毫秒，便于拍到完整片段。迟到的末帧仍记录帧号供拍屏核对，但不计入 `unique_qt_swaps` 和 `unique_qt_swap_fps`。这两项排除相同帧号的重绘，不证明已扫描到屏幕；`display_fps_status` 保持 `NOT_RUN`。按 Esc 提前取消、软件适配器、纹理创建或完成查询失败均不得记作通过；参数 `--seconds` 超出 1–120 范围应退出 `2`。
+
+**实际显示测量**：使用固定机位、恒定采样率至少 240 fps 的高速相机，保留原始录像。以首个显示的夹具帧为起点，按探针请求时长截取完整片段，不插帧、不变帧率、不删冻结段。示例用 240 fps 拍摄 10 秒，`$first` 为原始录像中片段首帧的零基索引。将裁剪参数替换为相机画面中帧号条的实际宽、高、左、上坐标，横向完整覆盖 36 格，纵向取条带中间的窄行。示例坐标只适用于与源画面像素对齐的 1080p 画面。
+
+```powershell
+$first = 0
+ffmpeg -v error -i "$run\camera.mp4" -vf "trim=start_frame=${first}:end_frame=$($first+2400),crop=1728:16:96:532,scale=36:1:flags=area,format=gray" -fps_mode passthrough -f rawvideo "$run\marker.gray"
+if ($LASTEXITCODE -ne 0) { throw 'Camera extraction failed' }
+python .\scripts\check-display-m0.py "$run\texture.json" "$run\marker.gray" --capture-fps 240 |
+    Set-Content -Encoding utf8 "$run\metrics.json"
+$LASTEXITCODE | Set-Content "$run\display-exit-code.txt"
+```
+
+脚本使用实际拍摄帧率而非慢动作播放帧率。每帧按黑白起始对、16 位高位在前的互补编码和白黑结束对解码。任一对灰度差低于 64、边界标记错误、帧号倒退、帧号不在探针记录中或样本长度不符时拒绝输出测量结果，保留原片排查拍摄条件。`display_fps` 为拍到的不同源帧数除以完整秒数，`interval_p95_ms` 为相邻新帧首次出现时间差的最近秩 p95，只有一帧时为 `null`。相机采样精度为 `1000 / capture_fps` 毫秒。该用例只测合成纹理，不能替代 NVDEC/CUDA 互操作、远程链路或 A2/A3 验收。
+
 ## NVIDIA 真机验收
 
 ### NVENC → RTP → NVDEC 回环
@@ -157,4 +185,6 @@ if (Test-Path $run) {
 | 硬编、硬解与呈现 | 记录两端 GPU、驱动、显示器刷新率和 Qt 渲染后端。保存 NVENC、NVDEC、CUDA/D3D11 互操作、纹理交接及实际呈现帧率，并记录 GPU 拷贝。 |
 | 游戏采集与输入 | 记录有授权的本机测试游戏、版本、全屏或窗口模式。保存 DXGI 采帧与游戏内 `SendInput` 响应结果，并验证本地结束后的输入清理。 |
 
-2026-12-18 的 macOS 构建、CTest、双端探针对象编译、合成流分帧和进程内 RTP 软件回环为 `PASS`。连续双端校验脚本仅以替身验证，未链接运行完整 `PeerConnection`。Windows 构建与暂存包启动、双端 RTC、NVIDIA 编解码、Qt GPU 呈现和游戏采集与输入均为 `NOT_RUN`。本轮记录见 `artifacts/m0-dev-63f3610/peer-stream-macos-20261218/manifest.json`，早期合成 H.264 基线见 `artifacts/m0-dev-9059bc8/h264-macos-20261214/manifest.json`。
+2026-12-18 的 macOS 构建、CTest、双端探针对象编译、合成流分帧和进程内 RTP 软件回环为 `PASS`。连续双端校验脚本仅以替身验证，未链接运行完整 `PeerConnection`。双端探针记录见 `artifacts/m0-dev-63f3610/peer-stream-macos-20261218/manifest.json`，早期合成 H.264 基线见 `artifacts/m0-dev-9059bc8/h264-macos-20261214/manifest.json`。
+
+同日，纹理轮换与换帧计数单测、拍屏分析单测、C++ 合成标记经 FFmpeg 缩放再由 Python 解码的交叉验证为 `PASS`，记录见 `artifacts/m0-dev-23b578e/texture-macos-20261218/manifest.json`。这些结果不含真实拍屏。Windows 构建与暂存包启动、双端 RTC、NVIDIA 编解码、Qt GPU 呈现、相机实测和游戏采集与输入均为 `NOT_RUN`。
