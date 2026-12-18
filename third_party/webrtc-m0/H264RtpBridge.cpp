@@ -9,6 +9,7 @@
 #include "modules/video_coding/h264_sps_pps_tracker.h"
 
 #include <algorithm>
+#include <span>
 #include <vector>
 
 namespace {
@@ -28,15 +29,14 @@ struct Loopback {
     Tracker tracker;
     uint16_t sequence = 0;
 
-    const char *transfer(const uint8_t *data, size_t length,
+    const char *transfer(std::span<const uint8_t> accessUnit,
                          MiniRemoteM0WriteFrame writeFrame, void *context)
     {
-        if (length > maxAccessUnitBytes)
+        if (accessUnit.size() > maxAccessUnitBytes)
             return "access_unit_too_large";
         webrtc::RtpPacketizer::PayloadSizeLimits limits;
         limits.max_payload_len = maxPayloadBytes;
-        webrtc::RtpPacketizerH264 packetizer({data, length}, limits,
-                                             webrtc::H264PacketizationMode::NonInterleaved);
+        webrtc::RtpPacketizerH264 packetizer(accessUnit, limits, webrtc::H264PacketizationMode::NonInterleaved);
         if (packetizer.NumPackets() == 0)
             return "packetize";
 
@@ -68,7 +68,7 @@ struct Loopback {
                 return "reassemble_h264";
             if (fixed.bitstream.size() > maxAccessUnitBytes - frame.size())
                 return "reconstructed_access_unit_too_large";
-            frame.insert(frame.end(), fixed.bitstream.cdata(), fixed.bitstream.cdata() + fixed.bitstream.size());
+            frame.insert(frame.end(), fixed.bitstream.begin(), fixed.bitstream.end());
 
             ++sequence;
             ++stats.packets;
@@ -95,9 +95,10 @@ const char *miniremoteM0H264RtpRoundTrip(const uint8_t *annexB, size_t size,
     if (!annexB || !size || size > miniRemoteM0MaxH264InputBytes || !writeFrame)
         return "invalid_input_size";
 
-    const auto nalUnits = H264::FindNaluIndices({annexB, size});
+    const std::span<const uint8_t> input(annexB, size);
+    const auto nalUnits = H264::FindNaluIndices(input);
     if (nalUnits.empty() || nalUnits.front().start_offset != 0 || !nalUnits.front().payload_size
-        || H264::ParseNaluType(annexB[nalUnits.front().payload_start_offset]) != H264::kAud)
+        || H264::ParseNaluType(input[nalUnits.front().payload_start_offset]) != H264::kAud)
         return "expected_annex_b_starting_with_aud";
 
     Loopback loopback{*stats, {}, {}};
@@ -106,12 +107,12 @@ const char *miniremoteM0H264RtpRoundTrip(const uint8_t *annexB, size_t size,
     for (const auto &nal : nalUnits) {
         if (!nal.payload_size)
             return "empty_nal_unit";
-        const auto type = H264::ParseNaluType(annexB[nal.payload_start_offset]);
+        const auto type = H264::ParseNaluType(input[nal.payload_start_offset]);
         if (type == H264::kAud && nal.start_offset != 0) {
             if (!hasSlice)
                 return "missing_slice";
-            if (const char *error = loopback.transfer(annexB + accessUnitStart, nal.start_offset - accessUnitStart,
-                                                      writeFrame, context))
+            const auto accessUnit = input.subspan(accessUnitStart, nal.start_offset - accessUnitStart);
+            if (const char *error = loopback.transfer(accessUnit, writeFrame, context))
                 return error;
             accessUnitStart = nal.start_offset;
             hasSlice = false;
@@ -120,5 +121,5 @@ const char *miniremoteM0H264RtpRoundTrip(const uint8_t *annexB, size_t size,
     }
     if (!hasSlice)
         return "missing_slice";
-    return loopback.transfer(annexB + accessUnitStart, size - accessUnitStart, writeFrame, context);
+    return loopback.transfer(input.subspan(accessUnitStart), writeFrame, context);
 }

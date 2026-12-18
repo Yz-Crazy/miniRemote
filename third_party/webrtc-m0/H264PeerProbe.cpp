@@ -82,7 +82,8 @@ Frames parseFixture(std::span<const uint8_t> input, const Format &format)
     auto finishFrame = [&](size_t end) {
         if (!slices || end - start > maxFrameBytes || (format.frames == 1 && slices != 1))
             return false;
-        frames.push_back(webrtc::EncodedImageBuffer::Create(input.data() + start, end - start));
+        const auto frame = input.subspan(start, end - start);
+        frames.push_back(webrtc::EncodedImageBuffer::Create(frame.data(), frame.size()));
         start = end;
         slices = 0;
         return true;
@@ -264,7 +265,7 @@ public:
                 return WEBRTC_VIDEO_CODEC_ERROR;
             }
             replay.received.push_back(image.RtpTimestamp());
-            replay.bytes.insert(replay.bytes.end(), image.data(), image.data() + image.size());
+            replay.bytes.insert(replay.bytes.end(), image.begin(), image.end());
         }
         auto timingFrame = webrtc::VideoFrame::Builder().set_video_frame_buffer(placeholder)
             .set_rtp_timestamp(image.RtpTimestamp()).build();
@@ -539,19 +540,20 @@ void printTimestamps(const char *key, const std::vector<uint32_t> &timestamps)
 
 int main(int argc, char **argv)
 {
-    if (argc == 2 && std::string_view(argv[1]) == "--help") {
+    const std::span<char *const> args(argv, static_cast<size_t>(argc));
+    if (args.size() == 2 && std::string_view(args[1]) == "--help") {
         std::puts("remote-m0-h264-peer-probe <single-idr-320x240-high51.h264> <received.h264>");
         std::puts("remote-m0-h264-peer-probe --stream <120-frames-1080p-high51.h264> <received.h264>");
         return 0;
     }
-    const bool continuous = argc == 4 && std::string_view(argv[1]) == "--stream";
-    if (!continuous && argc != 3) {
+    const bool continuous = args.size() == 4 && std::string_view(args[1]) == "--stream";
+    if (!continuous && args.size() != 3) {
         std::fprintf(stderr, "Expected input and output file paths\n");
         return 2;
     }
 
     const Format format = continuous ? stream : singleIdr;
-    std::ifstream inputFile(argv[argc - 2], std::ios::binary);
+    std::ifstream inputFile(args.last<2>().front(), std::ios::binary);
     std::vector<uint8_t> input(format.maxBytes + 1);
     inputFile.read(reinterpret_cast<char *>(input.data()), static_cast<std::streamsize>(input.size()));
     input.resize(static_cast<size_t>(inputFile.gcount()));
@@ -580,7 +582,7 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "%s\n", error);
         return 1;
     }
-    std::ofstream output(argv[argc - 1], std::ios::binary);
+    std::ofstream output(args.back(), std::ios::binary);
     output.write(reinterpret_cast<const char *>(replay.bytes.data()), static_cast<std::streamsize>(replay.bytes.size()));
     output.close();
     if (!output) {

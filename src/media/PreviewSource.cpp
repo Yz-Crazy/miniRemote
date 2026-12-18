@@ -31,7 +31,7 @@ PreviewSource::Capture PreviewSource::forHost(bool testPicture, QString &descrip
 #ifdef Q_OS_WIN
     description = QCoreApplication::translate("PreviewSource", "主屏幕");
     return [] {
-        const auto *screen = QGuiApplication::primaryScreen();
+        auto *const screen = QGuiApplication::primaryScreen();
         return screen ? screen->grabWindow(0).toImage() : QImage{};
     };
 #else
