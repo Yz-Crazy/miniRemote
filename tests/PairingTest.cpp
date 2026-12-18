@@ -174,8 +174,11 @@ void PairingTest::lanCredentialsResolveOnSelectedInterface()
 
     QTcpSocket loopbackProbe;
     loopbackProbe.setProxy(QNetworkProxy::NoProxy);
+    QSignalSpy connections(&loopbackProbe, &QTcpSocket::connected);
+    QSignalSpy errors(&loopbackProbe, &QTcpSocket::errorOccurred);
     loopbackProbe.connectToHost(QHostAddress::LocalHost, endpoint.section(u':', 1).toUShort());
-    QVERIFY(!loopbackProbe.waitForConnected(1000));
+    QTRY_VERIFY(!connections.isEmpty() || !errors.isEmpty());
+    QVERIFY(connections.isEmpty());
     QCOMPARE(loopbackProbe.error(), QAbstractSocket::ConnectionRefusedError);
 
     const auto id = host.deviceId();
