@@ -5,6 +5,24 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+
+
+def generate(gn, source, output, overlay, tool_env):
+    command = [str(gn), "gen", str(output), f"--root-target=//{overlay}",
+               "--fail-on-unused-args", "--threads=1"]
+    result = subprocess.run(command, cwd=source, env=tool_env, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT)
+    sys.stdout.buffer.write(result.stdout)
+    sys.stdout.buffer.flush()
+    if result.returncode and re.search(
+            rb"CreateFile failed for path [^\r\n]*[/\\]gn_logs\.txt: [^\r\n]*\(0x20\)", result.stdout):
+        print(f"GN exited with {result.returncode}: gn_logs.txt sharing violation; retrying once in 1s.",
+              flush=True)
+        time.sleep(1)
+        subprocess.run(command, cwd=source, env=tool_env, check=True)
+    else:
+        result.check_returncode()
 
 
 def build(source):
@@ -42,8 +60,7 @@ def build(source):
                     ignore=shutil.ignore_patterns("args.gn"))
     shutil.copyfile(inputs / "args.gn", output / "args.gn")
     tool_env = dict(os.environ, DEPOT_TOOLS_WIN_TOOLCHAIN="0")
-    subprocess.run([str(gn), "gen", str(output), f"--root-target=//{overlay}",
-                    "--fail-on-unused-args"], cwd=source, env=tool_env, check=True)
+    generate(gn, source, output, overlay, tool_env)
     subprocess.run([str(ninja), "-C", str(output), "m0"], cwd=source, env=tool_env, check=True)
     for name in ("miniremote_m0_rtc.dll", "miniremote_m0_rtc.dll.lib", "webrtc_lib_link_test.exe",
                  "remote-m0-h264-peer-probe.exe"):

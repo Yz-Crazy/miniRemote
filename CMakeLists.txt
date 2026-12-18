@@ -163,6 +163,9 @@ if(BUILD_TESTING)
     find_package(Qt6 6.8.2 EXACT REQUIRED COMPONENTS Test)
     find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME m0-webrtc-build COMMAND Python3::Interpreter -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/M0WebRTCBuildTest.py")
+        set_tests_properties(m0-webrtc-build PROPERTIES TIMEOUT 10)
         add_test(NAME m0-h264-peer-verifier COMMAND Python3::Interpreter -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/M0H264PeerVerifierTest.py")
         set_tests_properties(m0-h264-peer-verifier PROPERTIES TIMEOUT 10)
