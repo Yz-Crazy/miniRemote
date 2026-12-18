@@ -122,5 +122,6 @@ jobs:
           name: tests-windows-x64-${{ matrix.variant }}
           path: |
             out/ctest.xml
+            out/build/windows-release/pairing.junit.xml
             out/build/windows-release/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
