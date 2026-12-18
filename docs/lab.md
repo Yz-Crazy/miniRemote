@@ -109,6 +109,27 @@ $LASTEXITCODE | Set-Content "$run\exit-code.txt"
 
 探针检查 offer 和 answer 使用相同的 H.264 RTP 负载类型，以及 `profile-level-id=640033`、`packetization-mode=1` 和 `level-asymmetry-allowed=1`。两端的视频 DTLS 传输须已连接并协商出相同的 SRTP 密码套件。发送端回放一帧 `320×240` 的 High 5.1 合成码流，接收端保存经过解包重组的压缩帧。FFmpeg 软件解码前后的帧并比较 SHA-256。将 `peer-stats.json`、`peer-probe.log`、两份 `framehash` 和退出码与提交和工具版本一起记录。硬件编解码、`1080p120` 和 Qt 呈现需要下方的真机用例验证。
 
+### 连续 120 帧回环
+
+重建并安装带 `--stream` 的双端探针。先用软件编解码验证传输，再在 NVIDIA 参考机上使用下一节指定的 FFmpeg 复跑。每次使用新的证据目录。
+
+```powershell
+$probe = '.\out\stage-m0\bin\remote-m0-h264-peer-probe.exe'
+$run = '.\artifacts\m0-win-local\windows-h264-peer-stream-001'
+python .\scripts\check-h264-rtp-m0.py --peer-stream $probe $run
+$LASTEXITCODE | Set-Content "$run\exit-code.txt"
+
+$run = '.\artifacts\m0-win-local\windows-nvidia-peer-stream-001'
+python .\scripts\check-h264-rtp-m0.py --peer-stream --nvidia $probe $run
+$LASTEXITCODE | Set-Content "$run\exit-code.txt"
+```
+
+FFmpeg 预编码一秒 `1920×1080`、120 fps、12 Mbps 的 Annex B 合成流。探针按 AUD 分帧，要求首帧携带 SPS、PPS 和 IDR，后续 119 帧为非 IDR。仅在该回环用例中设置初始带宽 24 Mbps、上限 30 Mbps、单编码层、缩放因子 1 和保持分辨率与帧率，检查编码器初始化收到 `1920×1080` 和 120 fps 上限。`unexpected_encoder_format` 时查看 `peer-probe.log` 中的实际配置；媒体阶段 8 秒未收齐时记录收发帧数并失败。
+
+`PASS` 只表示连续码流传输正确：沿用单帧协商及 DTLS-SRTP 检查，发送和接收各 120 个 RTP 时间戳，按 32 位回绕计算的逐帧增量均为正且两端相同。两端码流均须为 High 5.1、仅 I/P 切片，解码尺寸为 `1920×1080`，120 帧 SHA-256 按顺序逐一相同。保存 `peer-stats.json`、`metrics.json`、`peer-probe.log`、两份码流、`trace-headers.log`、`received-trace-headers.log`、编解码日志和两份 `framehash`。NVIDIA 模式另按下一节保存 FFmpeg、GPU 和驱动版本。
+
+接收探针保存压缩帧，向 WebRTC 回送的黑帧只用于完成回调；实际解码与哈希比较在回环结束后由 FFmpeg 完成。`metrics.json` 的 `rtp_timestamp_fps` 来自首尾 RTP 时间戳与 90 kHz 时钟，不是实测硬解吞吐或屏幕呈现帧率。本项不能替代实时 NVDEC → CUDA/D3D11 → Qt 呈现测试。配置时找到 Python 3.9 或以上版本会注册 `m0-h264-peer-verifier`，仅回归统计与时间戳判定，不建立 RTC 连接。
+
 ## NVIDIA 真机验收
 
 ### NVENC → RTP → NVDEC 回环
@@ -136,4 +157,4 @@ if (Test-Path $run) {
 | 硬编、硬解与呈现 | 记录两端 GPU、驱动、显示器刷新率和 Qt 渲染后端。保存 NVENC、NVDEC、CUDA/D3D11 互操作、纹理交接及实际呈现帧率，并记录 GPU 拷贝。 |
 | 游戏采集与输入 | 记录有授权的本机测试游戏、版本、全屏或窗口模式。保存 DXGI 采帧与游戏内 `SendInput` 响应结果，并验证本地结束后的输入清理。 |
 
-截至 2026-12-14，本轮 macOS 构建、配对回归和合成 H.264 基线为 `PASS`。Windows 原生构建、发布包启动、WebRTC 参数探针运行及 NVIDIA 真机用例为 `NOT_RUN`。运行记录见 `artifacts/m0-dev-9059bc8/h264-macos-20261214/manifest.json`。
+2026-12-18 的 macOS 构建、CTest、双端探针对象编译、合成流分帧和进程内 RTP 软件回环为 `PASS`。连续双端校验脚本仅以替身验证，未链接运行完整 `PeerConnection`。Windows 构建与暂存包启动、双端 RTC、NVIDIA 编解码、Qt GPU 呈现和游戏采集与输入均为 `NOT_RUN`。本轮记录见 `artifacts/m0-dev-63f3610/peer-stream-macos-20261218/manifest.json`，早期合成 H.264 基线见 `artifacts/m0-dev-9059bc8/h264-macos-20261214/manifest.json`。

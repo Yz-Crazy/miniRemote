@@ -8,9 +8,11 @@
 #include "api/jsep.h"
 #include "api/make_ref_counted.h"
 #include "api/peer_connection_interface.h"
+#include "api/rtp_parameters.h"
 #include "api/rtp_receiver_interface.h"
 #include "api/rtp_sender_interface.h"
 #include "api/rtp_transceiver_interface.h"
+#include "api/transport/bitrate_settings.h"
 #include "api/video/encoded_image.h"
 #include "api/video/i420_buffer.h"
 #include "api/video/video_broadcaster.h"
@@ -50,37 +52,58 @@ using namespace std::chrono_literals;
 using webrtc::PeerConnectionInterface;
 using webrtc::SessionDescriptionInterface;
 
-constexpr int width = 320;
-constexpr int height = 240;
-constexpr size_t maxFrameBytes = 128 * 1024;
+struct Format {
+    uint32_t width;
+    uint32_t height;
+    uint32_t fps;
+    size_t frames;
+    size_t maxBytes;
+};
+
+constexpr Format singleIdr{320, 240, 10, 1, 128 * 1024};
+constexpr Format stream{1920, 1080, 120, 120, 8 * 1024 * 1024};
+constexpr size_t maxFrameBytes = 2 * 1024 * 1024;
 const webrtc::CodecParameterMap fmtp{
     {"profile-level-id", "640033"}, {"packetization-mode", "1"}, {"level-asymmetry-allowed", "1"},
 };
 
-bool isFixture(std::span<const uint8_t> input)
+using Frames = std::vector<webrtc::scoped_refptr<webrtc::EncodedImageBuffer>>;
+
+Frames parseFixture(std::span<const uint8_t> input, const Format &format)
 {
     const auto nals = webrtc::H264::FindNaluIndices(input);
     if (nals.empty() || nals.front().start_offset != 0)
-        return false;
-    int auds = 0;
+        return {};
+    Frames frames;
+    size_t start = 0;
     int slices = 0;
     bool hasSps = false;
     bool hasPps = false;
+    auto finishFrame = [&](size_t end) {
+        if (!slices || end - start > maxFrameBytes || (format.frames == 1 && slices != 1))
+            return false;
+        frames.push_back(webrtc::EncodedImageBuffer::Create(input.data() + start, end - start));
+        start = end;
+        slices = 0;
+        return true;
+    };
     for (const auto &nal : nals) {
         const auto payload = input.subspan(nal.payload_start_offset, nal.payload_size);
         if (payload.empty())
-            return false;
-        switch (webrtc::H264::ParseNaluType(payload.front())) {
+            return {};
+        const auto type = webrtc::H264::ParseNaluType(payload.front());
+        if (nal.start_offset == 0 && type != webrtc::H264::kAud)
+            return {};
+        switch (type) {
         case webrtc::H264::kAud:
-            if (nal.start_offset != 0)
-                return false;
-            ++auds;
+            if (nal.start_offset != 0 && (!finishFrame(nal.start_offset) || frames.size() >= format.frames))
+                return {};
             break;
         case webrtc::H264::kSps: {
             const auto sps = webrtc::SpsParser::ParseSps(payload.subspan(1));
             if (!sps || payload.size() < 4 || payload[1] != 100 || payload[2] != 0 || payload[3] != 51
-                || sps->width != width || sps->height != height)
-                return false;
+                || sps->width != format.width || sps->height != format.height)
+                return {};
             hasSps = true;
             break;
         }
@@ -88,17 +111,22 @@ bool isFixture(std::span<const uint8_t> input)
             hasPps = true;
             break;
         case webrtc::H264::kIdr:
-            if (!hasSps || !hasPps)
-                return false;
+            if (!frames.empty() || !hasSps || !hasPps)
+                return {};
             ++slices;
             break;
         case webrtc::H264::kSlice:
-            return false;
+            if (frames.empty())
+                return {};
+            ++slices;
+            break;
         default:
             break;
         }
     }
-    return auds == 1 && slices == 1;
+    if (!finishFrame(input.size()) || frames.size() != format.frames)
+        return {};
+    return frames;
 }
 
 class Source : public webrtc::VideoTrackSource {
@@ -118,11 +146,35 @@ private:
     webrtc::VideoBroadcaster broadcaster;
 };
 
+struct Replay {
+    Replay(Format settings, Frames input) : format(settings), frames(std::move(input)) {}
+
+    const Format format;
+    const Frames frames;
+    std::mutex mutex;
+    std::vector<uint32_t> sent;
+    std::vector<uint32_t> received;
+    std::vector<uint8_t> bytes;
+    const char *error = nullptr;
+};
+
 class ReplayEncoder final : public webrtc::VideoEncoder {
 public:
-    explicit ReplayEncoder(webrtc::scoped_refptr<webrtc::EncodedImageBuffer> frame) : fixture(frame) {}
+    explicit ReplayEncoder(Replay &state) : replay(state) {}
 
-    int InitEncode(const webrtc::VideoCodec *, const Settings &) override { return WEBRTC_VIDEO_CODEC_OK; }
+    int InitEncode(const webrtc::VideoCodec *codec, const Settings &) override
+    {
+        if (codec->width != replay.format.width || codec->height != replay.format.height
+            || (replay.format.frames > 1 && codec->maxFramerate != replay.format.fps)) {
+            std::fprintf(stderr, "encoder_format=%ux%u max_fps=%u\n", static_cast<unsigned>(codec->width),
+                         static_cast<unsigned>(codec->height), codec->maxFramerate);
+            const std::lock_guard lock(replay.mutex);
+            replay.error = "unexpected_encoder_format";
+            return WEBRTC_VIDEO_CODEC_ERROR;
+        }
+        return WEBRTC_VIDEO_CODEC_OK;
+    }
+
     int32_t RegisterEncodeCompleteCallback(webrtc::EncodedImageCallback *registered) override
     {
         callback = registered;
@@ -148,79 +200,109 @@ public:
     {
         if (!callback)
             return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
+        size_t index = 0;
+        if (replay.format.frames > 1) {
+            const std::lock_guard lock(replay.mutex);
+            index = replay.sent.size();
+            if (index >= replay.frames.size())
+                return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
+            replay.sent.push_back(frame.rtp_timestamp());
+        }
         webrtc::EncodedImage image;
-        image.SetEncodedData(fixture);
-        image._encodedWidth = width;
-        image._encodedHeight = height;
+        image.SetEncodedData(replay.frames[index]);
+        image._encodedWidth = replay.format.width;
+        image._encodedHeight = replay.format.height;
         image.SetRtpTimestamp(frame.rtp_timestamp());
         image.capture_time_ms_ = frame.timestamp_us() / 1000;
-        image.set_frame_type(webrtc::VideoFrameType::kVideoFrameKey);
+        image.set_frame_type(index == 0 ? webrtc::VideoFrameType::kVideoFrameKey : webrtc::VideoFrameType::kVideoFrameDelta);
         webrtc::CodecSpecificInfo codec;
         codec.codecType = webrtc::kVideoCodecH264;
-        codec.codecSpecific.H264 = {webrtc::H264PacketizationMode::NonInterleaved, webrtc::kNoTemporalIdx, false, true};
-        return callback->OnEncodedImage(image, &codec).error == webrtc::EncodedImageCallback::Result::OK
-            ? WEBRTC_VIDEO_CODEC_OK : WEBRTC_VIDEO_CODEC_ERROR;
+        codec.codecSpecific.H264 = {webrtc::H264PacketizationMode::NonInterleaved, webrtc::kNoTemporalIdx, false, index == 0};
+        if (callback->OnEncodedImage(image, &codec).error != webrtc::EncodedImageCallback::Result::OK) {
+            const std::lock_guard lock(replay.mutex);
+            replay.error = "send_encoded_frame";
+            return WEBRTC_VIDEO_CODEC_ERROR;
+        }
+        return WEBRTC_VIDEO_CODEC_OK;
     }
 
 private:
-    const webrtc::scoped_refptr<webrtc::EncodedImageBuffer> fixture;
+    Replay &replay;
     webrtc::EncodedImageCallback *callback = nullptr;
-};
-
-struct ReceivedFrame {
-    std::mutex mutex;
-    std::vector<uint8_t> bytes;
 };
 
 class CaptureDecoder final : public webrtc::VideoDecoder {
 public:
-    explicit CaptureDecoder(ReceivedFrame &frame) : received(frame) {}
+    explicit CaptureDecoder(Replay &state) : replay(state),
+        placeholder(webrtc::I420Buffer::Create(state.format.width, state.format.height))
+    {
+        webrtc::I420Buffer::SetBlack(placeholder.get());
+    }
 
     bool Configure(const Settings &settings) override { return settings.codec_type() == webrtc::kVideoCodecH264; }
-    int32_t RegisterDecodeCompleteCallback(webrtc::DecodedImageCallback *) override { return WEBRTC_VIDEO_CODEC_OK; }
-    int32_t Release() override { return WEBRTC_VIDEO_CODEC_OK; }
+    int32_t RegisterDecodeCompleteCallback(webrtc::DecodedImageCallback *registered) override
+    {
+        callback = registered;
+        return WEBRTC_VIDEO_CODEC_OK;
+    }
+    int32_t Release() override
+    {
+        callback = nullptr;
+        return WEBRTC_VIDEO_CODEC_OK;
+    }
 
     int32_t Decode(const webrtc::EncodedImage &image, int64_t) override
     {
-        if (!image.IsKey() || !image.size() || image.size() > maxFrameBytes)
-            return WEBRTC_VIDEO_CODEC_ERROR;
-        const std::lock_guard lock(received.mutex);
-        if (received.bytes.empty())
-            received.bytes.assign(image.data(), image.data() + image.size());
-        return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
+        {
+            const std::lock_guard lock(replay.mutex);
+            if (replay.format.frames == 1 && !replay.received.empty())
+                return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
+            if (!callback || image.IsKey() != replay.received.empty() || !image.size() || image.size() > maxFrameBytes
+                || image.size() > replay.format.maxBytes - replay.bytes.size()
+                || replay.received.size() >= replay.format.frames) {
+                replay.error = "unexpected_received_frame";
+                return WEBRTC_VIDEO_CODEC_ERROR;
+            }
+            replay.received.push_back(image.RtpTimestamp());
+            replay.bytes.insert(replay.bytes.end(), image.data(), image.data() + image.size());
+        }
+        auto timingFrame = webrtc::VideoFrame::Builder().set_video_frame_buffer(placeholder)
+            .set_rtp_timestamp(image.RtpTimestamp()).build();
+        return callback->Decoded(timingFrame);
     }
 
 private:
-    ReceivedFrame &received;
+    Replay &replay;
+    webrtc::scoped_refptr<webrtc::I420Buffer> placeholder;
+    webrtc::DecodedImageCallback *callback = nullptr;
 };
 
 class EncoderFactory final : public webrtc::VideoEncoderFactory {
 public:
-    explicit EncoderFactory(std::span<const uint8_t> input)
-        : fixture(webrtc::EncodedImageBuffer::Create(input.data(), input.size())) {}
+    explicit EncoderFactory(Replay &state) : replay(state) {}
 
     std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override { return {{"H264", fmtp}}; }
     std::unique_ptr<webrtc::VideoEncoder> Create(const webrtc::Environment &, const webrtc::SdpVideoFormat &) override
     {
-        return std::make_unique<ReplayEncoder>(fixture);
+        return std::make_unique<ReplayEncoder>(replay);
     }
 
 private:
-    webrtc::scoped_refptr<webrtc::EncodedImageBuffer> fixture;
+    Replay &replay;
 };
 
 class DecoderFactory final : public webrtc::VideoDecoderFactory {
 public:
-    explicit DecoderFactory(ReceivedFrame &frame) : received(frame) {}
+    explicit DecoderFactory(Replay &state) : replay(state) {}
 
     std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override { return {{"H264", fmtp}}; }
     std::unique_ptr<webrtc::VideoDecoder> Create(const webrtc::Environment &, const webrtc::SdpVideoFormat &) override
     {
-        return std::make_unique<CaptureDecoder>(received);
+        return std::make_unique<CaptureDecoder>(replay);
     }
 
 private:
-    ReceivedFrame &received;
+    Replay &replay;
 };
 
 struct PeerObserver final : webrtc::PeerConnectionObserver {
@@ -313,7 +395,7 @@ bool exchangeDescription(PeerConnectionInterface &origin, PeerObserver &observer
     return waitFor([&] { return received->finished; }) && received->success;
 }
 
-const char *run(std::span<const uint8_t> input, ReceivedFrame &received, int &payload, int &srtpCipherSuite)
+const char *run(Replay &replay, int &payload, int &srtpCipherSuite)
 {
     webrtc::Thread *signaling = webrtc::ThreadManager::Instance()->WrapCurrentThread();
     const auto wrapped = std::unique_ptr<webrtc::Thread, void (*)(webrtc::Thread *)>(signaling, [](webrtc::Thread *) {
@@ -336,8 +418,8 @@ const char *run(std::span<const uint8_t> input, ReceivedFrame &received, int &pa
         return "create_dummy_audio_device";
     dependencies.audio_encoder_factory = webrtc::CreateBuiltinAudioEncoderFactory();
     dependencies.audio_decoder_factory = webrtc::CreateBuiltinAudioDecoderFactory();
-    dependencies.video_encoder_factory = std::make_unique<EncoderFactory>(input);
-    dependencies.video_decoder_factory = std::make_unique<DecoderFactory>(received);
+    dependencies.video_encoder_factory = std::make_unique<EncoderFactory>(replay);
+    dependencies.video_decoder_factory = std::make_unique<DecoderFactory>(replay);
     webrtc::EnableMedia(dependencies);
     const auto factory = webrtc::CreateModularPeerConnectionFactory(std::move(dependencies));
     if (!factory)
@@ -392,27 +474,65 @@ const char *run(std::span<const uint8_t> input, ReceivedFrame &received, int &pa
         return "video_dtls_srtp_negotiation";
     srtpCipherSuite = *sendCipherSuite;
 
-    const auto black = webrtc::I420Buffer::Create(width, height);
+    const auto &format = replay.format;
+    if (format.frames > 1) {
+        webrtc::BitrateSettings bitrate;
+        bitrate.start_bitrate_bps = 24000000;
+        bitrate.max_bitrate_bps = 30000000;
+        if (!sender->SetBitrate(bitrate).ok())
+            return "set_loopback_bitrate";
+        const auto videoSender = transceiver.value()->sender();
+        auto parameters = videoSender->GetParameters();
+        if (parameters.encodings.size() != 1)
+            return "expected_single_encoding";
+        parameters.degradation_preference = webrtc::DegradationPreference::MAINTAIN_FRAMERATE_AND_RESOLUTION;
+        parameters.encodings.front().max_framerate = format.fps;
+        parameters.encodings.front().max_bitrate_bps = bitrate.max_bitrate_bps;
+        parameters.encodings.front().scale_resolution_down_by = 1.0;
+        if (!videoSender->SetParameters(parameters).ok())
+            return "set_video_parameters";
+    }
+    const auto black = webrtc::I420Buffer::Create(format.width, format.height);
     webrtc::I420Buffer::SetBlack(black.get());
-    auto nextFrame = std::chrono::steady_clock::time_point::min();
-    if (!waitFor([&] {
+    const auto start = std::chrono::steady_clock::now();
+    const auto period = 1'000'000'000ns / format.fps;
+    auto nextFrame = start;
+    while (std::chrono::steady_clock::now() < start + 8s) {
+        bool sending = false;
         {
-            const std::lock_guard lock(received.mutex);
-            if (!received.bytes.empty())
-                return true;
+            const std::lock_guard lock(replay.mutex);
+            if (replay.error || replay.received.size() == format.frames)
+                break;
+            sending = replay.sent.size() < format.frames;
         }
         const auto now = std::chrono::steady_clock::now();
-        if (now >= nextFrame) {
+        if (sending && now >= nextFrame) {
             source->tick(black);
-            nextFrame = now + 100ms;
+            nextFrame += period;
+            if (nextFrame <= now)
+                nextFrame = now + period;
         }
-        return false;
-    }))
-        return "h264_receive_timeout";
+        signaling->ProcessMessages(1);
+    }
 
     sender->Close();
     receiver->Close();
+    const std::lock_guard lock(replay.mutex);
+    if (replay.error)
+        return replay.error;
+    if (replay.received.size() != format.frames) {
+        std::fprintf(stderr, "sent=%zu received=%zu expected=%zu\n", replay.sent.size(), replay.received.size(), format.frames);
+        return "h264_receive_timeout";
+    }
     return nullptr;
+}
+
+void printTimestamps(const char *key, const std::vector<uint32_t> &timestamps)
+{
+    std::printf(",\"%s\":[", key);
+    for (size_t index = 0; index < timestamps.size(); ++index)
+        std::printf("%s%u", index ? "," : "", timestamps[index]);
+    std::printf("]");
 }
 
 }
@@ -421,19 +541,23 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::puts("remote-m0-h264-peer-probe <single-idr-320x240-high51.h264> <received.h264>");
+        std::puts("remote-m0-h264-peer-probe --stream <120-frames-1080p-high51.h264> <received.h264>");
         return 0;
     }
-    if (argc != 3) {
+    const bool continuous = argc == 4 && std::string_view(argv[1]) == "--stream";
+    if (!continuous && argc != 3) {
         std::fprintf(stderr, "Expected input and output file paths\n");
         return 2;
     }
 
-    std::ifstream inputFile(argv[1], std::ios::binary);
-    std::vector<uint8_t> input(maxFrameBytes + 1);
+    const Format format = continuous ? stream : singleIdr;
+    std::ifstream inputFile(argv[argc - 2], std::ios::binary);
+    std::vector<uint8_t> input(format.maxBytes + 1);
     inputFile.read(reinterpret_cast<char *>(input.data()), static_cast<std::streamsize>(input.size()));
     input.resize(static_cast<size_t>(inputFile.gcount()));
-    if (!inputFile.eof() || inputFile.bad() || input.empty() || input.size() > maxFrameBytes || !isFixture(input)) {
-        std::fprintf(stderr, "expected_single_idr_320x240_high51\n");
+    Replay replay(format, parseFixture(input, format));
+    if (!inputFile.eof() || inputFile.bad() || input.size() > format.maxBytes || replay.frames.empty()) {
+        std::fprintf(stderr, "%s\n", continuous ? "expected_120_frames_1080p_high51" : "expected_single_idr_320x240_high51");
         return 1;
     }
     inputFile.close();
@@ -448,24 +572,28 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "initialize_ssl\n");
         return 1;
     }
-    ReceivedFrame received;
     int payload = -1;
     int srtpCipherSuite = 0;
-    const char *error = run(input, received, payload, srtpCipherSuite);
+    const char *error = run(replay, payload, srtpCipherSuite);
     webrtc::CleanupSSL();
     if (error) {
         std::fprintf(stderr, "%s\n", error);
         return 1;
     }
-    std::ofstream output(argv[2], std::ios::binary);
-    output.write(reinterpret_cast<const char *>(received.bytes.data()), static_cast<std::streamsize>(received.bytes.size()));
+    std::ofstream output(argv[argc - 1], std::ios::binary);
+    output.write(reinterpret_cast<const char *>(replay.bytes.data()), static_cast<std::streamsize>(replay.bytes.size()));
     output.close();
     if (!output) {
         std::fprintf(stderr, "write_received_frame\n");
         return 1;
     }
     std::printf("{\"profile_level_id\":\"640033\",\"packetization_mode\":1,\"level_asymmetry_allowed\":1,"
-                "\"payload_type\":%d,\"srtp_cipher_suite\":%d,\"received_bytes\":%zu}\n",
-                payload, srtpCipherSuite, received.bytes.size());
+                "\"payload_type\":%d,\"srtp_cipher_suite\":%d,\"received_bytes\":%zu",
+                payload, srtpCipherSuite, replay.bytes.size());
+    if (continuous) {
+        printTimestamps("sent_rtp_timestamps", replay.sent);
+        printTimestamps("received_rtp_timestamps", replay.received);
+    }
+    std::puts("}");
     return 0;
 }

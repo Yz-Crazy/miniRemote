@@ -18,7 +18,7 @@ def run(command, log, stdout):
             raise ValueError(f"Timed out after {error.timeout} seconds. See {log}") from error
 
 
-def frame_hashes(ffmpeg, source, run_dir, fps=120, nvidia=False):
+def frame_hashes(ffmpeg, source, run_dir, fps=120, nvidia=False, dimensions="1920x1080"):
     output = run_dir / f"{source.stem}.framehash"
     if nvidia:
         decode = ["-hwaccel", "cuda", "-hwaccel_device", "0", "-hwaccel_output_format", "cuda"]
@@ -31,16 +31,19 @@ def frame_hashes(ffmpeg, source, run_dir, fps=120, nvidia=False):
          *pixels, "-fps_mode", "passthrough", "-f", "framehash", "-hash", "sha256", "-"],
         run_dir / f"{source.stem}-decode.log", output)
     lines = output.read_text(encoding="ascii").splitlines()
-    if nvidia and "#dimensions 0: 1920x1080" not in lines:
-        raise ValueError(f"Expected 1920x1080 NVDEC output in {output}")
-    return [line.rsplit(",", 1)[-1].strip() for line in lines if line and not line.startswith("#")]
+    if f"#dimensions 0: {dimensions}" not in lines or "#hash: SHA256" not in lines:
+        raise ValueError(f"Expected {dimensions} SHA-256 output in {output}")
+    hashes = [line.rsplit(",", 1)[-1].strip() for line in lines if line and not line.startswith("#")]
+    if any(not re.fullmatch(r"[0-9a-f]{64}", digest) for digest in hashes):
+        raise ValueError(f"Invalid frame SHA-256 in {output}")
+    return hashes
 
 
-def check_nvidia_headers(ffmpeg, source, run_dir):
-    log = run_dir / "trace-headers.log"
+def check_headers(ffmpeg, source, run_dir, name="trace-headers"):
+    log = run_dir / f"{name}.log"
     run([ffmpeg, "-hide_banner", "-v", "info", "-xerror", "-f", "h264", "-i", str(source),
          "-map", "0:v:0", "-c:v", "copy", "-bsf:v", "trace_headers", "-f", "null", "-"],
-        log, run_dir / "trace-headers.stdout")
+        log, run_dir / f"{name}.stdout")
     headers = log.read_text(encoding="utf-8", errors="replace")
     if set(re.findall(r"\bprofile_idc\s+[01]+\s*=\s*(\d+)", headers)) != {"100"}:
         raise ValueError(f"Expected H.264 High profile in {log}")
@@ -51,7 +54,42 @@ def check_nvidia_headers(ffmpeg, source, run_dir):
         raise ValueError(f"Expected only I and P slices in {log}")
 
 
-def check(probe, ffmpeg, run_dir, nvidia=False):
+def check_timestamps(stats):
+    sequences = []
+    for key in ("sent_rtp_timestamps", "received_rtp_timestamps"):
+        timestamps = stats.get(key)
+        if (not isinstance(timestamps, list) or len(timestamps) != FRAME_COUNT
+                or any(type(value) is not int or not 0 <= value < 2**32 for value in timestamps)):
+            raise ValueError(f"Expected {FRAME_COUNT} unsigned 32-bit values in {key}")
+        intervals = [(current - previous) % 2**32 for previous, current in zip(timestamps, timestamps[1:])]
+        if any(not 0 < delta < 2**31 for delta in intervals):
+            raise ValueError(f"Repeated or out-of-order frame in {key}")
+        sequences.append(intervals)
+    if sequences[0] != sequences[1]:
+        raise ValueError("RTP timestamp intervals changed in transit")
+    return (FRAME_COUNT - 1) * 90000 / sum(sequences[0])
+
+
+def check_peer_stats(stats, received_bytes, continuous):
+    if (not isinstance(stats, dict) or stats.get("profile_level_id") != "640033"
+            or any(type(stats.get(key)) is not int for key in (
+                "packetization_mode", "level_asymmetry_allowed", "payload_type", "srtp_cipher_suite", "received_bytes"))
+            or stats["packetization_mode"] != 1 or stats["level_asymmetry_allowed"] != 1
+            or not 0 <= stats["payload_type"] <= 127 or stats["srtp_cipher_suite"] <= 0
+            or not stats["received_bytes"] == received_bytes > 0):
+        raise ValueError(f"Unexpected PeerConnection statistics: {stats}")
+    return check_timestamps(stats) if continuous else None
+
+
+def run_peer(probe, source, received, run_dir, continuous=False):
+    probe_output = run_dir / "peer-stats.json"
+    options = ["--stream"] if continuous else []
+    run([str(probe), *options, str(source), str(received)], run_dir / "peer-probe.log", probe_output)
+    stats = json.loads(probe_output.read_text(encoding="ascii"))
+    return check_peer_stats(stats, received.stat().st_size, continuous)
+
+
+def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False):
     run_dir.mkdir(parents=True)
     source = run_dir / "high51-1080p120.h264"
     received = run_dir / "reconstructed.h264"
@@ -67,15 +105,20 @@ def check(probe, ffmpeg, run_dir, nvidia=False):
          "-bf", "0", "-g", "120", "-b:v", "12M", "-maxrate", "12M", "-bufsize", "12M",
          "-f", "h264", str(source)],
         run_dir / "encode.log", run_dir / "encode.stdout")
-    if nvidia:
-        check_nvidia_headers(ffmpeg, source, run_dir)
-    probe_output = run_dir / "rtp-stats.json"
-    run([str(probe), str(source), str(received)], run_dir / "rtp-probe.log", probe_output)
-    stats = json.loads(probe_output.read_text(encoding="ascii"))
-    if (stats["frames"] != FRAME_COUNT or stats["packets"] <= FRAME_COUNT
-            or stats["fu_a_packets"] <= 0 or stats["stap_a_packets"] <= 0
-            or not 0 < stats["max_payload_bytes"] <= 1200):
-        raise ValueError(f"Unexpected RTP statistics: {stats}")
+    if nvidia or peer_stream:
+        check_headers(ffmpeg, source, run_dir)
+    if peer_stream:
+        cadence = run_peer(probe, source, received, run_dir, continuous=True)
+        print(f"RTP timestamp cadence: {cadence:.2f} fps (not display fps)")
+        check_headers(ffmpeg, received, run_dir, "received-trace-headers")
+    else:
+        probe_output = run_dir / "rtp-stats.json"
+        run([str(probe), str(source), str(received)], run_dir / "rtp-probe.log", probe_output)
+        stats = json.loads(probe_output.read_text(encoding="ascii"))
+        if (stats["frames"] != FRAME_COUNT or stats["packets"] <= FRAME_COUNT
+                or stats["fu_a_packets"] <= 0 or stats["stap_a_packets"] <= 0
+                or not 0 < stats["max_payload_bytes"] <= 1200):
+            raise ValueError(f"Unexpected RTP statistics: {stats}")
     before = frame_hashes(ffmpeg, source, run_dir, nvidia=nvidia)
     after = frame_hashes(ffmpeg, received, run_dir, nvidia=nvidia)
     if len(before) != FRAME_COUNT or len(after) != FRAME_COUNT:
@@ -83,6 +126,9 @@ def check(probe, ffmpeg, run_dir, nvidia=False):
     for frame, (original, reconstructed) in enumerate(zip(before, after), start=1):
         if original != reconstructed:
             raise ValueError(f"Decoded SHA-256 differs at frame {frame}")
+    if peer_stream:
+        metrics = {"target_fps": 120, "rtp_timestamp_fps": cadence, "matching_decoded_frames": len(after)}
+        (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="ascii")
 
 
 def check_peer_connection(probe, ffmpeg, run_dir):
@@ -94,18 +140,9 @@ def check_peer_connection(probe, ffmpeg, run_dir):
          "-profile:v", "high", "-level:v", "5.1", "-pix_fmt", "yuv420p", "-crf", "24",
          "-x264-params", "aud=1:repeat-headers=1:slices=1", "-f", "h264", str(source)],
         run_dir / "encode.log", run_dir / "encode.stdout")
-    probe_output = run_dir / "peer-stats.json"
-    run([str(probe), str(source), str(received)], run_dir / "peer-probe.log", probe_output)
-    stats = json.loads(probe_output.read_text(encoding="ascii"))
-    if (not isinstance(stats, dict) or stats.get("profile_level_id") != "640033"
-            or any(type(stats.get(key)) is not int for key in (
-                "packetization_mode", "level_asymmetry_allowed", "payload_type", "srtp_cipher_suite", "received_bytes"))
-            or stats["packetization_mode"] != 1 or stats["level_asymmetry_allowed"] != 1
-            or not 0 <= stats["payload_type"] <= 127 or stats["srtp_cipher_suite"] <= 0
-            or not stats["received_bytes"] == received.stat().st_size > 0):
-        raise ValueError(f"Unexpected PeerConnection statistics: {stats}")
-    before = frame_hashes(ffmpeg, source, run_dir, fps=10)
-    after = frame_hashes(ffmpeg, received, run_dir, fps=10)
+    run_peer(probe, source, received, run_dir)
+    before = frame_hashes(ffmpeg, source, run_dir, fps=10, dimensions="320x240")
+    after = frame_hashes(ffmpeg, received, run_dir, fps=10, dimensions="320x240")
     if len(before) != 1 or len(after) != 1:
         raise ValueError(f"Expected one decoded frame per stream, got {len(before)} and {len(after)}")
     if before != after:
@@ -120,16 +157,20 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--peer-connection", action="store_true",
                       help="Run the PeerConnection probe with a single 320x240 High 5.1 keyframe")
-    mode.add_argument("--nvidia", action="store_true",
-                      help="Run the 1080p120 RTP probe with NVENC and CUDA NVDEC on device 0")
+    mode.add_argument("--peer-stream", action="store_true",
+                      help="Run the PeerConnection probe with 120 High 5.1 frames at 1080p120")
+    parser.add_argument("--nvidia", action="store_true",
+                        help="Use NVENC and CUDA NVDEC on device 0 for 1080p120 modes")
     args = parser.parse_args()
+    if args.peer_connection and args.nvidia:
+        parser.error("Use --peer-stream for the 1080p120 NVIDIA PeerConnection probe")
     try:
         probe = args.probe.resolve(strict=True)
         run_dir = args.run_dir.resolve()
         if args.peer_connection:
             check_peer_connection(probe, args.ffmpeg, run_dir)
         else:
-            check(probe, args.ffmpeg, run_dir, nvidia=args.nvidia)
+            check(probe, args.ffmpeg, run_dir, nvidia=args.nvidia, peer_stream=args.peer_stream)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"FAIL: {error}\n")
     expected_frames = 1 if args.peer_connection else FRAME_COUNT

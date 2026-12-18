@@ -161,6 +161,12 @@ endif()
 
 if(BUILD_TESTING)
     find_package(Qt6 6.8.2 EXACT REQUIRED COMPONENTS Test)
+    find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME m0-h264-peer-verifier COMMAND Python3::Interpreter -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/M0H264PeerVerifierTest.py")
+        set_tests_properties(m0-h264-peer-verifier PROPERTIES TIMEOUT 10)
+    endif()
     qt_add_executable(m0-input-sequence-tests tests/M0InputSequenceTest.cpp tests/M0InputSequence.h)
     target_link_libraries(m0-input-sequence-tests PRIVATE Qt6::Test)
     add_test(NAME m0-input-sequence COMMAND m0-input-sequence-tests)
