@@ -160,6 +160,24 @@ $LASTEXITCODE | Set-Content "$run\display-exit-code.txt"
 
 ## NVIDIA 真机验收
 
+### NVDEC → CUDA → D3D11 → Qt 文件回放
+
+使用 `miniRemote-windows-x64-m0-rtc` 包。只有 Actions 的 `m0-rtc` 任务取 `FFmpeg/nv-codec-headers` 标签 `n12.2.72.0` 的头文件，通过 `MINIREMOTE_NV_HEADERS` 指向其 `include` 目录。编译不需要 CUDA Toolkit；运行时从系统目录加载 NVIDIA 驱动，Qt 必须使用同一块 NVIDIA 显卡。`clients` 包继续提供合成纹理模式。Windows CTest 检查帮助和非法输入，不需要显卡。
+
+在可见的 Windows 桌面上，可给下方 NVIDIA RTP 回环或上文 `--peer-stream --nvidia` 命令追加 `--texture-probe .\out\stage-m0\bin\remote-m0-texture-probe.exe`。脚本在解码哈希一致、重组流通过 I/P 切片检查后启动回放，要求进程正常退出、120 次 RGBA 拷贝和交接、完整有序的帧号与递增的 QPC 时间戳。脚本按首秒窗口复核 Qt 换帧数，写入 `metrics.json` 的 `unique_qt_swaps`，保留 `nvdec-texture.json` 和 `nvdec-stderr.log`。
+
+也可单独回放已验证为无 B 帧的 `reconstructed.h264`。从解压目录运行，`$run` 为该次回环的绝对路径：
+
+```powershell
+& .\bin\remote-m0-texture-probe.exe --h264 "$run\reconstructed.h264" 2> "$run\nvdec-stderr.log" |
+    Set-Content -Encoding utf8 "$run\nvdec-texture.json"
+$LASTEXITCODE | Set-Content "$run\nvdec-texture.exit-code.txt"
+```
+
+输入为 120 个含 AUD 的 Annex B 访问单元，首帧 IDR，High 5.1、1080p、8 位 4:2:0，文件至多 16 MiB，单帧至多 2 MiB。`--h264` 与 `--seconds` 互斥。逐帧按 120 fps 节奏提交，落后时顺序追赶，不能丢弃参考帧。渲染线程同步等待 NVDEC 映射并检查解码状态；CUDA 按合成源的 BT.601 限幅约定转换 NV12，显式执行一次设备内 RGBA 拷贝到预注册的 D3D11 纹理，再归还 Qt。没有视频像素 CPU 回读。`rgba_gpu_copies` 仅统计交接成功的显式拷贝，不含驱动内部操作。
+
+检查 `case=m0_nvdec_texture`、退出码 `0`、`status=PASS`、`transferred_frames=120`，以及 `swap_frame_id_qpc` 的 0–119 顺序。`decode_and_transfer_ms` 累加解码、转换、拷贝与同步用时；`last_transfer_ms` 从采样开始计至最后一次交接，包含节拍等待。超过一秒的尾帧会保留记录但不计入首秒换帧数。功能通过不代表达到 120 fps。保留驱动、显卡、屏幕刷新率和日志。文件回放不验证实时 RTC 接收、颜色准确度或实际屏幕帧率，不能作为 A2/A3 证据。
+
 ### NVENC → RTP → NVDEC 回环
 
 在 Windows NVIDIA 参考机上使用支持 `h264_nvenc`、CUDA 硬解、`trace_headers` 和 `framehash` 的 FFmpeg。测试使用设备索引 `0`。从仓库根目录运行以下命令，使用新的证据目录。

@@ -91,6 +91,16 @@ jobs:
           modules: qtwebsockets
           cache: true
 
+      - name: Check out NVDEC interface headers
+        if: matrix.variant == 'm0-rtc'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: FFmpeg/nv-codec-headers
+          ref: c69278340ab1d5559c7d7bf0edf615dc33ddbba7 # n12.2.72.0
+          path: out/nv-codec-headers
+          sparse-checkout: include/ffnvcodec
+          persist-credentials: false
+
       - name: Configure, build and stage Release
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -98,6 +108,7 @@ jobs:
           if ('${{ matrix.variant }}' -eq 'm0-rtc') {
             Get-Item out/rtc/remote-m0-h264-peer-probe.exe
             $options += "-DMINIREMOTE_M0_RTC_DIR=$env:GITHUB_WORKSPACE\out\rtc"
+            $options += "-DMINIREMOTE_NV_HEADERS=$env:GITHUB_WORKSPACE\out\nv-codec-headers\include"
           }
           & "$env:OPENSSL_ROOT\bin\openssl.exe" version
           cmake --preset windows-release @options

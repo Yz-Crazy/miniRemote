@@ -26,6 +26,22 @@ class PeerVerifierTest(unittest.TestCase):
             with self.subTest(delta=delta), self.assertRaises(ValueError):
                 verifier["check_timestamps"](self.stats)
 
+    def test_texture_replay_counts_only_first_second_but_requires_all_swaps(self):
+        swaps = [[frame, 1010 + frame * 10] for frame in range(120)]
+        report = dict(case="m0_nvdec_texture", source="h264_annex_b", status="PASS", backend="d3d11",
+                      width=1920, height=1080, target_fps=120, requested_seconds=1, transferred_frames=120,
+                      rgba_gpu_copies=120, start_qpc=1000, qpc_frequency=1200, swap_frame_id_qpc=swaps,
+                      unique_qt_swaps=119, unique_qt_swap_fps=119)
+        verify = verifier["check_texture_report"]
+        self.assertEqual(verify(report), 119)
+        for changes in ({"status": "FAIL"}, {"case": "m0_d3d11_texture"}, {"transferred_frames": 119},
+                        {"rgba_gpu_copies": 119}, {"unique_qt_swaps": 120}, {"unique_qt_swap_fps": 120},
+                        {"qpc_frequency": 0}, {"swap_frame_id_qpc": swaps[:-1]},
+                        {"swap_frame_id_qpc": swaps[:-1] + [[118, 2200]]},
+                        {"swap_frame_id_qpc": swaps[:-1] + [[119, 2190]]}):
+            with self.subTest(field=next(iter(changes))), self.assertRaises(ValueError):
+                verify(dict(report, **changes))
+
     def test_stream_requires_srtp_and_both_timestamp_series(self):
         single = dict(profile_level_id="640033", packetization_mode=1, level_asymmetry_allowed=1,
                       payload_type=102, srtp_cipher_suite=1, received_bytes=256)

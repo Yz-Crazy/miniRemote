@@ -1,4 +1,5 @@
 #include "M0TextureSequence.h"
+#include "M0H264Replay.h"
 
 #include <QtTest>
 
@@ -8,6 +9,57 @@ class M0TextureSequenceTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void replayPreservesAccessUnitsAndRejectsIncompleteStreams()
+    {
+        const auto first = QByteArray::fromHex("00000001091000000167640033aa00000168ee00000165ff");
+        const auto delta = QByteArray::fromHex("00000109300000000141ab00000141ff");
+        const auto stream = first + delta.repeated(119);
+        const auto frames = replayFrames(stream);
+        QCOMPARE(frames.size(), 120);
+        QCOMPARE(frames.front(), QByteArrayView(first));
+        QCOMPARE(frames.back(), QByteArrayView(delta));
+        QVERIFY(replayFrames(stream.sliced(first.size())).isEmpty());
+        QVERIFY(replayFrames(stream + delta).isEmpty());
+        QVERIFY(replayFrames(stream.chopped(delta.size())).isEmpty());
+        QVERIFY(replayFrames(stream + first).isEmpty());
+        QVERIFY(replayFrames(stream.chopped(delta.size()) + first).isEmpty());
+        QVERIFY(replayFrames(stream.sliced(6)).isEmpty());
+        QVERIFY(replayFrames(stream.chopped(delta.size()) + QByteArray::fromHex("0000010930")).isEmpty());
+    }
+
+    void replayRejectsTruncatedNalsAndMissingParameters()
+    {
+        const auto aud = QByteArray::fromHex("0000010910");
+        const auto sps = QByteArray::fromHex("00000167640033aa");
+        const auto pps = QByteArray::fromHex("00000168ee");
+        const auto idr = QByteArray::fromHex("00000165ff");
+        const auto tail = QByteArray::fromHex("000001093000000141ab").repeated(119);
+        QCOMPARE(replayFrames(aud + sps + pps + idr + tail).size(), 120);
+        for (const auto &first : {aud.chopped(1) + sps + pps + idr, aud + sps + pps.chopped(1) + idr,
+                                  aud + sps + pps + idr.chopped(1), aud + pps + idr, aud + sps + idr,
+                                  aud + sps + pps + QByteArray::fromHex("000001e5ff"),
+                                  aud + QByteArray::fromHex("00000167640032aa") + pps + idr}) {
+            QVERIFY(replayFrames(first + tail).isEmpty());
+        }
+        const auto stream = aud + sps + pps + idr + tail;
+        QVERIFY(replayFrames(stream + QByteArray::fromHex("000001")).isEmpty());
+        QVERIFY(replayFrames(stream + QByteArray(2 * 1024 * 1024, 'x')).isEmpty());
+        QVERIFY(replayFrames(stream + QByteArray(maxReplayBytes, 'x')).isEmpty());
+    }
+
+    void delayedReplayDoesNotSkipReferenceFrames()
+    {
+        TextureSequence sequence(1200, 1);
+        QCOMPARE(replayFrameAt(sequence, 0), 0);
+        sequence.select(0, 0);
+        QCOMPARE(replayFrameAt(sequence, 9), 0);
+        QCOMPARE(replayFrameAt(sequence, 65), 1);
+        QCOMPARE(replayFrameAt(sequence, 1201), 1);
+        sequence.select(1, 119);
+        QCOMPARE(replayFrameAt(sequence, 1199), 119);
+        QCOMPARE(replayFrameAt(sequence, 1200), -1);
+    }
+
     void sourceTicksSkipLateFramesAndStopAtDeadline()
     {
         TextureSequence sequence(10'000'000, 120);

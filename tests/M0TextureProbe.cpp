@@ -1,7 +1,9 @@
 #include "M0TextureSequence.h"
+#include "M0H264Replay.h"
 
 #include <QCommandLineParser>
 #include <QGuiApplication>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -18,6 +20,10 @@
 #include <d3d11_1.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
+
+#ifdef MINIREMOTE_NVDEC
+#include "M0Nvdec.h"
+#endif
 
 #include <cstdio>
 #include <memory>
@@ -38,6 +44,9 @@ qint64 counter()
 
 struct Measurement {
     TextureSequence sequence;
+    QList<QByteArrayView> frames;
+    qint64 transferTicks = 0;
+    qint64 lastTransfer = 0;
     qint64 start = 0;
     int busy = 0;
     bool completed = false;
@@ -62,7 +71,7 @@ struct Texture {
 
 class TextureNode final : public QSGNode {
 public:
-    HRESULT initialize(QQuickWindow *window, QString &adapterName)
+    HRESULT initialize(QQuickWindow *window, Measurement &sample)
     {
         auto *renderer = window->rendererInterface();
         if (renderer->graphicsApi() != QSGRendererInterface::Direct3D11)
@@ -78,7 +87,7 @@ public:
         if (FAILED(result) || FAILED(result = dxgi->GetAdapter(&adapter))
             || FAILED(result = adapter.As(&adapter1)) || FAILED(result = adapter1->GetDesc1(&description)))
             return result;
-        adapterName = QString::fromWCharArray(description.Description);
+        sample.adapter = QString::fromWCharArray(description.Description);
         if (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
             return DXGI_ERROR_UNSUPPORTED;
 
@@ -108,6 +117,17 @@ public:
             if (!texture.wrapper)
                 return E_FAIL;
         }
+#ifdef MINIREMOTE_NVDEC
+        if (!sample.frames.isEmpty()) {
+            std::array<ID3D11Texture2D *, textureCount> images{};
+            for (int index = 0; index < textureCount; ++index)
+                images[index] = textures[index].image.Get();
+            if (!decoder.initialize(adapter.Get(), images)) {
+                sample.fail(qPrintable(decoder.error));
+                return E_FAIL;
+            }
+        }
+#endif
         quad.setTexture(textures.front().wrapper.get());
         quad.setFlag(QSGNode::OwnedByParent, false);
         appendChildNode(&quad);
@@ -136,6 +156,27 @@ public:
         }
 
         auto &texture = textures[next];
+#ifdef MINIREMOTE_NVDEC
+        if (!sample.frames.isEmpty()) {
+            const auto before = counter();
+            if (!decoder.write(sample.frames.at(frameId), next)) {
+                sample.fail(qPrintable(decoder.error));
+                return;
+            }
+            sample.lastTransfer = counter();
+            sample.transferTicks += sample.lastTransfer - before;
+        } else
+#endif
+            drawSynthetic(texture, frameId);
+        if (sequence.currentTexture >= 0)
+            context->End(textures[sequence.currentTexture].finished.Get());
+        quad.setTexture(texture.wrapper.get());
+        sequence.select(next, frameId);
+    }
+
+private:
+    void drawSynthetic(Texture &texture, int frameId)
+    {
         const float background[]{0.02f, 0.06f, 0.12f, 1.f};
         const float accent[]{0.05f, 0.72f, 0.92f, 1.f};
         const float black[]{0.f, 0.f, 0.f, 1.f};
@@ -150,15 +191,13 @@ public:
             const D3D11_RECT rect{start, 444, start + cellWidth, 636};
             context->ClearView(texture.target.Get(), whiteCell(frameId, cell) ? white : black, &rect, 1);
         }
-        if (sequence.currentTexture >= 0)
-            context->End(textures[sequence.currentTexture].finished.Get());
-        quad.setTexture(texture.wrapper.get());
-        sequence.select(next, frameId);
     }
 
-private:
     ComPtr<ID3D11DeviceContext1> context;
     std::array<Texture, textureCount> textures;
+#ifdef MINIREMOTE_NVDEC
+    NvdecReplay decoder;
+#endif
     QSGSimpleTextureNode quad;
 };
 
@@ -180,15 +219,17 @@ public:
                 return nullptr;
             }
             auto created = std::make_unique<TextureNode>();
-            const auto result = created->initialize(window(), sample.adapter);
+            const auto result = created->initialize(window(), sample);
             if (FAILED(result)) {
-                sample.fail("initialize_d3d11_textures", result);
+                if (sample.error.isEmpty())
+                    sample.fail("initialize_d3d11_textures", result);
                 return nullptr;
             }
             node = created.release();
             sample.start = counter();
         }
-        const int frameId = sample.sequence.frameAt(counter() - sample.start);
+        const auto elapsed = counter() - sample.start;
+        const int frameId = sample.frames.isEmpty() ? sample.sequence.frameAt(elapsed) : replayFrameAt(sample.sequence, elapsed);
         if (frameId < 0) {
             sample.completed = true;
             QTimer::singleShot(500, qApp, &QCoreApplication::quit);
@@ -212,6 +253,10 @@ int main(int argc, char **argv)
     const auto help = parser.addHelpOption();
     const QCommandLineOption duration("seconds", "Sample for 1 to 120 seconds.", "seconds", "10");
     parser.addOption(duration);
+#ifdef MINIREMOTE_NVDEC
+    const QCommandLineOption input("h264", "Replay 120 High 5.1 Annex B frames with NVDEC.", "file");
+    parser.addOption(input);
+#endif
     if (!parser.parse(app.arguments())) {
         std::fprintf(stderr, "%s\n", qPrintable(parser.errorText()));
         return 2;
@@ -220,7 +265,16 @@ int main(int argc, char **argv)
         std::puts(qPrintable(parser.helpText()));
         return 0;
     }
-    const int seconds = parser.value(duration).toInt();
+#ifdef MINIREMOTE_NVDEC
+    const bool replay = parser.isSet(input);
+#else
+    constexpr bool replay = false;
+#endif
+    if (replay && parser.isSet(duration)) {
+        std::fputs("--h264 uses exactly one second of source frames; omit --seconds\n", stderr);
+        return 2;
+    }
+    const int seconds = replay ? 1 : parser.value(duration).toInt();
     if (seconds < 1 || seconds > 120 || !parser.positionalArguments().isEmpty()) {
         std::fputs("Expected --seconds 1..120\n", stderr);
         return 2;
@@ -229,6 +283,22 @@ int main(int argc, char **argv)
     LARGE_INTEGER frequency;
     QueryPerformanceFrequency(&frequency);
     Measurement sample{TextureSequence(frequency.QuadPart, seconds)};
+#ifdef MINIREMOTE_NVDEC
+    QByteArray stream;
+    if (replay) {
+        QFile file(parser.value(input));
+        if (!file.open(QIODevice::ReadOnly) || file.size() > maxReplayBytes) {
+            std::fputs("Cannot open H.264 fixture or file exceeds 16 MiB\n", stderr);
+            return 2;
+        }
+        stream = file.read(maxReplayBytes + 1);
+        sample.frames = replayFrames(stream);
+        if (file.error() != QFile::NoError || sample.frames.isEmpty()) {
+            std::fputs("Expected 120 High 5.1 Annex B frames with AUDs and one initial IDR\n", stderr);
+            return 2;
+        }
+    }
+#endif
     QQuickWindow::setGraphicsApi(QSGRendererInterface::Direct3D11);
     QJsonObject report{{"case", "m0_d3d11_texture"}, {"source", "synthetic_rgba"}, {"target_fps", fixtureFps},
                        {"width", fixtureSize.width()}, {"height", fixtureSize.height()}, {"requested_seconds", seconds},
@@ -261,6 +331,18 @@ int main(int argc, char **argv)
     }
 
     const auto &sequence = sample.sequence;
+    if (replay) {
+        report.insert("case", "m0_nvdec_texture");
+        report.insert("source", "h264_annex_b");
+        report.insert("transferred_frames", sequence.currentFrame + 1);
+        report.insert("rgba_gpu_copies", sequence.currentFrame + 1);
+        report.insert("decode_and_transfer_ms", 1000.0 * sample.transferTicks / frequency.QuadPart);
+        if (sample.lastTransfer)
+            report.insert("last_transfer_ms", 1000.0 * (sample.lastTransfer - sample.start) / frequency.QuadPart);
+        if (sample.completed && sample.error.isEmpty() && (sequence.currentFrame != fixtureFps - 1
+            || sequence.swaps.size() != fixtureFps))
+            sample.error = "incomplete_nvdec_replay";
+    }
     if (report.contains("scene_graph_error"))
         sample.error = "scene_graph_error";
     if (sample.error.isEmpty() && !sample.completed)

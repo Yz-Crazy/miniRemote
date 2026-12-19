@@ -89,7 +89,34 @@ def run_peer(probe, source, received, run_dir, continuous=False):
     return check_peer_stats(stats, received.stat().st_size, continuous)
 
 
-def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False):
+def check_texture_report(report):
+    expected = {"case": "m0_nvdec_texture", "source": "h264_annex_b", "status": "PASS",
+                "backend": "d3d11", "width": 1920, "height": 1080, "target_fps": 120,
+                "requested_seconds": 1, "transferred_frames": FRAME_COUNT, "rgba_gpu_copies": FRAME_COUNT}
+    if not isinstance(report, dict) or any(report.get(key) != value for key, value in expected.items()):
+        raise ValueError("Expected a successful 1080p120 NVDEC texture replay")
+    start = report.get("start_qpc")
+    frequency = report.get("qpc_frequency")
+    swaps = report.get("swap_frame_id_qpc")
+    if (type(start) is not int or start <= 0 or type(frequency) is not int or frequency <= 0
+            or not isinstance(swaps, list) or len(swaps) != FRAME_COUNT):
+        raise ValueError("Expected QPC timing and 120 NVDEC texture swaps")
+    previous = start
+    in_window = 0
+    for frame, swap in enumerate(swaps):
+        if (not isinstance(swap, list) or len(swap) != 2 or type(swap[0]) is not int
+                or swap[0] != frame or type(swap[1]) is not int or swap[1] <= previous):
+            raise ValueError(f"Invalid NVDEC texture swap at frame {frame}")
+        previous = swap[1]
+        if previous - start < frequency:
+            in_window += 1
+    if (not in_window or report.get("unique_qt_swaps") != in_window
+            or report.get("unique_qt_swap_fps") != in_window):
+        raise ValueError("Inconsistent first-second Qt swap count")
+    return in_window
+
+
+def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False, texture_probe=None):
     run_dir.mkdir(parents=True)
     source = run_dir / "high51-1080p120.h264"
     received = run_dir / "reconstructed.h264"
@@ -126,8 +153,17 @@ def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False):
     for frame, (original, reconstructed) in enumerate(zip(before, after), start=1):
         if original != reconstructed:
             raise ValueError(f"Decoded SHA-256 differs at frame {frame}")
-    if peer_stream:
-        metrics = {"target_fps": 120, "rtp_timestamp_fps": cadence, "matching_decoded_frames": len(after)}
+    if peer_stream or texture_probe:
+        metrics = {"target_fps": 120, "matching_decoded_frames": len(after)}
+        if peer_stream:
+            metrics["rtp_timestamp_fps"] = cadence
+        if texture_probe:
+            if not peer_stream:
+                check_headers(ffmpeg, received, run_dir, "received-trace-headers")
+            output = run_dir / "nvdec-texture.json"
+            run([str(texture_probe), "--h264", str(received)], run_dir / "nvdec-stderr.log", output)
+            metrics["unique_qt_swaps"] = check_texture_report(json.loads(output.read_bytes()))
+            print(f"NVDEC replay: {metrics['unique_qt_swaps']} first-second Qt swaps (not display fps)")
         (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="ascii")
 
 
@@ -161,7 +197,11 @@ def main():
                       help="Run the PeerConnection probe with 120 High 5.1 frames at 1080p120")
     parser.add_argument("--nvidia", action="store_true",
                         help="Use NVENC and CUDA NVDEC on device 0 for 1080p120 modes")
+    parser.add_argument("--texture-probe", type=Path,
+                        help="Replay the verified NVIDIA stream with remote-m0-texture-probe on a visible desktop")
     args = parser.parse_args()
+    if args.texture_probe and not args.nvidia:
+        parser.error("--texture-probe requires --nvidia")
     if args.peer_connection and args.nvidia:
         parser.error("Use --peer-stream for the 1080p120 NVIDIA PeerConnection probe")
     try:
@@ -170,7 +210,8 @@ def main():
         if args.peer_connection:
             check_peer_connection(probe, args.ffmpeg, run_dir)
         else:
-            check(probe, args.ffmpeg, run_dir, nvidia=args.nvidia, peer_stream=args.peer_stream)
+            texture = args.texture_probe.resolve(strict=True) if args.texture_probe else None
+            check(probe, args.ffmpeg, run_dir, nvidia=args.nvidia, peer_stream=args.peer_stream, texture_probe=texture)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"FAIL: {error}\n")
     expected_frames = 1 if args.peer_connection else FRAME_COUNT
