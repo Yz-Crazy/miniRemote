@@ -1,6 +1,7 @@
 from pathlib import Path
 import runpy
 import sys
+import tempfile
 import unittest
 
 
@@ -17,6 +18,22 @@ class PeerVerifierTest(unittest.TestCase):
 
     def test_wrap_and_independent_timestamp_bases(self):
         self.assertEqual(verifier["check_timestamps"](self.stats), 120)
+
+    def test_peer_failure_reports_stderr_tail_and_preserves_full_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "peer-probe.log"
+            diagnostic = b"sent=120 received=119 expected=120\nh264_receive_timeout\n"
+            script = ("import sys; sys.stderr.buffer.write(b'x' * 10000 + b'\\xff\\n' + "
+                      f"{diagnostic!r}); sys.exit(7)")
+            with self.assertRaises(ValueError) as failure:
+                verifier["run"]([sys.executable, "-c", script], log, root / "peer-stats.json")
+            message = str(failure.exception)
+            self.assertIn("Exit 7", message)
+            self.assertIn(str(log), message)
+            self.assertIn(diagnostic.decode().strip(), message)
+            self.assertLess(len(message), 5000)
+            self.assertEqual(log.read_bytes(), b"x" * 10000 + b"\xff\n" + diagnostic)
 
     def test_missing_and_invalid_timestamps(self):
         for value in (None, [], self.sent[:-1], self.sent + [1], [True] * 120, [-1] * 120, [2**32] * 120):

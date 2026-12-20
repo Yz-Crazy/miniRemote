@@ -8,13 +8,22 @@ from m0_markers import CELLS, FRAME_COUNT, check_decoded_markers, check_texture_
 
 
 def run(command, log, stdout):
-    with stdout.open("wb") as output, log.open("wb") as errors:
-        try:
+    try:
+        with stdout.open("wb") as output, log.open("wb") as errors:
             subprocess.run(command, stdout=output, stderr=errors, check=True, timeout=120)
-        except subprocess.CalledProcessError as error:
-            raise ValueError(f"Exit {error.returncode}. See {log}") from error
-        except subprocess.TimeoutExpired as error:
-            raise ValueError(f"Timed out after {error.timeout} seconds. See {log}") from error
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        reason = (f"Exit {error.returncode}" if isinstance(error, subprocess.CalledProcessError)
+                  else f"Timed out after {error.timeout} seconds")
+        message = f"{reason}. See {log}"
+        try:
+            with log.open("rb") as stream:
+                stream.seek(max(0, log.stat().st_size - 4096))
+                tail = stream.read(4096).decode("utf-8", errors="replace").strip()
+            if tail:
+                message += f"\n{tail}"
+        except OSError:
+            pass  # Preserve the original failure if the log is unavailable.
+        raise ValueError(message) from error
 
 
 def frame_hashes(ffmpeg, source, run_dir, fps=120, nvidia=False, dimensions="1920x1080"):

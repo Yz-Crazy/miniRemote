@@ -61,8 +61,11 @@ int main(int argc, char **argv)
         while (!incoming.ready.isEmpty())
             frames.append(incoming.ready.dequeue());
     } while (peer.state() != QProcess::NotRunning);
-    if (peer.exitStatus() != QProcess::NormalExit || peer.exitCode() != 0)
+    if (peer.exitStatus() != QProcess::NormalExit || peer.exitCode() != 0) {
+        std::fprintf(stderr, "peer_exit_code=%d crashed=%d\n", peer.exitCode(),
+                     int(peer.exitStatus() == QProcess::CrashExit));
         return fail("live_peer_exit");
+    }
     if (!incoming.finish())
         return fail(incoming.error);
 
@@ -71,15 +74,25 @@ int main(int argc, char **argv)
         return fail("live_file_size");
     const auto bytes = file.read(LiveFrames::maxStreamBytes + 1);
     const auto units = replayFrames(bytes);
-    if (file.error() != QFile::NoError || units.size() != frames.size())
+    if (file.error() != QFile::NoError || units.size() != frames.size()) {
+        std::fprintf(stderr, "file_error=%d access_units=%lld\n", int(file.error()),
+                     static_cast<long long>(units.size()));
         return fail("live_access_unit_count");
+    }
     for (qsizetype index = 0; index < units.size(); ++index) {
-        if (units.at(index) != QByteArrayView(frames.at(index)))
+        if (units.at(index) != QByteArrayView(frames.at(index))) {
+            std::fprintf(stderr, "frame_index=%lld file_bytes=%lld pipe_bytes=%lld\n",
+                         static_cast<long long>(index), static_cast<long long>(units.at(index).size()),
+                         static_cast<long long>(frames.at(index).size()));
             return fail("live_access_unit_mismatch");
+        }
     }
 #ifdef Q_OS_WIN
-    if (firstRead.QuadPart <= 0 || firstRead.QuadPart >= incoming.stats.value("last_receive_qpc").toInteger())
+    const auto lastReceive = incoming.stats.value("last_receive_qpc").toInteger();
+    if (firstRead.QuadPart <= 0 || firstRead.QuadPart >= lastReceive) {
+        std::fprintf(stderr, "first_pipe_frame_qpc=%lld last_receive_qpc=%lld\n", firstRead.QuadPart, lastReceive);
         return fail("live_pipe_did_not_overlap");
+    }
     incoming.stats.insert("first_pipe_frame_qpc", qint64(firstRead.QuadPart));
 #endif
     incoming.stats.insert("matching_pipe_frames", int(frames.size()));
