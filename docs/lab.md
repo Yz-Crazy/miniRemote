@@ -99,6 +99,14 @@ $LASTEXITCODE | Set-Content "$run\exit-code.txt"
 
 ## H.264 PeerConnection 双端回环
 
+Windows Actions 的 `m0-rtc` 任务在 CTest 之后使用固定 SHA-256 的 `imageio-ffmpeg==0.6.0` Windows x64 包做软件回环。测试专用的 Qt 管道探针启动暂存包里的 PeerConnection 探针，逐帧读取 `--live` 输出。可从仓库根目录用带 libx264 和 trace_headers 的 FFmpeg 复现：
+
+```powershell
+python -B scripts/check-h264-rtp-m0.py --peer-stream --pipe-probe out/build/windows-release/m0-live-pipe-probe.exe out/stage/bin/remote-m0-h264-peer-probe.exe artifacts/m0-win-local/live-pipe-001
+```
+
+除连续流原有检查外，管道中的 120 个访问单元必须逐帧与接收文件相同，时间戳与接收统计一致。Windows 还要求首帧读完早于 WebRTC 末帧接收。查看 `tests-windows-x64-m0-rtc` 归档的 `live-pipe/peer-stats.json`、`peer-probe.log` 和 `metrics.json`。本项只验证软件回环及管道，不计为 NVDEC 或显示实测。
+
 按前面的 Windows 步骤重建固定提交的 WebRTC 和暂存包。以下用例在同一进程内创建两个 `PeerConnection`，通过 `127.0.0.1` 上的 UDP 套接字建立 ICE 和 DTLS-SRTP 连接，无需信令服务器、STUN 或 TURN。
 
 ```powershell

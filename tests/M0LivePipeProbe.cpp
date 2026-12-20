@@ -1,0 +1,89 @@
+#include "M0H264Replay.h"
+#include "M0LiveFrames.h"
+
+#include <QCoreApplication>
+#include <QDeadlineTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QProcess>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
+#include <cstdio>
+
+using namespace remote::m0;
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    const auto args = app.arguments();
+    if (args.size() != 4 || QFileInfo::exists(args.last())) {
+        std::fputs("Expected peer probe, input stream and new output file\n", stderr);
+        return 2;
+    }
+
+    LiveFrames incoming;
+    QProcess peer;
+    peer.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+    peer.start(args.at(1), {"--live", args.at(2), args.at(3)}, QIODevice::ReadOnly);
+    const auto fail = [&](const char *reason) {
+        std::fprintf(stderr, "%s: received=%lld bytes=%lld\n", reason,
+                     static_cast<long long>(incoming.timestamps.size()), static_cast<long long>(incoming.total));
+        if (peer.state() != QProcess::NotRunning) {
+            peer.kill();
+            peer.waitForFinished(2000);
+        }
+        return 1;
+    };
+    if (!peer.waitForStarted(5000)) {
+        std::fprintf(stderr, "%s\n", qPrintable(peer.errorString()));
+        return fail("start_live_peer");
+    }
+
+    QList<QByteArray> frames;
+#ifdef Q_OS_WIN
+    LARGE_INTEGER firstRead{};
+#endif
+    QDeadlineTimer deadline(30000);
+    do {
+        if (deadline.hasExpired())
+            return fail("live_pipe_timeout");
+        peer.waitForReadyRead(int(deadline.remainingTime()));
+        const auto chunk = peer.readAllStandardOutput();
+        if (!chunk.isEmpty() && !incoming.append(chunk))
+            return fail(incoming.error);
+#ifdef Q_OS_WIN
+        if (frames.isEmpty() && !incoming.ready.isEmpty())
+            QueryPerformanceCounter(&firstRead);
+#endif
+        while (!incoming.ready.isEmpty())
+            frames.append(incoming.ready.dequeue());
+    } while (peer.state() != QProcess::NotRunning);
+    if (peer.exitStatus() != QProcess::NormalExit || peer.exitCode() != 0)
+        return fail("live_peer_exit");
+    if (!incoming.finish())
+        return fail(incoming.error);
+
+    QFile file(args.last());
+    if (!file.open(QIODevice::ReadOnly) || file.size() != incoming.total)
+        return fail("live_file_size");
+    const auto bytes = file.read(LiveFrames::maxStreamBytes + 1);
+    const auto units = replayFrames(bytes);
+    if (file.error() != QFile::NoError || units.size() != frames.size())
+        return fail("live_access_unit_count");
+    for (qsizetype index = 0; index < units.size(); ++index) {
+        if (units.at(index) != QByteArrayView(frames.at(index)))
+            return fail("live_access_unit_mismatch");
+    }
+#ifdef Q_OS_WIN
+    if (firstRead.QuadPart <= 0 || firstRead.QuadPart >= incoming.stats.value("last_receive_qpc").toInteger())
+        return fail("live_pipe_did_not_overlap");
+    incoming.stats.insert("first_pipe_frame_qpc", qint64(firstRead.QuadPart));
+#endif
+    incoming.stats.insert("matching_pipe_frames", int(frames.size()));
+    incoming.stats.insert("queue_peak", int(incoming.peak));
+    std::puts(QJsonDocument(incoming.stats).toJson(QJsonDocument::Compact).constData());
+    return 0;
+}

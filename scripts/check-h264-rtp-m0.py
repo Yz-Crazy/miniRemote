@@ -80,12 +80,16 @@ def check_peer_stats(stats, received_bytes, continuous):
     return check_timestamps(stats) if continuous else None
 
 
-def run_peer(probe, source, received, run_dir, continuous=False):
+def run_peer(probe, source, received, run_dir, continuous=False, pipe_probe=None):
     probe_output = run_dir / "peer-stats.json"
     options = ["--stream"] if continuous else []
-    run([str(probe), *options, str(source), str(received)], run_dir / "peer-probe.log", probe_output)
+    command = [str(pipe_probe), str(probe)] if pipe_probe else [str(probe), *options]
+    run([*command, str(source), str(received)], run_dir / "peer-probe.log", probe_output)
     stats = json.loads(probe_output.read_text(encoding="ascii"))
-    return check_peer_stats(stats, received.stat().st_size, continuous)
+    cadence = check_peer_stats(stats, received.stat().st_size, continuous)
+    if pipe_probe and stats.get("matching_pipe_frames") != FRAME_COUNT:
+        raise ValueError("Expected 120 live pipe frames matching the received stream")
+    return cadence
 
 
 def check_received_markers(ffmpeg, received, run_dir):
@@ -96,7 +100,7 @@ def check_received_markers(ffmpeg, received, run_dir):
     check_decoded_markers(output.read_bytes())
 
 
-def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False, texture_probe=None, live=False):
+def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False, texture_probe=None, live=False, pipe_probe=None):
     run_dir.mkdir(parents=True)
     source = run_dir / "high51-1080p120.h264"
     received = run_dir / "reconstructed.h264"
@@ -127,7 +131,7 @@ def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False, texture_probe
             swaps = check_texture_report(report, live=True)
             cadence = check_peer_stats(report.get("peer_stats"), received.stat().st_size, continuous=True)
         else:
-            cadence = run_peer(probe, source, received, run_dir, continuous=True)
+            cadence = run_peer(probe, source, received, run_dir, continuous=True, pipe_probe=pipe_probe)
         print(f"RTP timestamp cadence: {cadence:.2f} fps (not display fps)")
         check_headers(ffmpeg, received, run_dir, "received-trace-headers")
     else:
@@ -198,7 +202,11 @@ def main():
                         help="Use NVENC and CUDA NVDEC on device 0 for 1080p120 modes")
     parser.add_argument("--texture-probe", type=Path,
                         help="Replay the verified NVIDIA stream with remote-m0-texture-probe on a visible desktop")
+    parser.add_argument("--pipe-probe", type=Path,
+                        help="Use the Qt live pipe verifier with --peer-stream (no GPU required)")
     args = parser.parse_args()
+    if args.pipe_probe and not args.peer_stream:
+        parser.error("--pipe-probe requires --peer-stream")
     if args.live and (not args.nvidia or args.texture_probe):
         parser.error("--live requires --nvidia and the texture probe as the positional executable")
     if args.texture_probe and not args.nvidia:
@@ -212,8 +220,9 @@ def main():
             check_peer_connection(probe, args.ffmpeg, run_dir)
         else:
             texture = args.texture_probe.resolve(strict=True) if args.texture_probe else None
+            pipe = args.pipe_probe.resolve(strict=True) if args.pipe_probe else None
             check(probe, args.ffmpeg, run_dir, nvidia=args.nvidia, peer_stream=args.peer_stream,
-                  texture_probe=texture, live=args.live)
+                  texture_probe=texture, live=args.live, pipe_probe=pipe)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"FAIL: {error}\n")
     expected_frames = 1 if args.peer_connection else FRAME_COUNT
