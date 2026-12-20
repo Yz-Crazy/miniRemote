@@ -130,6 +130,8 @@ FFmpeg 预编码一秒 `1920×1080`、120 fps、12 Mbps 的 Annex B 合成流。
 
 接收探针保存压缩帧，向 WebRTC 回送的黑帧只用于完成回调；实际解码与哈希比较在回环结束后由 FFmpeg 完成。`metrics.json` 的 `rtp_timestamp_fps` 来自首尾 RTP 时间戳与 90 kHz 时钟，不是实测硬解吞吐或屏幕呈现帧率。本项不能替代实时 NVDEC → CUDA/D3D11 → Qt 呈现测试。配置时找到 Python 3.9 或以上版本会注册 `m0-h264-peer-verifier`，仅回归统计与时间戳判定，不建立 RTC 连接。
 
+所有 1080p120 回环在编码前将 0–119 的帧号写入动态画面，位置和编码与下方 Qt 合成纹理一致。保留 `source-markers.gray` 和 `decoded-markers.gray`（各 120 行，每行 36 字节）。脚本额外用 FFmpeg 软件解码重组流并检查每一行的对比度、边界和编号，任一帧缺失、重复或错序都会失败。此处解码只核对夹具，独立于 GPU 回放计时。
+
 ## Windows Qt Quick 纹理交接与拍屏
 
 从 Windows Release 暂存包或 Actions 的 `miniRemote-windows-x64-clients` 解压目录运行 `bin/remote-m0-texture-probe.exe`。它不需要 WebRTC 或 CUDA。先将主显示器设为 `1920×1080`、144 Hz 或以上，记录 GPU、驱动及实际刷新率。以下命令使用本地暂存包路径，在正常登录的桌面上运行，采样期间保持窗口可见。
@@ -177,6 +179,20 @@ $LASTEXITCODE | Set-Content "$run\nvdec-texture.exit-code.txt"
 输入为 120 个含 AUD 的 Annex B 访问单元，首帧 IDR，High 5.1、1080p、8 位 4:2:0，文件至多 16 MiB，单帧至多 2 MiB。`--h264` 与 `--seconds` 互斥。逐帧按 120 fps 节奏提交，落后时顺序追赶，不能丢弃参考帧。渲染线程同步等待 NVDEC 映射并检查解码状态；CUDA 按合成源的 BT.601 限幅约定转换 NV12，显式执行一次设备内 RGBA 拷贝到预注册的 D3D11 纹理，再归还 Qt。没有视频像素 CPU 回读。`rgba_gpu_copies` 仅统计交接成功的显式拷贝，不含驱动内部操作。
 
 检查 `case=m0_nvdec_texture`、退出码 `0`、`status=PASS`、`transferred_frames=120`，以及 `swap_frame_id_qpc` 的 0–119 顺序。`decode_and_transfer_ms` 累加解码、转换、拷贝与同步用时；`last_transfer_ms` 从采样开始计至最后一次交接，包含节拍等待。超过一秒的尾帧会保留记录但不计入首秒换帧数。功能通过不代表达到 120 fps。保留驱动、显卡、屏幕刷新率和日志。文件回放不验证实时 RTC 接收、颜色准确度或实际屏幕帧率，不能作为 A2/A3 证据。
+
+### NVDEC 文件回放拍屏
+
+使用带帧号的新码流。按上文相机要求在回放开始前启动录像，从首次显示夹具画面起连续取一秒。示例为实际采样率 240 fps，`$first` 为原始录像起始帧索引，裁剪坐标须按相机画面校准。`$run` 指向同一轮验证目录，保留原始录像、裁剪参数和回放退出码。
+
+```powershell
+ffmpeg -v error -i "$run\camera.mp4" -vf "trim=start_frame=${first}:end_frame=$($first+240),crop=1728:16:96:532,scale=36:1:flags=area,format=gray" -fps_mode passthrough -f rawvideo "$run\camera-marker.gray"
+if ($LASTEXITCODE -ne 0) { throw 'Camera extraction failed' }
+python .\scripts\check-display-m0.py "$run\nvdec-texture.json" "$run\camera-marker.gray" --capture-fps 240 --decoded-markers "$run\decoded-markers.gray" |
+    Set-Content -Encoding utf8 "$run\display-metrics.json"
+$LASTEXITCODE | Set-Content "$run\display-exit-code.txt"
+```
+
+`m0_nvdec_replay_display` 要求回放报告通过交接、换帧次序和时钟检查，解码帧号完整。`display_fps` 仅按相机这一秒拍到的不同编号计算，保留冻结段，迟到的尾帧不能延长取样窗口。保留 `metrics.json` 以对照 Qt 换帧数。这是文件回放的实际显示测量，实时 RTC 呈现仍需另测。
 
 ### NVENC → RTP → NVDEC 回环
 

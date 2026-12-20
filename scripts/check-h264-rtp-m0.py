@@ -4,8 +4,7 @@ from pathlib import Path
 import re
 import subprocess
 
-
-FRAME_COUNT = 120
+from m0_markers import CELLS, FRAME_COUNT, check_decoded_markers, check_texture_report, marker_rows
 
 
 def run(command, log, stdout):
@@ -89,37 +88,20 @@ def run_peer(probe, source, received, run_dir, continuous=False):
     return check_peer_stats(stats, received.stat().st_size, continuous)
 
 
-def check_texture_report(report):
-    expected = {"case": "m0_nvdec_texture", "source": "h264_annex_b", "status": "PASS",
-                "backend": "d3d11", "width": 1920, "height": 1080, "target_fps": 120,
-                "requested_seconds": 1, "transferred_frames": FRAME_COUNT, "rgba_gpu_copies": FRAME_COUNT}
-    if not isinstance(report, dict) or any(report.get(key) != value for key, value in expected.items()):
-        raise ValueError("Expected a successful 1080p120 NVDEC texture replay")
-    start = report.get("start_qpc")
-    frequency = report.get("qpc_frequency")
-    swaps = report.get("swap_frame_id_qpc")
-    if (type(start) is not int or start <= 0 or type(frequency) is not int or frequency <= 0
-            or not isinstance(swaps, list) or len(swaps) != FRAME_COUNT):
-        raise ValueError("Expected QPC timing and 120 NVDEC texture swaps")
-    previous = start
-    in_window = 0
-    for frame, swap in enumerate(swaps):
-        if (not isinstance(swap, list) or len(swap) != 2 or type(swap[0]) is not int
-                or swap[0] != frame or type(swap[1]) is not int or swap[1] <= previous):
-            raise ValueError(f"Invalid NVDEC texture swap at frame {frame}")
-        previous = swap[1]
-        if previous - start < frequency:
-            in_window += 1
-    if (not in_window or report.get("unique_qt_swaps") != in_window
-            or report.get("unique_qt_swap_fps") != in_window):
-        raise ValueError("Inconsistent first-second Qt swap count")
-    return in_window
+def check_received_markers(ffmpeg, received, run_dir):
+    output = run_dir / "decoded-markers.gray"
+    run([ffmpeg, "-hide_banner", "-v", "error", "-xerror", "-f", "h264", "-i", str(received),
+         "-vf", f"crop=1728:16:96:532,scale={CELLS}:1:flags=area,format=gray",
+         "-fps_mode", "passthrough", "-f", "rawvideo", "-"], run_dir / "decode-markers.log", output)
+    check_decoded_markers(output.read_bytes())
 
 
 def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False, texture_probe=None):
     run_dir.mkdir(parents=True)
     source = run_dir / "high51-1080p120.h264"
     received = run_dir / "reconstructed.h264"
+    markers = run_dir / "source-markers.gray"
+    markers.write_bytes(marker_rows())
     if nvidia:
         encoder = ["-c:v", "h264_nvenc", "-gpu", "0", "-preset", "p4", "-tune", "ull", "-rc", "cbr",
                    "-zerolatency", "1", "-rc-lookahead", "0", "-pix_fmt", "nv12",
@@ -128,6 +110,9 @@ def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False, texture_probe
         encoder = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p",
                    "-x264-params", "aud=1:repeat-headers=1"]
     run([ffmpeg, "-hide_banner", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=120",
+         "-f", "rawvideo", "-pixel_format", "gray", "-video_size", f"{CELLS}x1",
+         "-framerate", "120", "-i", str(markers),
+         "-filter_complex", "[1:v]scale=1728:192:flags=neighbor[bar];[0:v][bar]overlay=96:444:shortest=1",
          "-frames:v", str(FRAME_COUNT), "-an", *encoder, "-profile:v", "high", "-level:v", "5.1",
          "-bf", "0", "-g", "120", "-b:v", "12M", "-maxrate", "12M", "-bufsize", "12M",
          "-f", "h264", str(source)],
@@ -153,6 +138,7 @@ def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False, texture_probe
     for frame, (original, reconstructed) in enumerate(zip(before, after), start=1):
         if original != reconstructed:
             raise ValueError(f"Decoded SHA-256 differs at frame {frame}")
+    check_received_markers(ffmpeg, received, run_dir)
     if peer_stream or texture_probe:
         metrics = {"target_fps": 120, "matching_decoded_frames": len(after)}
         if peer_stream:

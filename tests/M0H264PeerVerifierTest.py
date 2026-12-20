@@ -1,9 +1,12 @@
 from pathlib import Path
 import runpy
+import sys
 import unittest
 
 
-verifier = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/check-h264-rtp-m0.py"))
+scripts = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(scripts))
+verifier = runpy.run_path(str(scripts / "check-h264-rtp-m0.py"))
 
 
 class PeerVerifierTest(unittest.TestCase):

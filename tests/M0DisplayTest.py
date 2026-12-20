@@ -1,10 +1,13 @@
 from io import BytesIO
 from pathlib import Path
 import runpy
+import sys
 import unittest
 
 
-measure = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/check-display-m0.py"))["measure"]
+scripts = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(scripts))
+measure = runpy.run_path(str(scripts / "check-display-m0.py"))["measure"]
 
 
 def marker(frame):
@@ -28,6 +31,25 @@ class DisplayTest(unittest.TestCase):
         result = measure(self.report, BytesIO(marker(0) * 240), 240)
         self.assertEqual(result["display_fps"], 1)
         self.assertIsNone(result["interval_p95_ms"])
+
+    def test_nvdec_requires_ordered_decoded_ids_and_counts_camera_frames(self):
+        report = dict(self.report, case="m0_nvdec_texture", source="h264_annex_b", backend="d3d11",
+                      width=1920, height=1080, target_fps=120, transferred_frames=120, rgba_gpu_copies=120,
+                      start_qpc=1, qpc_frequency=120000, unique_qt_swaps=120, unique_qt_swap_fps=120,
+                      swap_frame_id_qpc=[[frame, 100 + frame * 1000] for frame in range(120)])
+        decoded = b"".join(marker(frame) for frame in range(120))
+        camera = b"".join(marker(frame) * 4 for frame in range(0, 120, 2))
+        result = measure(report, BytesIO(camera), 240, decoded)
+        self.assertEqual(result["case"], "m0_nvdec_replay_display")
+        self.assertEqual(result["display_fps"], 60)
+        for invalid in (None, decoded[:-1], decoded + marker(120), marker(1) + decoded[36:],
+                        bytes(36) + decoded[36:]):
+            with self.assertRaises(ValueError):
+                measure(report, BytesIO(camera), 240, invalid)
+        with self.assertRaises(ValueError):
+            measure(dict(report, transferred_frames=119), BytesIO(camera), 240, decoded)
+        with self.assertRaises(ValueError):
+            measure(self.report, BytesIO(camera), 240, decoded)
 
     def test_rejects_bad_markers_order_duration_and_source(self):
         for rows in (self.rows[:-1], self.rows + b"\x00", bytes(36) + self.rows[36:],

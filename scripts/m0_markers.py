@@ -1,0 +1,54 @@
+FRAME_COUNT = 120
+CELLS = 36
+
+
+def decode_marker(row, index):
+    value = 0
+    for cell in range(0, CELLS, 2):
+        contrast = row[cell] - row[cell + 1]
+        if abs(contrast) < 64 or (cell == 0 and contrast > 0) or (cell == CELLS - 2 and contrast < 0):
+            raise ValueError(f"Unreadable marker at frame {index}, cell {cell}")
+        if 0 < cell < CELLS - 2:
+            value = (value << 1) | (contrast > 0)
+    return value
+
+
+def marker_rows():
+    return b"".join(b"\xff\x00" if bit == "1" else b"\x00\xff"
+                    for frame in range(FRAME_COUNT) for bit in f"0{frame:016b}1")
+
+
+def check_decoded_markers(rows):
+    if len(rows) != CELLS * FRAME_COUNT:
+        raise ValueError("Expected exactly 120 decoded frame markers")
+    for frame in range(FRAME_COUNT):
+        row = rows[frame * CELLS:(frame + 1) * CELLS]
+        if decode_marker(row, frame) != frame:
+            raise ValueError(f"Wrong decoded marker at frame {frame}")
+
+
+def check_texture_report(report):
+    expected = {"case": "m0_nvdec_texture", "source": "h264_annex_b", "status": "PASS",
+                "backend": "d3d11", "width": 1920, "height": 1080, "target_fps": 120,
+                "requested_seconds": 1, "transferred_frames": FRAME_COUNT, "rgba_gpu_copies": FRAME_COUNT}
+    if not isinstance(report, dict) or any(report.get(key) != value for key, value in expected.items()):
+        raise ValueError("Expected a successful 1080p120 NVDEC texture replay")
+    start = report.get("start_qpc")
+    frequency = report.get("qpc_frequency")
+    swaps = report.get("swap_frame_id_qpc")
+    if (type(start) is not int or start <= 0 or type(frequency) is not int or frequency <= 0
+            or not isinstance(swaps, list) or len(swaps) != FRAME_COUNT):
+        raise ValueError("Expected QPC timing and 120 NVDEC texture swaps")
+    previous = start
+    in_window = 0
+    for frame, swap in enumerate(swaps):
+        if (not isinstance(swap, list) or len(swap) != 2 or type(swap[0]) is not int
+                or swap[0] != frame or type(swap[1]) is not int or swap[1] <= previous):
+            raise ValueError(f"Invalid NVDEC texture swap at frame {frame}")
+        previous = swap[1]
+        if previous - start < frequency:
+            in_window += 1
+    if (not in_window or report.get("unique_qt_swaps") != in_window
+            or report.get("unique_qt_swap_fps") != in_window):
+        raise ValueError("Inconsistent first-second Qt swap count")
+    return in_window
