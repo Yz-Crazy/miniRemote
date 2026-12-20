@@ -27,8 +27,9 @@ def check_decoded_markers(rows):
             raise ValueError(f"Wrong decoded marker at frame {frame}")
 
 
-def check_texture_report(report):
-    expected = {"case": "m0_nvdec_texture", "source": "h264_annex_b", "status": "PASS",
+def check_texture_report(report, live=False):
+    expected = {"case": "m0_nvdec_live" if live else "m0_nvdec_texture",
+                "source": "peer_connection" if live else "h264_annex_b", "status": "PASS",
                 "backend": "d3d11", "width": 1920, "height": 1080, "target_fps": 120,
                 "requested_seconds": 1, "transferred_frames": FRAME_COUNT, "rgba_gpu_copies": FRAME_COUNT}
     if not isinstance(report, dict) or any(report.get(key) != value for key, value in expected.items()):
@@ -51,4 +52,14 @@ def check_texture_report(report):
     if (not in_window or report.get("unique_qt_swaps") != in_window
             or report.get("unique_qt_swap_fps") != in_window):
         raise ValueError("Inconsistent first-second Qt swap count")
+    if live:
+        first = report.get("first_transfer_qpc")
+        last = report.get("last_arrival_qpc")
+        stats = report.get("peer_stats")
+        received = stats.get("last_receive_qpc") if isinstance(stats, dict) else None
+        peak = report.get("queue_peak")
+        if (type(first) is not int or type(last) is not int or type(received) is not int
+                or not start <= first < received <= last <= previous
+                or first > swaps[0][1] or type(peak) is not int or not 1 <= peak <= 8):
+            raise ValueError("Expected bounded live delivery overlapping GPU transfer")
     return in_window

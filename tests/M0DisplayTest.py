@@ -42,6 +42,14 @@ class DisplayTest(unittest.TestCase):
         result = measure(report, BytesIO(camera), 240, decoded)
         self.assertEqual(result["case"], "m0_nvdec_replay_display")
         self.assertEqual(result["display_fps"], 60)
+        live = dict(report, case="m0_nvdec_live", source="peer_connection", first_transfer_qpc=60,
+                    last_arrival_qpc=118000, queue_peak=3, peer_stats={"last_receive_qpc": 117900})
+        self.assertEqual(measure(live, BytesIO(camera), 240, decoded)["case"], "m0_nvdec_live_display")
+        for changes in ({"first_transfer_qpc": 101}, {"last_arrival_qpc": 60}, {"queue_peak": 9},
+                        {"source": "h264_annex_b"}, {"last_arrival_qpc": 120000},
+                        {"peer_stats": {"last_receive_qpc": 55}}, {"peer_stats": None}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                measure(dict(live, **changes), BytesIO(camera), 240, decoded)
         for invalid in (None, decoded[:-1], decoded + marker(120), marker(1) + decoded[36:],
                         bytes(36) + decoded[36:]):
             with self.assertRaises(ValueError):

@@ -34,6 +34,9 @@
 
 #ifdef WEBRTC_WIN
 #include "rtc_base/win32_socket_init.h"
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
 #endif
 
 #include <chrono>
@@ -156,6 +159,9 @@ struct Replay {
     std::vector<uint32_t> sent;
     std::vector<uint32_t> received;
     std::vector<uint8_t> bytes;
+    bool live = false;
+    std::vector<size_t> ends;
+    long long lastReceiveQpc = 0;
     const char *error = nullptr;
 };
 
@@ -266,6 +272,14 @@ public:
             }
             replay.received.push_back(image.RtpTimestamp());
             replay.bytes.insert(replay.bytes.end(), image.begin(), image.end());
+            if (replay.live) {
+#ifdef WEBRTC_WIN
+                LARGE_INTEGER ticks{};
+                QueryPerformanceCounter(&ticks);
+                replay.lastReceiveQpc = ticks.QuadPart;
+#endif
+                replay.ends.push_back(replay.bytes.size());
+            }
         }
         auto timingFrame = webrtc::VideoFrame::Builder().set_video_frame_buffer(placeholder)
             .set_rtp_timestamp(image.RtpTimestamp()).build();
@@ -498,13 +512,30 @@ const char *run(Replay &replay, int &payload, int &srtpCipherSuite)
     const auto start = std::chrono::steady_clock::now();
     const auto period = 1'000'000'000ns / format.fps;
     auto nextFrame = start;
+    size_t forwarded = 0;
     while (std::chrono::steady_clock::now() < start + 8s) {
         bool sending = false;
+        std::span<const uint8_t> pending;
+        uint32_t timestamp = 0;
         {
             const std::lock_guard lock(replay.mutex);
-            if (replay.error || replay.received.size() == format.frames)
+            if (replay.error)
                 break;
+            if (forwarded < replay.ends.size()) {
+                const size_t offset = forwarded ? replay.ends[forwarded - 1] : 0;
+                pending = std::span<const uint8_t>(replay.bytes).subspan(offset, replay.ends[forwarded] - offset);
+                timestamp = replay.received[forwarded];
+            } else if (replay.received.size() == format.frames) {
+                break;
+            }
             sending = replay.sent.size() < format.frames;
+        }
+        if (!pending.empty()) {
+            if (std::printf("%zu %u\n", pending.size(), timestamp) < 0
+                || std::fwrite(pending.data(), 1, pending.size(), stdout) != pending.size()
+                || std::fflush(stdout) != 0)
+                return "write_live_frame";
+            ++forwarded;
         }
         const auto now = std::chrono::steady_clock::now();
         if (sending && now >= nextFrame) {
@@ -521,7 +552,7 @@ const char *run(Replay &replay, int &payload, int &srtpCipherSuite)
     const std::lock_guard lock(replay.mutex);
     if (replay.error)
         return replay.error;
-    if (replay.received.size() != format.frames) {
+    if (replay.received.size() != format.frames || (replay.live && forwarded != format.frames)) {
         std::fprintf(stderr, "sent=%zu received=%zu expected=%zu\n", replay.sent.size(), replay.received.size(), format.frames);
         return "h264_receive_timeout";
     }
@@ -544,9 +575,11 @@ int main(int argc, char **argv)
     if (args.size() == 2 && std::string_view(args[1]) == "--help") {
         std::puts("remote-m0-h264-peer-probe <single-idr-320x240-high51.h264> <received.h264>");
         std::puts("remote-m0-h264-peer-probe --stream <120-frames-1080p-high51.h264> <received.h264>");
+        std::puts("remote-m0-h264-peer-probe --live <120-frames-1080p-high51.h264> <received.h264> (binary stdout)");
         return 0;
     }
-    const bool continuous = args.size() == 4 && std::string_view(args[1]) == "--stream";
+    const bool live = args.size() == 4 && std::string_view(args[1]) == "--live";
+    const bool continuous = live || (args.size() == 4 && std::string_view(args[1]) == "--stream");
     if (!continuous && args.size() != 3) {
         std::fprintf(stderr, "Expected input and output file paths\n");
         return 2;
@@ -563,7 +596,13 @@ int main(int argc, char **argv)
         return 1;
     }
     inputFile.close();
+    if (live) {
+        replay.live = true;
+        replay.bytes.reserve(format.maxBytes);
+    }
 #ifdef WEBRTC_WIN
+    if (live && _setmode(_fileno(stdout), _O_BINARY) == -1)
+        return 1;
     webrtc::WinsockInitializer winsock;
     if (winsock.error()) {
         std::fprintf(stderr, "initialize_winsock: %d\n", winsock.error());
@@ -596,6 +635,8 @@ int main(int argc, char **argv)
         printTimestamps("sent_rtp_timestamps", replay.sent);
         printTimestamps("received_rtp_timestamps", replay.received);
     }
+    if (live)
+        std::printf(",\"last_receive_qpc\":%lld", replay.lastReceiveQpc);
     std::puts("}");
     return 0;
 }

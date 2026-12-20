@@ -1,9 +1,12 @@
 #include "M0TextureSequence.h"
 #include "M0H264Replay.h"
+#include "M0LiveFrames.h"
 
 #include <QCommandLineParser>
 #include <QGuiApplication>
 #include <QFile>
+#include <QFileInfo>
+#include <QProcess>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -45,6 +48,12 @@ qint64 counter()
 struct Measurement {
     TextureSequence sequence;
     QList<QByteArrayView> frames;
+    LiveFrames *live = nullptr;
+    QProcess *peer = nullptr;
+    bool initialized = false;
+    qint64 firstArrival = 0;
+    qint64 firstTransfer = 0;
+    qint64 finalArrival = 0;
     qint64 transferTicks = 0;
     qint64 lastTransfer = 0;
     qint64 start = 0;
@@ -128,9 +137,7 @@ public:
             }
         }
 #endif
-        quad.setTexture(textures.front().wrapper.get());
         quad.setFlag(QSGNode::OwnedByParent, false);
-        appendChildNode(&quad);
         return S_OK;
     }
 
@@ -159,11 +166,17 @@ public:
 #ifdef MINIREMOTE_NVDEC
         if (!sample.frames.isEmpty()) {
             const auto before = counter();
-            if (!decoder.write(sample.frames.at(frameId), next)) {
+            const auto bytes = sample.live ? QByteArrayView(sample.live->ready.head()) : sample.frames.at(frameId);
+            if (!decoder.write(bytes, next)) {
                 sample.fail(qPrintable(decoder.error));
                 return;
             }
             sample.lastTransfer = counter();
+            if (sample.live) {
+                sample.live->ready.dequeue();
+                if (frameId == 0)
+                    sample.firstTransfer = sample.lastTransfer;
+            }
             sample.transferTicks += sample.lastTransfer - before;
         } else
 #endif
@@ -171,6 +184,8 @@ public:
         if (sequence.currentTexture >= 0)
             context->End(textures[sequence.currentTexture].finished.Get());
         quad.setTexture(texture.wrapper.get());
+        if (!quad.parent())
+            appendChildNode(&quad);
         sequence.select(next, frameId);
     }
 
@@ -214,7 +229,7 @@ public:
         if (!sample.error.isEmpty() || sample.completed)
             return node;
         if (!node) {
-            if (sample.start) {
+            if (sample.initialized) {
                 sample.fail("scene_graph_recreated");
                 return nullptr;
             }
@@ -226,10 +241,33 @@ public:
                 return nullptr;
             }
             node = created.release();
+            sample.initialized = true;
+            if (sample.live) {
+                QTimer::singleShot(0, sample.peer, [peer = sample.peer] { peer->start(); });
+                return node;
+            }
             sample.start = counter();
         }
+        if (sample.live && sample.live->error) {
+            sample.fail(sample.live->error);
+            return node;
+        }
+        if (sample.live && !sample.start)
+            sample.start = sample.firstArrival;
+        if (!sample.start)
+            return node;
         const auto elapsed = counter() - sample.start;
-        const int frameId = sample.frames.isEmpty() ? sample.sequence.frameAt(elapsed) : replayFrameAt(sample.sequence, elapsed);
+        int frameId;
+        if (sample.live) {
+            if (!sample.live->ready.isEmpty())
+                frameId = sample.sequence.currentFrame + 1;
+            else if (!sample.live->stats.isEmpty() && elapsed >= sample.sequence.durationTicks)
+                frameId = -1;
+            else
+                return node;
+        } else {
+            frameId = sample.frames.isEmpty() ? sample.sequence.frameAt(elapsed) : replayFrameAt(sample.sequence, elapsed);
+        }
         if (frameId < 0) {
             sample.completed = true;
             QTimer::singleShot(500, qApp, &QCoreApplication::quit);
@@ -256,6 +294,8 @@ int main(int argc, char **argv)
 #ifdef MINIREMOTE_NVDEC
     const QCommandLineOption input("h264", "Replay 120 High 5.1 Annex B frames with NVDEC.", "file");
     parser.addOption(input);
+    const QCommandLineOption live("live", "Stream --h264 through the sibling PeerConnection probe; save received bytes.", "received-file");
+    parser.addOption(live);
 #endif
     if (!parser.parse(app.arguments())) {
         std::fprintf(stderr, "%s\n", qPrintable(parser.errorText()));
@@ -284,6 +324,37 @@ int main(int argc, char **argv)
     QueryPerformanceFrequency(&frequency);
     Measurement sample{TextureSequence(frequency.QuadPart, seconds)};
 #ifdef MINIREMOTE_NVDEC
+    LiveFrames incoming;
+    QProcess peer;
+    if (parser.isSet(live)) {
+        if (!replay || parser.value(live).isEmpty() || QFileInfo::exists(parser.value(live))) {
+            std::fputs("--live requires --h264 and a new output file\n", stderr);
+            return 2;
+        }
+        sample.live = &incoming;
+        sample.peer = &peer;
+        peer.setProgram(QCoreApplication::applicationDirPath() + "/remote-m0-h264-peer-probe.exe");
+        peer.setArguments({"--live", parser.value(input), parser.value(live)});
+        peer.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        const auto drain = [&] {
+            const auto chunk = peer.readAllStandardOutput();
+            if (chunk.isEmpty() || !incoming.append(chunk))
+                return;
+            if (!sample.firstArrival && !incoming.ready.isEmpty())
+                sample.firstArrival = counter();
+            if (!sample.finalArrival && incoming.timestamps.size() == fixtureFps)
+                sample.finalArrival = counter();
+        };
+        QObject::connect(&peer, &QProcess::readyReadStandardOutput, &peer, drain);
+        QObject::connect(&peer, &QProcess::errorOccurred, &peer, [&](auto) { incoming.fail("live_peer_process"); });
+        QObject::connect(&peer, &QProcess::finished, &peer, [&, drain](int code, QProcess::ExitStatus status) {
+            drain();
+            if (code != 0 || status != QProcess::NormalExit)
+                incoming.fail("live_peer_exit");
+            else
+                incoming.finish();
+        });
+    }
     QByteArray stream;
     if (replay) {
         QFile file(parser.value(input));
@@ -323,17 +394,31 @@ int main(int argc, char **argv)
         timer.setTimerType(Qt::PreciseTimer);
         QObject::connect(&timer, &QTimer::timeout, fixture, &QQuickItem::update);
         timer.start(4);
-        QTimer::singleShot((seconds + 5) * 1000, &window, &QCoreApplication::quit);
+        QTimer::singleShot(sample.live ? 30000 : (seconds + 5) * 1000, &window, &QCoreApplication::quit);
         window.showFullScreen();
         resize();
         report.insert("screen_hz", window.screen()->refreshRate());
         app.exec();
     }
 
+    if (sample.peer && sample.peer->state() != QProcess::NotRunning) {
+        sample.peer->kill();
+        sample.peer->waitForFinished(2000);
+    }
     const auto &sequence = sample.sequence;
     if (replay) {
-        report.insert("case", "m0_nvdec_texture");
-        report.insert("source", "h264_annex_b");
+        report.insert("case", sample.live ? "m0_nvdec_live" : "m0_nvdec_texture");
+        report.insert("source", sample.live ? "peer_connection" : "h264_annex_b");
+        if (sample.live) {
+            report.insert("peer_stats", sample.live->stats);
+            report.insert("queue_peak", qint64(sample.live->peak));
+            report.insert("first_transfer_qpc", sample.firstTransfer);
+            report.insert("last_arrival_qpc", sample.finalArrival);
+            const auto lastReceive = sample.live->stats.value("last_receive_qpc").toInteger();
+            if (sample.completed && sample.error.isEmpty() && (sample.live->error || !sample.firstTransfer
+                || sample.firstTransfer >= lastReceive || lastReceive > sample.finalArrival))
+                sample.error = "incomplete_live_overlap";
+        }
         report.insert("transferred_frames", sequence.currentFrame + 1);
         report.insert("rgba_gpu_copies", sequence.currentFrame + 1);
         report.insert("decode_and_transfer_ms", 1000.0 * sample.transferTicks / frequency.QuadPart);

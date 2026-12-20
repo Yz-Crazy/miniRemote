@@ -162,6 +162,22 @@ $LASTEXITCODE | Set-Content "$run\display-exit-code.txt"
 
 ## NVIDIA 真机验收
 
+### PeerConnection 实时收帧 → NVDEC → Qt
+
+在可见的 Windows NVIDIA 桌面上使用同一版 `m0-rtc` 安装包，确保纹理探针与 `remote-m0-h264-peer-probe.exe` 在同一目录。按下方 NVIDIA 回环要求准备 FFmpeg 和驱动记录。从仓库根目录运行，使用新目录：
+
+```powershell
+$run = '.\artifacts\m0-win-local\windows-nvidia-live-001'
+python .\scripts\check-h264-rtp-m0.py --live --nvidia .\out\stage-m0\bin\remote-m0-texture-probe.exe $run
+$result = $LASTEXITCODE
+if (Test-Path $run) { $result | Set-Content "$run\exit-code.txt" }
+if ($result -ne 0) { throw 'Live PeerConnection probe failed' }
+```
+
+发送端使用 NVENC 预编码的一秒合成流。纹理初始化后启动本机 PeerConnection 回环，接收回调记录压缩帧和 RTP 时间戳，信令线程逐帧通过子进程标准输出管道交接，Qt 按接收顺序送入 NVDEC，不等重组文件写完。Qt 待解码队列最多 8 帧，满时以 `live_queue_full` 失败；单帧至多 2 MiB，总码流至多 8 MiB。按 Esc 或超时退出会停止子进程。
+
+保留 `nvdec-live.json`、`live-stderr.log`、`metrics.json`、码流、切片日志、帧号及哈希。检查 `case=m0_nvdec_live`、`peer_stats` 的协商和时间戳、`queue_peak` 和 120 帧交接。首帧 GPU 交接完成时间 `first_transfer_qpc` 必须早于 WebRTC 末帧接收时间 `peer_stats.last_receive_qpc`，后者不晚于 Qt 读完末帧的 `last_arrival_qpc`。Qt 首秒计数从首个完整压缩帧到达 Qt 起算。实际显示按下方拍屏步骤另测，将报告文件替换为 `nvdec-live.json`，结果应为 `m0_nvdec_live_display`。本项不测实时编码和跨机传输。
+
 ### NVDEC → CUDA → D3D11 → Qt 文件回放
 
 使用 `miniRemote-windows-x64-m0-rtc` 包。只有 Actions 的 `m0-rtc` 任务取 `FFmpeg/nv-codec-headers` 标签 `n12.2.72.0` 的头文件，通过 `MINIREMOTE_NV_HEADERS` 指向其 `include` 目录。编译不需要 CUDA Toolkit；运行时从系统目录加载 NVIDIA 驱动，Qt 必须使用同一块 NVIDIA 显卡。`clients` 包继续提供合成纹理模式。Windows CTest 检查帮助和非法输入，不需要显卡。

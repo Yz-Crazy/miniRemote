@@ -9,3 +9,4 @@ endfunction()
 
 expect_probe_error("Expected 120 High 5.1 Annex B frames")
 expect_probe_error("omit --seconds" --seconds 1)
+expect_probe_error("new output file" --live "${CMAKE_CURRENT_LIST_FILE}")

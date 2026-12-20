@@ -8,9 +8,10 @@ from m0_markers import CELLS, check_decoded_markers, check_texture_report, decod
 def measure(report, samples, capture_fps, decoded_markers=None):
     if not isinstance(report, dict) or report.get("status") != "PASS":
         raise ValueError("Expected a completed M0 D3D11 texture run")
+    live = report.get("case") == "m0_nvdec_live"
     replay = report.get("case") == "m0_nvdec_texture"
-    if replay:
-        check_texture_report(report)
+    if live or replay:
+        check_texture_report(report, live=live)
         if decoded_markers is None:
             raise ValueError("NVDEC replay requires --decoded-markers from the same RTP run")
         check_decoded_markers(decoded_markers)
@@ -39,7 +40,7 @@ def measure(report, samples, capture_fps, decoded_markers=None):
         raise ValueError("Camera sample exceeds the requested duration")
     intervals = sorted(current[1] - previous[1] for previous, current in zip(first_seen, first_seen[1:]))
     return {
-        "case": "m0_nvdec_replay_display" if replay else "m0_synthetic_display",
+        "case": "m0_nvdec_live_display" if live else "m0_nvdec_replay_display" if replay else "m0_synthetic_display",
         "capture_fps": capture_fps, "sample_seconds": seconds,
         "unique_displayed_frames": len(first_seen), "display_fps": len(first_seen) / seconds,
         "interval_p95_ms": intervals[(95 * len(intervals) - 1) // 100] * 1000 / capture_fps if intervals else None,

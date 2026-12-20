@@ -1,5 +1,6 @@
 #include "M0TextureSequence.h"
 #include "M0H264Replay.h"
+#include "M0LiveFrames.h"
 
 #include <QtTest>
 
@@ -9,6 +10,42 @@ class M0TextureSequenceTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void liveFramesSurviveSplitReadsAndTimestampWrap()
+    {
+        LiveFrames live;
+        const QByteArray payload("a\n\0b", 4);
+        for (int index = 0; index < fixtureFps; ++index) {
+            const quint32 timestamp = 0xffffff00u + index * 750u;
+            const auto wire = "4 " + QByteArray::number(timestamp) + '\n' + payload;
+            for (const auto byte : wire)
+                QVERIFY(live.append(QByteArray(1, byte)));
+            QCOMPARE(live.ready.dequeue(), payload);
+        }
+        const QJsonObject stats{{"received_bytes", 480}, {"received_rtp_timestamps", live.timestamps}};
+        QVERIFY(live.append(QJsonDocument(stats).toJson()));
+        QVERIFY(live.finish());
+        QCOMPARE(live.peak, 1);
+        QVERIFY(!live.append("extra"));
+    }
+
+    void liveFramesRejectInvalidOrBackloggedStreams()
+    {
+        for (const auto *wire : {"0 1\n", "2097153 1\n", "1 bad\n", "1 4\na1 4\nb", "1 3\na1 2\nb"}) {
+            LiveFrames invalid;
+            QVERIFY(!invalid.append(wire));
+            QVERIFY(!invalid.finish());
+        }
+        LiveFrames incomplete;
+        QVERIFY(incomplete.append("4 75\nabc"));
+        QVERIFY(!incomplete.finish());
+        LiveFrames full;
+        for (int index = 0; index < LiveFrames::capacity; ++index)
+            QVERIFY(full.append("1 " + QByteArray::number(index) + "\na"));
+        QVERIFY(!full.append("1 9000\nb"));
+        QCOMPARE(full.ready.size(), LiveFrames::capacity);
+        QCOMPARE(full.error, "live_queue_full");
+    }
+
     void replayPreservesAccessUnitsAndRejectsIncompleteStreams()
     {
         const auto first = QByteArray::fromHex("00000001091000000167640033aa00000168ee00000165ff");
