@@ -83,6 +83,9 @@ int main(int argc, char *argv[])
     }
     remote::Session session(mode, smoke ? profile->path()
                                         : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+#ifdef MINIREMOTE_WEBRTC_VIDEO
+    session.setVideoFactory(remote::createVideoPeer);
+#endif
     remote::PreviewSource::Capture capture;
     QString previewDescription;
     if (mode == remote::Session::Host)

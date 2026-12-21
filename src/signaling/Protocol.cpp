@@ -9,12 +9,12 @@
 
 namespace remote {
 
-QJsonObject readMessage(const QString &text)
+QJsonObject readMessage(const QString &text, int limit)
 {
-    if (text.size() > MaxMessageBytes)
+    if (text.size() > limit)
         return {};
     const auto data = text.toUtf8();
-    if (data.size() > MaxMessageBytes)
+    if (data.size() > limit)
         return {};
     const auto object = QJsonDocument::fromJson(data).object();
     return object.value("v").toDouble() == ProtocolVersion ? object : QJsonObject{};
@@ -53,6 +53,15 @@ QByteArray Transcript::bytes(const QByteArray &purpose) const
     if (purpose != "hello")
         stream << viewerNonce << viewerKey;
     return result;
+}
+
+QByteArray Transcript::videoBytes(const QString &type, int sequence, const QByteArray &sdp) const
+{
+    QByteArray data = bytes("rtc-vp8-v1");
+    QDataStream stream(&data, QIODevice::Append);
+    stream.setVersion(QDataStream::Qt_6_0);
+    stream << type.toLatin1() << qint32(sequence) << sdp;
+    return data;
 }
 
 QByteArray Transcript::passwordProof(const QByteArray &password) const

@@ -9,6 +9,8 @@ namespace remote {
 
 inline constexpr int ProtocolVersion = 3;
 inline constexpr int MaxMessageBytes = 4096;
+inline constexpr int MaxSdpBytes = 16 * 1024;
+inline constexpr int MaxVideoMessageBytes = 24 * 1024;
 inline constexpr int MaxDiscoveryBytes = 512;
 inline constexpr quint16 DiscoveryPort = 47822;
 inline constexpr int IdBytes = 16;
@@ -18,7 +20,7 @@ inline constexpr int PasswordBytes = 12;
 inline constexpr int MaxKeyBytes = 128;
 inline constexpr int MaxSignatureBytes = 80;
 
-QJsonObject readMessage(const QString &text);
+QJsonObject readMessage(const QString &text, int limit = MaxMessageBytes);
 QString writeMessage(QJsonObject message);
 QString encode(const QByteArray &bytes);
 QByteArray field(const QJsonObject &object, const QString &name, int minBytes, int maxBytes);
@@ -38,6 +40,7 @@ struct Transcript {
     QByteArray viewerKey;
 
     QByteArray bytes(const QByteArray &purpose) const;
+    QByteArray videoBytes(const QString &type, int sequence, const QByteArray &sdp) const;
     QByteArray passwordProof(const QByteArray &password) const;
     QJsonObject message(const QString &type) const;
     bool matches(const QJsonObject &message) const;

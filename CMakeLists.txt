@@ -18,6 +18,7 @@ add_library(remote-session STATIC
     src/media/PreviewCodec.h
     src/media/PreviewSource.cpp
     src/media/PreviewSource.h
+    src/rtc/VideoPeer.h
     src/session/Identity.cpp
     src/session/Identity.h
     src/session/Session.cpp
@@ -157,6 +158,9 @@ if(MINIREMOTE_M0_RTC_DIR)
         IMPORTED_IMPLIB "${rtc_implib}"
         INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webrtc-m0"
     )
+    target_sources(remote-session PRIVATE src/rtc/VideoPeer.cpp)
+    target_link_libraries(remote-session PRIVATE miniremote-m0-rtc)
+    target_compile_definitions(remote-session PUBLIC MINIREMOTE_WEBRTC_VIDEO)
     qt_add_executable(remote-m0-h264-probe tests/M0H264Probe.cpp)
     target_link_libraries(remote-m0-h264-probe PRIVATE miniremote-m0-rtc Qt6::Core)
     qt_add_executable(remote-m0-h264-rtp-probe tests/M0H264RtpProbe.cpp)
@@ -222,7 +226,13 @@ if(BUILD_TESTING)
     add_test(NAME m0-texture-sequence COMMAND m0-texture-sequence-tests)
     set_tests_properties(m0-texture-sequence PROPERTIES TIMEOUT 10)
     qt_add_executable(pairing-tests tests/PairingTest.cpp)
+    qt_add_executable(m1-video-tests tests/M1VideoTest.cpp)
+    target_link_libraries(m1-video-tests PRIVATE remote-session Qt6::Test)
+    add_test(NAME m1-video COMMAND m1-video-tests -o -,txt)
+    set_tests_properties(m1-video PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
+    set_tests_properties(m1-video PROPERTIES RESOURCE_LOCK lan_discovery)
     target_link_libraries(pairing-tests PRIVATE remote-session Qt6::Test)
     add_test(NAME pairing COMMAND pairing-tests -o -,txt -o pairing.junit.xml,junitxml)
+    set_tests_properties(pairing PROPERTIES RESOURCE_LOCK lan_discovery)
     set_tests_properties(pairing PROPERTIES TIMEOUT 75 ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
 endif()

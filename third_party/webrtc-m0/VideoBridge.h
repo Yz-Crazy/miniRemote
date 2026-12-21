@@ -1,0 +1,21 @@
+#pragma once
+
+#include <cstdint>
+
+#ifdef MINIREMOTE_M0_RTC_EXPORTS
+#define MINIREMOTE_VIDEO_API __declspec(dllexport)
+#else
+#define MINIREMOTE_VIDEO_API __declspec(dllimport)
+#endif
+
+struct RemoteVideo;
+using VideoPixels = uint8_t *(*)(void *context, int width, int height);
+
+extern "C" {
+MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreate(bool sending, uint32_t localIp, uint32_t peerIp);
+MINIREMOTE_VIDEO_API void remoteVideoDestroy(RemoteVideo *video);
+MINIREMOTE_VIDEO_API int remoteVideoPoll(RemoteVideo *video, const char **description);
+MINIREMOTE_VIDEO_API bool remoteVideoDescribe(RemoteVideo *video, const char *sdp);
+MINIREMOTE_VIDEO_API bool remoteVideoSend(RemoteVideo *video, const uint8_t *pixels, int width, int height, int stride);
+MINIREMOTE_VIDEO_API void remoteVideoRead(RemoteVideo *video, VideoPixels allocate, void *context);
+}

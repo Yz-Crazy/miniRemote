@@ -1,3 +1,5 @@
+#include "VideoSource.h"
+
 #include "api/audio/create_audio_device_module.h"
 #include "api/audio_codecs/builtin_audio_decoder_factory.h"
 #include "api/audio_codecs/builtin_audio_encoder_factory.h"
@@ -138,22 +140,7 @@ Frames parseFixture(std::span<const uint8_t> input, const Format &format,
     return frames;
 }
 
-class Source : public webrtc::VideoTrackSource {
-public:
-    Source() : VideoTrackSource(false) {}
-
-    void tick(const webrtc::scoped_refptr<webrtc::I420Buffer> &buffer)
-    {
-        broadcaster.OnFrame(webrtc::VideoFrame::Builder()
-            .set_video_frame_buffer(buffer)
-            .set_timestamp_us(webrtc::TimeMicros())
-            .build());
-    }
-
-private:
-    webrtc::VideoSourceInterface<webrtc::VideoFrame> *source() override { return &broadcaster; }
-    webrtc::VideoBroadcaster broadcaster;
-};
+using miniremote::Source;
 
 struct Replay {
     explicit Replay(Format settings) : format(settings) {}
@@ -357,19 +344,8 @@ struct PeerObserver final : webrtc::PeerConnectionObserver {
     bool allLoopbackUdp = true;
 };
 
-struct CreateDescription : webrtc::CreateSessionDescriptionObserver {
-    void OnSuccess(SessionDescriptionInterface *value) override { description.reset(value); finished = true; }
-    void OnFailure(webrtc::RTCError error) override { std::fprintf(stderr, "%s\n", error.message()); finished = true; }
-    std::unique_ptr<SessionDescriptionInterface> description;
-    bool finished = false;
-};
-
-struct SetDescription : webrtc::SetSessionDescriptionObserver {
-    void OnSuccess() override { success = true; finished = true; }
-    void OnFailure(webrtc::RTCError error) override { std::fprintf(stderr, "%s\n", error.message()); finished = true; }
-    bool finished = false;
-    bool success = false;
-};
+using miniremote::CreateDescription;
+using miniremote::SetDescription;
 
 template <class Predicate>
 bool waitFor(Predicate ready)
@@ -411,15 +387,21 @@ bool exchangeDescription(PeerConnectionInterface &origin, PeerObserver &observer
         origin.CreateOffer(created.get(), {});
     else
         origin.CreateAnswer(created.get(), {});
-    if (!waitFor([&] { return created->finished; }) || !created->description)
+    if (!waitFor([&] { return created->finished; }) || !created->description) {
+        if (!created->failure.empty())
+            std::fprintf(stderr, "%s\n", created->failure.c_str());
         return false;
+    }
 
     const auto local = webrtc::make_ref_counted<SetDescription>();
     origin.SetLocalDescription(local.get(), created->description.release());
     if (!waitFor([&] { return local->finished; }) || !local->success
         || !waitFor([&] { return origin.ice_gathering_state() == PeerConnectionInterface::kIceGatheringComplete; })
-        || !observer.candidates || !observer.allLoopbackUdp)
+        || !observer.candidates || !observer.allLoopbackUdp) {
+        if (!local->failure.empty())
+            std::fprintf(stderr, "%s\n", local->failure.c_str());
         return false;
+    }
 
     const auto *description = origin.local_description();
     if (!description)
@@ -429,7 +411,10 @@ bool exchangeDescription(PeerConnectionInterface &origin, PeerObserver &observer
         return false;
     const auto received = webrtc::make_ref_counted<SetDescription>();
     remote.SetRemoteDescription(received.get(), parsed.release());
-    return waitFor([&] { return received->finished; }) && received->success;
+    const bool success = waitFor([&] { return received->finished; }) && received->success;
+    if (!received->failure.empty())
+        std::fprintf(stderr, "%s\n", received->failure.c_str());
+    return success;
 }
 
 const char *run(Replay &replay, int &payload, int &srtpCipherSuite)

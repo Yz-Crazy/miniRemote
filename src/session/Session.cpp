@@ -104,6 +104,8 @@ Session::Session(Role role, const QString &directory, QObject *parent, int refre
     previewFrameTimer_.setSingleShot(true);
     previewFrameTimer_.setInterval(HeartbeatTimeoutMs);
     connect(&previewFrameTimer_, &QTimer::timeout, this, &Session::clearPreviewFrame);
+    videoTimer_.setInterval(16);
+    connect(&videoTimer_, &QTimer::timeout, this, &Session::pollVideo);
 }
 
 Session::~Session()
@@ -584,7 +586,7 @@ void Session::receive(const QString &text)
         finish(tr("设备连接验证超时。"), "close");
         return;
     }
-    const auto message = readMessage(text);
+    const auto message = readMessage(text, video_ ? MaxVideoMessageBytes : MaxMessageBytes);
     const auto type = message.value("type").toString();
     if (role_ == Viewer && state_ == Verifying && type == "hello") {
         receiveHello(message);
@@ -604,7 +606,11 @@ void Session::receive(const QString &text)
         finish(tr("被控端拒绝连接，请检查验证码后重试。"));
     } else if (state_ == Connected && type == "heartbeat" && !heartbeatDeadline_.hasExpired()) {
         refreshHeartbeat();
-    } else if (role_ == Host && state_ == Connected && previewEnabled_ && !heartbeatDeadline_.hasExpired() &&
+    } else if (video_ && state_ == Connected && !heartbeatDeadline_.hasExpired() &&
+               type == (role_ == Viewer ? "offer" : "answer")) {
+        if (!receiveVideoDescription(message))
+            finish(tr("视频协商消息无效。"), "close");
+    } else if (!usesVideo() && role_ == Host && state_ == Connected && previewEnabled_ && !heartbeatDeadline_.hasExpired() &&
                type == "preview_start" && !previewRequested_) {
         previewRequested_ = true;
         emit changed();
@@ -624,13 +630,14 @@ void Session::enablePreview()
 
 bool Session::canSendPreview() const
 {
-    return socket_ && previewRequested() && !previewInFlight_ && !heartbeatDeadline_.hasExpired() &&
-           socket_->bytesToWrite() == 0;
+    if (!socket_ || !previewRequested() || heartbeatDeadline_.hasExpired())
+        return false;
+    return usesVideo() ? videoReady_ : (!previewInFlight_ && socket_->bytesToWrite() == 0);
 }
 
 void Session::sendPreview(const QByteArray &jpeg)
 {
-    if (!canSendPreview() || jpeg.isEmpty() || jpeg.size() > PreviewMaxBytes)
+    if (usesVideo() || !canSendPreview() || jpeg.isEmpty() || jpeg.size() > PreviewMaxBytes)
         return;
     previewInFlight_ = true;
     if (socket_->sendBinaryMessage(jpeg) != jpeg.size())
@@ -639,7 +646,7 @@ void Session::sendPreview(const QByteArray &jpeg)
 
 void Session::receivePreview(const QByteArray &jpeg)
 {
-    if (role_ != Viewer || state_ != Connected || !previewAvailable_ || heartbeatDeadline_.hasExpired()) {
+    if (usesVideo() || role_ != Viewer || state_ != Connected || !previewAvailable_ || heartbeatDeadline_.hasExpired()) {
         finish(tr("收到与当前会话状态不符的画面。"));
         return;
     }
@@ -651,6 +658,97 @@ void Session::receivePreview(const QByteArray &jpeg)
     previewFrame_ = image;
     previewFrameTimer_.start();
     emit previewFrameChanged();
+}
+
+void Session::setVideoFactory(VideoPeer::Factory factory)
+{
+    if (state_ == Idle && !listening())
+        videoFactory_ = factory;
+}
+
+void Session::startVideo()
+{
+    if (!socket_ || state_ != Connected)
+        return;
+    video_ = videoFactory_(role_ == Host, socket_->localAddress(), socket_->peerAddress());
+    if (!video_) {
+        finish(tr("无法初始化 WebRTC 视频。"), "close");
+        return;
+    }
+    socket_->setMaxAllowedIncomingFrameSize(MaxVideoMessageBytes);
+    socket_->setMaxAllowedIncomingMessageSize(MaxVideoMessageBytes);
+    videoDeadline_.setRemainingTime(10'000, Qt::PreciseTimer);
+    videoTimer_.start();
+    transition(Connected, tr("正在建立 WebRTC 视频连接。"));
+}
+
+bool Session::receiveVideoDescription(const QJsonObject &message)
+{
+    const int sequence = role_ == Viewer ? 1 : 2;
+    if (remoteDescriptionSet_ || localDescriptionSent_ != (role_ == Host) ||
+        message.value("seq").toInt() != sequence || videoDeadline_.hasExpired())
+        return false;
+    const auto sdp = field(message, "sdp", 1, MaxSdpBytes);
+    const auto signature = field(message, "signature", 1, MaxSignatureBytes);
+    const auto &key = role_ == Viewer ? transcript_.hostKey : transcript_.viewerKey;
+    if (sdp.isEmpty() || !Identity::verify(key, transcript_.videoBytes(message.value("type").toString(), sequence, sdp),
+                                          signature) || !video_->setRemoteDescription(sdp))
+        return false;
+    remoteDescriptionSet_ = true;
+    return true;
+}
+
+void Session::pollVideo()
+{
+    if (!video_ || state_ != Connected || heartbeatDeadline_.hasExpired())
+        return;
+    if (!videoReady_ && videoDeadline_.hasExpired()) {
+        finish(tr("WebRTC 视频连接超时。"), "close");
+        return;
+    }
+    QByteArray sdp;
+    const auto state = video_->poll(sdp);
+    if (state == VideoPeer::State::Failed || (videoReady_ && state != VideoPeer::State::Ready)) {
+        finish(tr("WebRTC 视频连接失败。"), "close");
+        return;
+    }
+    if (!sdp.isEmpty()) {
+        const QString type = role_ == Host ? "offer" : "answer";
+        const int sequence = role_ == Host ? 1 : 2;
+        auto message = transcript_.message(type);
+        const auto signature = identity_.sign(transcript_.videoBytes(type, sequence, sdp));
+        message.insert("seq", sequence);
+        message.insert("sdp", encode(sdp));
+        message.insert("signature", encode(signature));
+        if (localDescriptionSent_ || remoteDescriptionSet_ != (role_ == Viewer) ||
+            sdp.size() > MaxSdpBytes || signature.isEmpty() || !send(message)) {
+            finish(tr("无法发送视频协商消息。"), "close");
+            return;
+        }
+        localDescriptionSent_ = true;
+    }
+    if (state != VideoPeer::State::Ready || !remoteDescriptionSet_ || !localDescriptionSent_)
+        return;
+    if (!videoReady_) {
+        videoReady_ = true;
+        previewRequested_ = role_ == Host;
+        transition(Connected, tr("WebRTC 视频已连接（VP8 软件编解码）。"));
+        return;
+    }
+    if (role_ == Viewer) {
+        auto frame = video_->takeFrame();
+        if (!frame.isNull()) {
+            previewFrame_ = std::move(frame);
+            previewFrameTimer_.start();
+            emit previewFrameChanged();
+        }
+    }
+}
+
+void Session::submitVideo(const QImage &image)
+{
+    if (video_ && canSendPreview() && !image.isNull() && !video_->submit(image))
+        finish(tr("无法提交视频画面。"), "close");
 }
 
 void Session::clearPreviewFrame()
@@ -713,23 +811,34 @@ void Session::receiveRequest(const QJsonObject &message)
         }
     }
     auto authorization = transcript_.message("approve");
-    if (previewEnabled_)
+    if (previewEnabled_ && usesVideo())
+        authorization.insert("video", "rtc-vp8-v1");
+    else if (previewEnabled_)
         authorization.insert("preview", PreviewVersion);
-    if (!sendSigned(authorization, "approve")) {
+    if (!sendSigned(authorization, previewEnabled_ && usesVideo() ? "approve/rtc-vp8-v1" : "approve")) {
         finish(tr("无法签署会话授权消息。"));
         return;
     }
     connected();
+    if (previewEnabled_ && usesVideo())
+        startVideo();
 }
 
 void Session::receiveAuthorization(const QJsonObject &message)
 {
+    const bool rtc = message.value("video") == "rtc-vp8-v1";
+    if ((message.contains("video") && (!rtc || !usesVideo())) || (usesVideo() && message.contains("preview"))) {
+        finish(tr("两端视频版本不匹配，请使用同一版本的客户端。"), "close");
+        return;
+    }
     const auto signature = field(message, "signature", 1, MaxSignatureBytes);
-    if (!Identity::verify(transcript_.hostKey, transcript_.bytes("approve"), signature)) {
+    if (!Identity::verify(transcript_.hostKey, transcript_.bytes(rtc ? "approve/rtc-vp8-v1" : "approve"), signature)) {
         finish(tr("被控端授权签名无效。"), "close");
         return;
     }
-    if (message.value("preview").toInt() == PreviewVersion) {
+    if (rtc) {
+        previewAvailable_ = true;
+    } else if (message.value("preview").toInt() == PreviewVersion) {
         socket_->setMaxAllowedIncomingFrameSize(PreviewMaxBytes);
         socket_->setMaxAllowedIncomingMessageSize(PreviewMaxBytes);
         if (!send(transcript_.message("preview_start"))) {
@@ -739,6 +848,8 @@ void Session::receiveAuthorization(const QJsonObject &message)
         previewAvailable_ = true;
     }
     connected();
+    if (rtc)
+        startVideo();
 }
 
 void Session::disconnectPeer()
@@ -759,7 +870,8 @@ bool Session::sendSigned(QJsonObject message, const QByteArray &purpose)
 bool Session::send(const QJsonObject &message)
 {
     // A single queued JPEG must not make the control heartbeat fail.
-    const auto queueLimit = role_ == Host && previewInFlight_ ? PreviewMaxBytes + MaxMessageBytes : MaxMessageBytes;
+    const auto queueLimit = video_ ? MaxVideoMessageBytes :
+        (role_ == Host && previewInFlight_ ? PreviewMaxBytes + MaxMessageBytes : MaxMessageBytes);
     return socket_ && socket_->bytesToWrite() <= queueLimit &&
            socket_->sendTextMessage(writeMessage(message)) > 0;
 }
@@ -803,6 +915,11 @@ void Session::finish(const QString &status, const QString &peerMessage)
     previewInFlight_ = false;
     previewRequested_ = false;
     previewAvailable_ = false;
+    videoTimer_.stop();
+    videoReady_ = false;
+    localDescriptionSent_ = false;
+    remoteDescriptionSet_ = false;
+    video_.reset();
     if (auto *socket = socket_) {
         socket_ = nullptr;
         QObject::disconnect(socket, nullptr, this, nullptr);

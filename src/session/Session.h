@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Identity.h"
+#include "rtc/VideoPeer.h"
 #include "signaling/Protocol.h"
 
 #include <QDeadlineTimer>
@@ -66,6 +67,9 @@ public:
     bool previewRequested() const { return state_ == Connected && previewRequested_; }
     bool canSendPreview() const;
     void sendPreview(const QByteArray &jpeg);
+    void setVideoFactory(VideoPeer::Factory factory);
+    bool usesVideo() const { return videoFactory_ != nullptr; }
+    void submitVideo(const QImage &image);
 
     bool startListening(int port);
     Q_INVOKABLE void startListening() { startListening(47821); }
@@ -108,6 +112,9 @@ private:
     void attach(QWebSocket *socket);
     void receive(const QString &text);
     void receivePreview(const QByteArray &jpeg);
+    void startVideo();
+    void pollVideo();
+    bool receiveVideoDescription(const QJsonObject &message);
     void clearPreviewFrame();
     void receiveHello(const QJsonObject &message);
     void receiveRequest(const QJsonObject &message);
@@ -129,6 +136,13 @@ private:
     bool previewInFlight_ = false;
     QImage previewFrame_;
     QTimer previewFrameTimer_;
+    VideoPeer::Factory videoFactory_ = nullptr;
+    std::unique_ptr<VideoPeer> video_;
+    QTimer videoTimer_;
+    QDeadlineTimer videoDeadline_;
+    bool localDescriptionSent_ = false;
+    bool remoteDescriptionSet_ = false;
+    bool videoReady_ = false;
     QString status_;
     QString endpoint_;
     QLockFile lock_;

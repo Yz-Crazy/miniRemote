@@ -45,7 +45,7 @@ PreviewSource::PreviewSource(Session &session, Capture capture) : capture_(std::
     if (!capture_)
         return;
     session.enablePreview();
-    timer_.setInterval(PreviewIntervalMs);
+    timer_.setInterval(session.usesVideo() ? 34 : PreviewIntervalMs);
     timer_.setTimerType(Qt::PreciseTimer);
     QObject::connect(&session, &Session::changed, &timer_, [this, &session] {
         if (!session.previewRequested())
@@ -54,7 +54,11 @@ PreviewSource::PreviewSource(Session &session, Capture capture) : capture_(std::
             timer_.start();
     });
     QObject::connect(&timer_, &QTimer::timeout, &session, [this, &session] {
-        if (session.canSendPreview())
+        if (!session.canSendPreview())
+            return;
+        if (session.usesVideo())
+            session.submitVideo(capture_());
+        else
             session.sendPreview(encodePreview(capture_()));
     });
 }

@@ -1,0 +1,317 @@
+#include "VideoBridge.h"
+
+#include "VideoSource.h"
+#include "api/audio/create_audio_device_module.h"
+#include "api/audio_codecs/builtin_audio_decoder_factory.h"
+#include "api/audio_codecs/builtin_audio_encoder_factory.h"
+#include "api/create_modular_peer_connection_factory.h"
+#include "api/dtls_transport_interface.h"
+#include "api/enable_media.h"
+#include "api/environment/environment_factory.h"
+#include "api/make_ref_counted.h"
+#include "api/media_stream_interface.h"
+#include "api/peer_connection_interface.h"
+#include "api/rtp_receiver_interface.h"
+#include "api/rtp_sender_interface.h"
+#include "api/rtp_transceiver_interface.h"
+#include "api/video_codecs/video_decoder_factory_template.h"
+#include "api/video_codecs/video_decoder_factory_template_libvpx_vp8_adapter.h"
+#include "api/video_codecs/video_encoder_factory_template.h"
+#include "api/video_codecs/video_encoder_factory_template_libvpx_vp8_adapter.h"
+#include "pc/session_description.h"
+#include "rtc_base/network.h"
+#include "rtc_base/ip_address.h"
+#include "rtc_base/ssl_adapter.h"
+#include "rtc_base/thread.h"
+#include "rtc_base/win32_socket_init.h"
+#include "third_party/libyuv/include/libyuv.h"
+
+#include <memory>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using webrtc::PeerConnectionInterface;
+using webrtc::scoped_refptr;
+
+class SelectedNetwork final : public webrtc::NetworkManagerBase {
+public:
+    explicit SelectedNetwork(const webrtc::IPAddress &ip) : address(ip) {}
+
+    void StartUpdating() override
+    {
+        auto network = CreateNetwork("lan", "lan", address, 32, webrtc::ADAPTER_TYPE_UNKNOWN);
+        network->set_default_local_address_provider(this);
+        network->AddIP(address);
+        std::vector<std::unique_ptr<webrtc::Network>> networks;
+        networks.push_back(std::move(network));
+        bool changed = false;
+        MergeNetworkList(std::move(networks), &changed);
+        NotifyNetworksChanged();
+    }
+
+    void StopUpdating() override {}
+
+private:
+    const webrtc::IPAddress address;
+};
+
+bool allowed(const webrtc::SessionDescriptionInterface &description, const webrtc::IPAddress &address)
+{
+    const auto &contents = description.description()->contents();
+    if (contents.size() != 1 || contents.front().rejected)
+        return false;
+    const auto *video = contents.front().media_description()->as_video();
+    const auto direction = description.GetType() == webrtc::SdpType::kOffer
+        ? webrtc::RtpTransceiverDirection::kSendOnly : webrtc::RtpTransceiverDirection::kRecvOnly;
+    if (!video || video->direction() != direction)
+        return false;
+    const auto *candidates = description.candidates(0);
+    if (!candidates || candidates->count() != 1)
+        return false;
+    const auto &candidate = candidates->at(0)->candidate();
+    return candidate.is_local() && candidate.protocol() == "udp" && candidate.address().ipaddr() == address
+        && candidate.address().port() > 0 && candidate.component() == 1;
+}
+
+struct Observer final : webrtc::PeerConnectionObserver {
+    void OnSignalingChange(PeerConnectionInterface::SignalingState) override {}
+    void OnDataChannel(scoped_refptr<webrtc::DataChannelInterface>) override {}
+    void OnIceGatheringChange(PeerConnectionInterface::IceGatheringState) override {}
+    void OnIceCandidate(const webrtc::IceCandidate *) override {}
+};
+
+class Sink final : public webrtc::VideoSinkInterface<webrtc::VideoFrame> {
+public:
+    void OnFrame(const webrtc::VideoFrame &frame) override
+    {
+        const std::lock_guard lock(mutex);
+        latest = frame.video_frame_buffer();
+    }
+
+    scoped_refptr<webrtc::VideoFrameBuffer> take()
+    {
+        const std::lock_guard lock(mutex);
+        return std::move(latest);
+    }
+
+private:
+    std::mutex mutex;
+    scoped_refptr<webrtc::VideoFrameBuffer> latest;
+};
+
+}
+
+struct RemoteVideo {
+    RemoteVideo(bool host, uint32_t local, uint32_t remote)
+        : sending(host), localIp(local), peerIp(remote) {}
+
+    bool initialize()
+    {
+        webrtc::PeerConnectionFactoryDependencies dependencies;
+        dependencies.signaling_thread = signaling.get();
+        dependencies.network_thread = network.get();
+        dependencies.socket_factory = network->socketserver();
+        dependencies.network_manager = std::make_unique<SelectedNetwork>(localIp);
+        dependencies.env = webrtc::CreateEnvironment();
+        dependencies.adm = webrtc::CreateAudioDeviceModule(*dependencies.env, webrtc::AudioDeviceModule::kDummyAudio);
+        if (!dependencies.adm)
+            return false;
+        dependencies.audio_encoder_factory = webrtc::CreateBuiltinAudioEncoderFactory();
+        dependencies.audio_decoder_factory = webrtc::CreateBuiltinAudioDecoderFactory();
+        dependencies.video_encoder_factory =
+            std::make_unique<webrtc::VideoEncoderFactoryTemplate<webrtc::LibvpxVp8EncoderTemplateAdapter>>();
+        dependencies.video_decoder_factory =
+            std::make_unique<webrtc::VideoDecoderFactoryTemplate<webrtc::LibvpxVp8DecoderTemplateAdapter>>();
+        webrtc::EnableMedia(dependencies);
+        factory = webrtc::CreateModularPeerConnectionFactory(std::move(dependencies));
+        if (!factory)
+            return false;
+        PeerConnectionInterface::RTCConfiguration config;
+        config.tcp_candidate_policy = PeerConnectionInterface::kTcpCandidatePolicyDisabled;
+        auto result = factory->CreatePeerConnectionOrError(config, webrtc::PeerConnectionDependencies(&observer));
+        if (!result.ok())
+            return false;
+        peer = result.MoveValue();
+        if (sending) {
+            source = webrtc::make_ref_counted<miniremote::Source>();
+            const auto track = factory->CreateVideoTrack(source, "desktop");
+            webrtc::RtpTransceiverInit init;
+            init.direction = webrtc::RtpTransceiverDirection::kSendOnly;
+            if (!track || !peer->AddTransceiver(track, init).ok())
+                return false;
+            created = webrtc::make_ref_counted<miniremote::CreateDescription>();
+            peer->CreateOffer(created.get(), {});
+        }
+        return true;
+    }
+
+    void close()
+    {
+        if (incoming)
+            incoming->RemoveSink(&sink);
+        incoming = nullptr;
+        if (peer)
+            peer->Close();
+        peer = nullptr;
+        source = nullptr;
+        created = nullptr;
+        localSet = nullptr;
+        remoteSet = nullptr;
+        factory = nullptr;
+    }
+
+    bool describe(const char *sdp)
+    {
+        if (remoteSet || sending != !localSdp.empty())
+            return false;
+        auto description = webrtc::CreateSessionDescription(
+            sending ? webrtc::SdpType::kAnswer : webrtc::SdpType::kOffer, sdp);
+        if (!description || !allowed(*description, peerIp))
+            return false;
+        remoteSet = webrtc::make_ref_counted<miniremote::SetDescription>();
+        peer->SetRemoteDescription(remoteSet.get(), description.release());
+        return true;
+    }
+
+    int poll(const char **description)
+    {
+        using State = PeerConnectionInterface::PeerConnectionState;
+        const auto state = peer->peer_connection_state();
+        if (state == State::kFailed || state == State::kClosed || state == State::kDisconnected)
+            return -1;
+        if (remoteSet && remoteSet->finished) {
+            if (!remoteSet->success)
+                return -1;
+            if (!sending && !created) {
+                const auto receivers = peer->GetReceivers();
+                if (receivers.size() != 1)
+                    return -1;
+                auto track = receivers.front()->track();
+                if (!track || track->kind() != webrtc::MediaStreamTrackInterface::kVideoKind)
+                    return -1;
+                incoming = static_cast<webrtc::VideoTrackInterface *>(track.get());
+                incoming->AddOrUpdateSink(&sink, {});
+                created = webrtc::make_ref_counted<miniremote::CreateDescription>();
+                peer->CreateAnswer(created.get(), {});
+            }
+        }
+        if (!created || !created->finished)
+            return 0;
+        if (!localSet) {
+            if (!created->description)
+                return -1;
+            localSet = webrtc::make_ref_counted<miniremote::SetDescription>();
+            peer->SetLocalDescription(localSet.get(), created->description.release());
+            return 0;
+        }
+        if (!localSet->finished)
+            return 0;
+        if (!localSet->success)
+            return -1;
+        if (localSdp.empty()) {
+            if (peer->ice_gathering_state() != PeerConnectionInterface::kIceGatheringComplete)
+                return 0;
+            const auto *local = peer->local_description();
+            if (!local || !allowed(*local, localIp))
+                return -1;
+            localSdp = local->ToString();
+            *description = localSdp.c_str();
+        }
+        if (state != State::kConnected || !remoteSet || !remoteSet->success)
+            return 0;
+        if (!ready) {
+            const auto tracks = peer->GetTransceivers();
+            if (tracks.size() != 1)
+                return -1;
+            const auto transport = sending ? tracks.front()->sender()->dtls_transport()
+                                           : tracks.front()->receiver()->dtls_transport();
+            if (!transport)
+                return -1;
+            const auto info = transport->Information();
+            if (info.state() != webrtc::DtlsTransportState::kConnected || info.srtp_cipher_suite().value_or(0) <= 0)
+                return -1;
+            ready = true;
+        }
+        return 1;
+    }
+
+    const bool sending;
+    const webrtc::IPAddress localIp;
+    const webrtc::IPAddress peerIp;
+    webrtc::WinsockInitializer winsock;
+    std::unique_ptr<webrtc::Thread> signaling = webrtc::Thread::Create();
+    std::unique_ptr<webrtc::Thread> network = webrtc::Thread::CreateWithSocketServer();
+    Observer observer;
+    Sink sink;
+    scoped_refptr<webrtc::PeerConnectionFactoryInterface> factory;
+    scoped_refptr<PeerConnectionInterface> peer;
+    scoped_refptr<miniremote::Source> source;
+    scoped_refptr<webrtc::VideoTrackInterface> incoming;
+    scoped_refptr<miniremote::CreateDescription> created;
+    scoped_refptr<miniremote::SetDescription> localSet;
+    scoped_refptr<miniremote::SetDescription> remoteSet;
+    std::string localSdp;
+    bool ready = false;
+};
+
+RemoteVideo *remoteVideoCreate(bool sending, uint32_t localIp, uint32_t peerIp)
+{
+    auto video = std::make_unique<RemoteVideo>(sending, localIp, peerIp);
+    if (video->winsock.error() || !video->network->Start() || !video->signaling->Start() || !webrtc::InitializeSSL())
+        return nullptr;
+    if (!video->signaling->BlockingCall([&] { return video->initialize(); })) {
+        remoteVideoDestroy(video.release());
+        return nullptr;
+    }
+    return video.release();
+}
+
+void remoteVideoDestroy(RemoteVideo *video)
+{
+    video->signaling->BlockingCall([&] { video->close(); });
+    delete video;
+    webrtc::CleanupSSL();
+}
+
+int remoteVideoPoll(RemoteVideo *video, const char **description)
+{
+    return video->signaling->BlockingCall([&] { return video->poll(description); });
+}
+
+bool remoteVideoDescribe(RemoteVideo *video, const char *sdp)
+{
+    return video->signaling->BlockingCall([&] { return video->describe(sdp); });
+}
+
+bool remoteVideoSend(RemoteVideo *video, const uint8_t *pixels, int width, int height, int stride)
+{
+    if (!video->sending || !video->ready || !pixels || width <= 0 || width > 1280 || height <= 0 || height > 720
+        || stride < width * 4)
+        return false;
+    const auto buffer = webrtc::I420Buffer::Create(width, height);
+    if (libyuv::ARGBToI420(pixels, stride, buffer->MutableDataY(), buffer->StrideY(),
+                           buffer->MutableDataU(), buffer->StrideU(), buffer->MutableDataV(), buffer->StrideV(),
+                           width, height) != 0)
+        return false;
+    video->source->tick(buffer);
+    return true;
+}
+
+void remoteVideoRead(RemoteVideo *video, VideoPixels allocate, void *context)
+{
+    const auto frame = video->sink.take();
+    if (!frame || frame->width() <= 0 || frame->width() > 1280 || frame->height() <= 0 || frame->height() > 720)
+        return;
+    const auto buffer = frame->ToI420();
+    if (!buffer)
+        return;
+    auto *pixels = allocate(context, buffer->width(), buffer->height());
+    if (pixels && libyuv::I420ToARGB(buffer->DataY(), buffer->StrideY(), buffer->DataU(), buffer->StrideU(),
+                                    buffer->DataV(), buffer->StrideV(), pixels, buffer->width() * 4,
+                                    buffer->width(), buffer->height()) != 0)
+        allocate(context, 0, 0);
+}
