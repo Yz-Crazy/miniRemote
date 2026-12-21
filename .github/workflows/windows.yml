@@ -148,6 +148,9 @@ jobs:
           python -B out/stage/scripts/check-display-m0.py --help
           python -B out/stage/scripts/check-h264-rtp-m0.py --peer-stream --ffmpeg $ffmpeg --pipe-probe out/build/windows-release/m0-live-pipe-probe.exe out/stage/bin/remote-m0-h264-peer-probe.exe out/live-pipe
           python -B out/stage/scripts/check-h264-rtp-m0.py --peer-stream --encode-live --ffmpeg $ffmpeg --pipe-probe out/build/windows-release/m0-live-pipe-probe.exe out/stage/bin/remote-m0-h264-peer-probe.exe out/encode-live
+          foreach ($tier in '1080p60', '720p30') {
+            python -B out/stage/scripts/check-h264-rtp-m0.py --tier $tier --peer-stream --encode-live --ffmpeg $ffmpeg --pipe-probe out/build/windows-release/m0-live-pipe-probe.exe out/stage/bin/remote-m0-h264-peer-probe.exe "out/encode-live-$tier"
+          }
 
       - name: Verify H.264 RTP round trip and single PeerConnection keyframe
         if: matrix.variant == 'm0-rtc'
@@ -170,6 +173,8 @@ jobs:
             out/peer-idr/
             out/live-pipe/
             out/encode-live/
+            out/encode-live-1080p60/
+            out/encode-live-720p30/
             out/build/windows-release/pairing.junit.xml
             out/build/windows-release/Testing/Temporary/LastTest.log
           if-no-files-found: ignore

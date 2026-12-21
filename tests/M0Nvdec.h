@@ -3,6 +3,7 @@
 #include "M0TextureSequence.h"
 
 #include <QByteArrayView>
+#include <QSize>
 #include <QString>
 #include <d3d11.h>
 
@@ -15,7 +16,7 @@ namespace remote::m0 {
 
 class NvdecReplay final {
 public:
-    NvdecReplay() = default;
+    explicit NvdecReplay(QSize size) : width(size.width()), height(size.height()) {}
     NvdecReplay(const NvdecReplay &) = delete;
     NvdecReplay &operator=(const NvdecReplay &) = delete;
 
@@ -45,7 +46,7 @@ public:
             return false;
         if (!check(cuda->cuModuleLoadData(&module, conversion), "cuModuleLoadData")
             || !check(cuda->cuModuleGetFunction(&kernel, module, "nv12_rgba"), "cuModuleGetFunction")
-            || !check(cuda->cuMemAllocPitch(&rgba, &stride, 1920 * 4, 1080, 4), "cuMemAllocPitch"))
+            || !check(cuda->cuMemAllocPitch(&rgba, &stride, width * 4, height, 4), "cuMemAllocPitch"))
             return false;
         for (int index = 0; index < textureCount; ++index) {
             if (!check(cuda->cuGraphicsD3D11RegisterResource(&resources[index], textures[index], 0),
@@ -137,16 +138,17 @@ private:
         const auto &area = format->display_area;
         if (self.decoder || format->codec != cudaVideoCodec_H264 || !format->progressive_sequence
             || format->chroma_format != cudaVideoChromaFormat_420 || format->bit_depth_luma_minus8
-            || format->bit_depth_chroma_minus8 || format->coded_width != 1920 || format->coded_height != 1088
-            || area.left || area.top || area.right != 1920 || area.bottom != 1080)
+            || format->bit_depth_chroma_minus8 || format->coded_width != unsigned(self.width)
+            || format->coded_height != unsigned((self.height + 15) / 16 * 16)
+            || area.left || area.top || area.right != self.width || area.bottom != self.height)
             return self.fail("unsupported_video_format");
         CUVIDDECODECREATEINFO info{};
         info.CodecType = format->codec;
         info.ChromaFormat = format->chroma_format;
         info.ulWidth = format->coded_width;
         info.ulHeight = format->coded_height;
-        info.ulTargetWidth = info.display_area.right = 1920;
-        info.ulTargetHeight = info.display_area.bottom = 1080;
+        info.ulTargetWidth = info.display_area.right = static_cast<short>(self.width);
+        info.ulTargetHeight = info.display_area.bottom = static_cast<short>(self.height);
         info.ulNumDecodeSurfaces = format->min_num_decode_surfaces;
         info.ulNumOutputSurfaces = 1;
         info.OutputFormat = cudaVideoSurfaceFormat_NV12;
@@ -172,18 +174,20 @@ private:
         copy.srcDevice = rgba;
         copy.srcPitch = stride;
         copy.dstMemoryType = CU_MEMORYTYPE_ARRAY;
-        copy.WidthInBytes = 1920 * 4;
-        copy.Height = 1080;
+        copy.WidthInBytes = width * 4;
+        copy.Height = height;
         if (!check(cuda->cuGraphicsSubResourceGetMappedArray(&copy.dstArray, resource, 0, 0), "cuGraphicsSubResourceGetMappedArray"))
             return;
         unsigned outputPitch = static_cast<unsigned>(stride);
-        void *args[]{&nv12, &pitch, &rgba, &outputPitch};
-        if (check(cuda->cuLaunchKernel(kernel, 60, 135, 1, 32, 8, 1, 0, nullptr, args, nullptr), "cuLaunchKernel")) {
+        void *args[]{&nv12, &pitch, &rgba, &outputPitch, &height};
+        if (check(cuda->cuLaunchKernel(kernel, width / 32, height / 8, 1, 32, 8, 1, 0, nullptr, args, nullptr), "cuLaunchKernel")) {
             check(cuda->cuMemcpy2D(&copy), "cuMemcpy2D");
             check(cuda->cuStreamSynchronize(nullptr), "cuStreamSynchronize");
         }
     }
 
+    int width;
+    int height;
     CudaFunctions *cuda = nullptr;
     CuvidFunctions *video = nullptr;
     CUcontext context{};
@@ -200,7 +204,7 @@ private:
 .version 6.0
 .target sm_52
 .address_size 64
-.visible .entry nv12_rgba(.param .u64 inputPtr, .param .u32 pitch, .param .u64 outputPtr, .param .u32 stride)
+.visible .entry nv12_rgba(.param .u64 inputPtr, .param .u32 pitch, .param .u64 outputPtr, .param .u32 stride, .param .u32 rows)
 {
     .reg .u64 src, dst, addr;
     .reg .u32 col, row, step, offset, temp;
@@ -219,7 +223,8 @@ private:
     add.u64 addr, src, addr;
     ld.global.u8 luma, [addr];
     shr.u32 offset, row, 1;
-    add.u32 offset, offset, 1080;
+    ld.param.u32 temp, [rows];
+    add.u32 offset, offset, temp;
     and.b32 temp, col, 0xfffffffe;
     mad.lo.u32 offset, offset, step, temp;
     cvt.u64.u32 addr, offset;

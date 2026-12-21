@@ -23,7 +23,7 @@ inline QList<QByteArrayView> replayFrames(QByteArrayView bytes, ReplayInput inpu
     bool sps = false;
     bool pps = false;
     auto finish = [&](qsizetype end) {
-        if (!slice || end - start > 2 * 1024 * 1024 || frames.size() >= fixtureFps)
+        if (!slice || end - start > 2 * 1024 * 1024 || frames.size() >= replayFrameCount)
             return false;
         frames.append(bytes.sliced(start, end - start));
         return true;
@@ -61,7 +61,7 @@ inline QList<QByteArrayView> replayFrames(QByteArrayView bytes, ReplayInput inpu
         }
         pos = next;
     }
-    if (!finish(bytes.size()) || frames.size() != fixtureFps)
+    if (!finish(bytes.size()) || frames.size() != replayFrameCount)
         return {};
     return frames;
 }
@@ -70,9 +70,9 @@ template <typename Decode, typename Clock>
 QJsonObject measureDecode(const QList<QByteArrayView> &frames, qint64 frequency, Decode decode, Clock clock)
 {
     QJsonObject report{{"status", "FAIL"}, {"qpc_frequency", frequency}};
-    if (frames.size() != fixtureFps || frequency <= 0)
+    if (frames.size() != replayFrameCount || frequency <= 0)
         return report;
-    std::array<qint64, fixtureFps + 1> ticks{};
+    std::array<qint64, replayFrameCount + 1> ticks{};
     int count = 0;
     ticks.front() = clock();
     for (const auto frame : frames) {
@@ -88,7 +88,7 @@ QJsonObject measureDecode(const QList<QByteArrayView> &frames, qint64 frequency,
         samples.append(ticks[index]);
     report.insert("decode_qpc", samples);
     report.insert("decoded_frames", count);
-    if (count == fixtureFps) {
+    if (count == replayFrameCount) {
         const auto elapsed = ticks.back() - ticks.front();
         report.insert("decode_fps", double(count) * frequency / elapsed);
         report.insert("status", "PASS");
@@ -99,9 +99,9 @@ QJsonObject measureDecode(const QList<QByteArrayView> &frames, qint64 frequency,
 inline int replayFrameAt(const TextureSequence &sequence, std::int64_t elapsed)
 {
     const int next = sequence.currentFrame + 1;
-    if (next == fixtureFps)
+    if (next == replayFrameCount)
         return elapsed >= sequence.durationTicks ? -1 : sequence.currentFrame;
-    return elapsed * fixtureFps >= next * sequence.ticksPerSecond ? next : sequence.currentFrame;
+    return elapsed * sequence.targetFps >= next * sequence.ticksPerSecond ? next : sequence.currentFrame;
 }
 
 }

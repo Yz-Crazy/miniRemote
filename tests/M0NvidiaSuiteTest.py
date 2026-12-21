@@ -46,6 +46,13 @@ class NvidiaSuiteTest(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 7)
             case.mkdir()
             metrics = {"decode_adapter": "Test GPU", "decode_fps": 98.5, "unique_qt_swaps": 72}
+            if "--tier" in command:
+                tier = command[command.index("--tier") + 1]
+                fps = {"1080p60": 60, "720p30": 30}[tier]
+            else:
+                tier, fps = "1080p120", 120
+            metrics.update(tier=tier, target_fps=fps, sample_seconds=120 // fps,
+                           sender={"sender_max_framerate": fps}, rtp_timestamp_fps=fps)
             (case / "metrics.json").write_text(json.dumps(metrics), encoding="ascii")
             if not self.missing_report:
                 report = "nvdec-live.json" if "--live" in command else "nvdec-texture.json"
@@ -77,6 +84,20 @@ class NvidiaSuiteTest(unittest.TestCase):
             self.assertEqual(case["unique_qt_swaps"], 72)
             self.assertEqual(case["decode_fps"], 98.5)
             self.assertEqual(case["screen_hz"], 144)
+
+    def test_all_tiers_run_incremental_encoding_in_separate_directories(self):
+        run_suite(self.bin, "ffmpeg.exe", self.output, all_tiers=True)
+        report = self.manifest()
+        self.assertNotIn("target_fps", report)
+        self.assertEqual(len(self.commands), 5)
+        for tier, fps in (("1080p60", 60), ("720p30", 30)):
+            name = f"encode-live-{tier}"
+            self.assertIn((name, ["--tier", tier, "--live", "--encode-live",
+                                  self.bin / "remote-m0-texture-probe.exe"]), self.commands)
+            case = report["cases"][name]
+            self.assertEqual(case["sender"]["sender_max_framerate"], fps)
+            self.assertEqual(case["sample_seconds"], 120 // fps)
+            self.assertEqual(case["status"], "PASS")
 
     def test_first_failure_retains_exit_code_and_skips_later_cases(self):
         self.failure = "live"

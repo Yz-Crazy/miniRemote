@@ -212,6 +212,32 @@ class PeerVerifierTest(unittest.TestCase):
             with self.subTest(field=next(iter(changes))), self.assertRaises(ValueError):
                 verify(dict(report, **changes))
 
+    def test_tiers_reject_sender_scaling_and_incorrect_sampling_windows(self):
+        for tier, width, height, fps in (("720p30", 1280, 720, 30), ("1080p60", 1920, 1080, 60)):
+            sender = dict(sender_width=width, sender_height=height, sender_max_framerate=fps,
+                          scale_resolution_down_by=1.0, degradation_preference="maintain_framerate_and_resolution")
+            verifier["check_sender"](sender, tier)
+            for change in ({"sender_max_framerate": 120}, {"scale_resolution_down_by": 2},
+                           {"degradation_preference": "balanced"}, {"sender_width": 640}):
+                with self.assertRaises(ValueError):
+                    verifier["check_sender"](dict(sender, **change), tier)
+            seconds = 120 // fps
+            swaps = [[frame, 1000 + (frame + 1) * 1200 // fps] for frame in range(120)]
+            report = dict(case="m0_nvdec_texture", source="h264_annex_b", status="PASS", backend="d3d11",
+                          width=width, height=height, target_fps=fps, requested_seconds=seconds,
+                          transferred_frames=120, rgba_gpu_copies=120, start_qpc=1000, qpc_frequency=1200,
+                          swap_frame_id_qpc=swaps, unique_qt_swaps=119, unique_qt_swap_fps=119 / seconds)
+            verify = verifier["check_texture_report"]
+            self.assertEqual(verify(report, tier=tier), 119)
+            for change in ({"requested_seconds": 1}, {"unique_qt_swap_fps": 119}, {"target_fps": 120},
+                           {"swap_frame_id_qpc": swaps[:-1]}, {"rgba_gpu_copies": fps}):
+                with self.assertRaises(ValueError):
+                    verify(dict(report, **change), tier=tier)
+            with self.assertRaises(ValueError):
+                verifier["submitted_ids"](dict(report, screen_hz=75, presentation_mode="latest_per_render",
+                                               queue_peak=2, submitted_frame_ids=list(range(1, 120, 2)),
+                                               superseded_frames=60), True)
+
     def test_stream_requires_srtp_and_both_timestamp_series(self):
         single = dict(profile_level_id="640033", packetization_mode=1, level_asymmetry_allowed=1,
                       payload_type=102, srtp_cipher_suite=1, received_bytes=256)

@@ -36,7 +36,7 @@ namespace {
 using namespace remote::m0;
 using Microsoft::WRL::ComPtr;
 
-constexpr QSize fixtureSize(1920, 1080);
+constexpr QSize defaultSize(1920, 1080);
 
 qint64 counter()
 {
@@ -46,7 +46,7 @@ qint64 counter()
 }
 
 #ifdef MINIREMOTE_NVDEC
-int decodeBenchmark(const QList<QByteArrayView> &frames, qint64 frequency)
+int decodeBenchmark(const QList<QByteArrayView> &frames, qint64 frequency, QSize size)
 {
     ComPtr<IDXGIFactory1> factory;
     ComPtr<IDXGIAdapter1> adapter;
@@ -61,7 +61,7 @@ int decodeBenchmark(const QList<QByteArrayView> &frames, qint64 frequency)
             adapter.Reset();
         }
     }
-    NvdecReplay decoder;
+    NvdecReplay decoder(size);
     QJsonObject report{{"status", "FAIL"}};
     if (!adapter) {
         report.insert("operation", "find_nvidia_adapter");
@@ -80,6 +80,7 @@ int decodeBenchmark(const QList<QByteArrayView> &frames, qint64 frequency)
 
 struct Measurement {
     TextureSequence sequence;
+    QSize size;
     QList<QByteArrayView> frames;
     LiveFrames *live = nullptr;
     QProcess *peer = nullptr;
@@ -113,7 +114,11 @@ struct Texture {
 };
 
 class TextureNode final : public QSGNode {
+    const QSize fixtureSize;
+
 public:
+    explicit TextureNode(QSize size) : fixtureSize(size) {}
+
     HRESULT initialize(QQuickWindow *window, Measurement &sample)
     {
         auto *renderer = window->rendererInterface();
@@ -254,7 +259,7 @@ private:
     ComPtr<ID3D11DeviceContext1> context;
     std::array<Texture, textureCount> textures;
 #ifdef MINIREMOTE_NVDEC
-    NvdecReplay decoder;
+    NvdecReplay decoder{fixtureSize};
 #endif
     QSGSimpleTextureNode quad;
 };
@@ -276,7 +281,7 @@ public:
                 sample.fail("scene_graph_recreated");
                 return nullptr;
             }
-            auto created = std::make_unique<TextureNode>();
+            auto created = std::make_unique<TextureNode>(sample.size);
             const auto result = created->initialize(window(), sample);
             if (FAILED(result)) {
                 if (sample.error.isEmpty())
@@ -337,6 +342,8 @@ int main(int argc, char **argv)
 #ifdef MINIREMOTE_NVDEC
     const QCommandLineOption input("h264", "Replay 120 High 5.1 Annex B frames with NVDEC.", "file");
     parser.addOption(input);
+    const QCommandLineOption tier("tier", "Source tier: 1080p120, 1080p60 or 720p30.", "name", "1080p120");
+    parser.addOption(tier);
     const QCommandLineOption live("live", "Stream --h264 through the sibling PeerConnection probe; save received bytes.", "received-file");
     parser.addOption(live);
     const QCommandLineOption encoding("encode-live", "Read newly encoded access units with --live.", "new-directory");
@@ -352,6 +359,8 @@ int main(int argc, char **argv)
         std::puts(qPrintable(parser.helpText()));
         return 0;
     }
+    QSize size = defaultSize;
+    int fps = fixtureFps;
 #ifdef MINIREMOTE_NVDEC
     const bool incremental = parser.isSet(encoding);
     if (incremental && (!parser.isSet(live) || parser.isSet(input) || parser.value(encoding).isEmpty()
@@ -360,6 +369,20 @@ int main(int argc, char **argv)
         return 2;
     }
     const bool replay = parser.isSet(input) || incremental;
+    const auto selected = parser.value(tier);
+    if (parser.isSet(tier) && !replay) {
+        std::fputs("--tier requires --h264 or --encode-live\n", stderr);
+        return 2;
+    }
+    if (selected == "720p30") {
+        size = QSize(1280, 720);
+        fps = 30;
+    } else if (selected == "1080p60") {
+        fps = 60;
+    } else if (selected != "1080p120") {
+        std::fputs("Invalid --tier\n", stderr);
+        return 2;
+    }
     if (parser.isSet(decodeOnly) && (!replay || parser.isSet(live))) {
         std::fputs("--decode-only requires --h264 without --live\n", stderr);
         return 2;
@@ -368,10 +391,10 @@ int main(int argc, char **argv)
     constexpr bool replay = false;
 #endif
     if (replay && parser.isSet(duration)) {
-        std::fputs("--h264 uses exactly one second of source frames; omit --seconds\n", stderr);
+        std::fputs("Replay uses exactly 120 source frames; omit --seconds\n", stderr);
         return 2;
     }
-    const int seconds = replay ? 1 : parser.value(duration).toInt();
+    const int seconds = replay ? replayFrameCount / fps : parser.value(duration).toInt();
     if (seconds < 1 || seconds > 120 || !parser.positionalArguments().isEmpty()) {
         std::fputs("Expected --seconds 1..120\n", stderr);
         return 2;
@@ -379,7 +402,7 @@ int main(int argc, char **argv)
 
     LARGE_INTEGER frequency;
     QueryPerformanceFrequency(&frequency);
-    Measurement sample{TextureSequence(frequency.QuadPart, seconds)};
+    Measurement sample{TextureSequence(frequency.QuadPart, seconds, fps), size};
 #ifdef MINIREMOTE_NVDEC
     LiveFrames incoming;
     QProcess peer;
@@ -391,7 +414,7 @@ int main(int argc, char **argv)
         sample.live = &incoming;
         sample.peer = &peer;
         peer.setProgram(QCoreApplication::applicationDirPath() + "/remote-m0-h264-peer-probe.exe");
-        peer.setArguments({incremental ? "--encode-live" : "--live",
+        peer.setArguments({"--tier", selected, incremental ? "--encode-live" : "--live",
                            parser.value(incremental ? encoding : input), parser.value(live)});
         peer.setProcessChannelMode(QProcess::ForwardedErrorChannel);
         const auto drain = [&] {
@@ -423,12 +446,12 @@ int main(int argc, char **argv)
             return 2;
         }
         if (parser.isSet(decodeOnly))
-            return decodeBenchmark(sample.frames, frequency.QuadPart);
+            return decodeBenchmark(sample.frames, frequency.QuadPart, size);
     }
 #endif
     QQuickWindow::setGraphicsApi(QSGRendererInterface::Direct3D11);
-    QJsonObject report{{"case", "m0_d3d11_texture"}, {"source", "synthetic_rgba"}, {"target_fps", fixtureFps},
-                       {"width", fixtureSize.width()}, {"height", fixtureSize.height()}, {"requested_seconds", seconds},
+    QJsonObject report{{"case", "m0_d3d11_texture"}, {"source", "synthetic_rgba"}, {"target_fps", fps},
+                       {"width", size.width()}, {"height", size.height()}, {"requested_seconds", seconds},
                        {"qpc_frequency", qint64(frequency.QuadPart)}, {"display_fps_status", "NOT_RUN"}};
     {
         QQuickWindow window;
@@ -455,7 +478,7 @@ int main(int argc, char **argv)
         resize();
         const auto refresh = window.screen()->refreshRate();
         report.insert("screen_hz", refresh);
-        sample.latest = sample.live && refresh > 0 && refresh < fixtureFps;
+        sample.latest = sample.live && refresh > 0 && refresh < fps;
         app.exec();
     }
 
@@ -471,7 +494,7 @@ int main(int argc, char **argv)
             report.insert("peer_stats", sample.live->stats);
             report.insert("queue_peak", qint64(sample.live->peak));
             const auto firstTransfer = sample.transfers.isEmpty() ? 0 : sample.transfers.first().toInteger();
-            const auto finalArrival = sample.live->arrivals.size() == fixtureFps
+            const auto finalArrival = sample.live->arrivals.size() == replayFrameCount
                 ? sample.live->arrivals.last().toInteger() : 0;
             report.insert("first_transfer_qpc", firstTransfer);
             report.insert("last_arrival_qpc", finalArrival);
@@ -493,9 +516,9 @@ int main(int argc, char **argv)
         report.insert("decode_and_transfer_ms", 1000.0 * sample.transferTicks / frequency.QuadPart);
         if (sample.lastTransfer)
             report.insert("last_transfer_ms", 1000.0 * (sample.lastTransfer - sample.start) / frequency.QuadPart);
-        const auto expectedSwaps = sample.latest ? size_t(sample.submittedFrames.size()) : size_t(fixtureFps);
-        if (sample.completed && sample.error.isEmpty() && (transferred != fixtureFps
-            || sequence.currentFrame != fixtureFps - 1 || sequence.swaps.size() != expectedSwaps))
+        const auto expectedSwaps = sample.latest ? size_t(sample.submittedFrames.size()) : size_t(replayFrameCount);
+        if (sample.completed && sample.error.isEmpty() && (transferred != replayFrameCount
+            || sequence.currentFrame != replayFrameCount - 1 || sequence.swaps.size() != expectedSwaps))
             sample.error = "incomplete_nvdec_replay";
     }
     if (report.contains("scene_graph_error"))

@@ -18,18 +18,25 @@ using namespace remote::m0;
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
-    const auto args = app.arguments();
+    auto args = app.arguments();
+    QStringList tier;
+    if (args.value(1) == "--tier") {
+        tier = args.mid(1, 2);
+        if (tier.size() != 2)
+            return 2;
+        args.remove(1, 2);
+    }
     const bool incremental = args.value(1) == "--encode-live";
     if (args.size() != (incremental ? 5 : 4) || QFileInfo::exists(args.last())) {
-        std::fputs("Expected [--encode-live] peer probe, source and new output file\n", stderr);
+        std::fputs("Expected [--tier name] [--encode-live] peer probe, source and new output file\n", stderr);
         return 2;
     }
 
     LiveFrames incoming;
     QProcess peer;
     peer.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-    peer.start(args.at(incremental ? 2 : 1), {incremental ? "--encode-live" : "--live",
-                                             args.at(args.size() - 2), args.last()}, QIODevice::ReadOnly);
+    tier << (incremental ? "--encode-live" : "--live") << args.at(args.size() - 2) << args.last();
+    peer.start(args.at(incremental ? 2 : 1), tier, QIODevice::ReadOnly);
     const auto fail = [&](const char *reason) {
         std::fprintf(stderr, "%s: received=%lld bytes=%lld\n", reason,
                      static_cast<long long>(incoming.timestamps.size()), static_cast<long long>(incoming.total));

@@ -528,6 +528,11 @@ const char *run(Replay &replay, int &payload, int &srtpCipherSuite)
         parameters.encodings.front().scale_resolution_down_by = 1.0;
         if (!videoSender->SetParameters(parameters).ok())
             return "set_video_parameters";
+        const auto applied = videoSender->GetParameters();
+        if (applied.encodings.size() != 1 || applied.degradation_preference != parameters.degradation_preference
+            || applied.encodings.front().max_framerate != parameters.encodings.front().max_framerate
+            || applied.encodings.front().scale_resolution_down_by != parameters.encodings.front().scale_resolution_down_by)
+            return "unexpected_video_parameters";
     }
     const auto black = webrtc::I420Buffer::Create(format.width, format.height);
     webrtc::I420Buffer::SetBlack(black.get());
@@ -634,13 +639,27 @@ void printTimestamps(const char *key, const std::vector<Timestamp> &timestamps)
 
 int main(int argc, char **argv)
 {
-    const std::span<char *const> args(argv, static_cast<size_t>(argc));
+    std::span<char *const> args(argv, static_cast<size_t>(argc));
     if (args.size() == 2 && std::string_view(args[1]) == "--help") {
         std::puts("remote-m0-h264-peer-probe <single-idr-320x240-high51.h264> <received.h264>");
-        std::puts("remote-m0-h264-peer-probe --stream <120-frames-1080p-high51.h264> <received.h264>");
-        std::puts("remote-m0-h264-peer-probe --live <120-frames-1080p-high51.h264> <received.h264> (binary stdout)");
+        std::puts("Continuous modes accept --tier 1080p120|1080p60|720p30 before the mode flag.");
+        std::puts("remote-m0-h264-peer-probe --stream <120-frames-high51.h264> <received.h264>");
+        std::puts("remote-m0-h264-peer-probe --live <120-frames-high51.h264> <received.h264> (binary stdout)");
         std::puts("remote-m0-h264-peer-probe --encode-live <new-frame-directory> <received.h264> (binary stdout)");
         return 0;
+    }
+    Format selected = stream;
+    if (args.size() >= 2 && std::string_view(args[1]) == "--tier") {
+        if (args.size() != 6)
+            return 2;
+        const std::string_view tier(args[2]);
+        if (tier == "720p30")
+            selected = {1280, 720, 30, stream.frames, stream.maxBytes};
+        else if (tier == "1080p60")
+            selected.fps = 60;
+        else if (tier != "1080p120")
+            return 2;
+        args = args.subspan(2);
     }
     const bool encoding = args.size() == 4 && std::string_view(args[1]) == "--encode-live";
     const bool live = encoding || (args.size() == 4 && std::string_view(args[1]) == "--live");
@@ -650,7 +669,7 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    const Format format = continuous ? stream : singleIdr;
+    const Format format = continuous ? selected : singleIdr;
     Replay replay(format);
     if (encoding) {
         replay.sourceDirectory = args[2];
@@ -664,7 +683,7 @@ int main(int argc, char **argv)
         input.resize(static_cast<size_t>(inputFile.gcount()));
         replay.frames = parseFixture(input, format);
         if (!inputFile.eof() || inputFile.bad() || input.size() > format.maxBytes || replay.frames.empty()) {
-            std::fprintf(stderr, "%s\n", continuous ? "expected_120_frames_1080p_high51" : "expected_single_idr_320x240_high51");
+            std::fprintf(stderr, "%s\n", continuous ? "expected_120_frames_at_selected_tier_high51" : "expected_single_idr_320x240_high51");
             return 1;
         }
     }
@@ -713,6 +732,9 @@ int main(int argc, char **argv)
                 "\"payload_type\":%d,\"srtp_cipher_suite\":%d,\"received_bytes\":%zu",
                 payload, srtpCipherSuite, replay.bytes.size());
     if (continuous) {
+        std::printf(",\"sender_width\":%u,\"sender_height\":%u,\"sender_max_framerate\":%u,"
+                    "\"scale_resolution_down_by\":1,\"degradation_preference\":\"maintain_framerate_and_resolution\"",
+                    format.width, format.height, format.fps);
         printTimestamps("sent_rtp_timestamps", replay.sent);
         printTimestamps("received_rtp_timestamps", replay.received);
 #ifdef WEBRTC_WIN

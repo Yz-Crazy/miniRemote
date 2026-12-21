@@ -1,5 +1,10 @@
 FRAME_COUNT = 120
 CELLS = 36
+TIERS = {
+    "1080p120": (1920, 1080, 120, "12M"),
+    "1080p60": (1920, 1080, 60, "8M"),
+    "720p30": (1280, 720, 30, "3M"),
+}
 
 
 def decode_marker(row, index):
@@ -34,7 +39,7 @@ def submitted_ids(report, live):
     submitted = report.get("submitted_frame_ids")
     peak = report.get("queue_peak")
     if (not live or report["presentation_mode"] != "latest_per_render"
-            or type(refresh) not in (int, float) or not 0 < refresh < FRAME_COUNT
+            or type(refresh) not in (int, float) or not 0 < refresh < report.get("target_fps", 120)
             or not isinstance(submitted, list) or not submitted or submitted[-1] != FRAME_COUNT - 1
             or type(peak) is not int or not 1 <= peak <= 8
             or type(report.get("superseded_frames")) is not int
@@ -45,13 +50,15 @@ def submitted_ids(report, live):
     return submitted
 
 
-def check_texture_report(report, live=False):
+def check_texture_report(report, live=False, tier="1080p120"):
+    width, height, fps, _ = TIERS[tier]
+    seconds = FRAME_COUNT // fps
     expected = {"case": "m0_nvdec_live" if live else "m0_nvdec_texture",
                 "source": "peer_connection" if live else "h264_annex_b", "status": "PASS",
-                "backend": "d3d11", "width": 1920, "height": 1080, "target_fps": 120,
-                "requested_seconds": 1, "transferred_frames": FRAME_COUNT, "rgba_gpu_copies": FRAME_COUNT}
+                "backend": "d3d11", "width": width, "height": height, "target_fps": fps,
+                "requested_seconds": seconds, "transferred_frames": FRAME_COUNT, "rgba_gpu_copies": FRAME_COUNT}
     if not isinstance(report, dict) or any(report.get(key) != value for key, value in expected.items()):
-        raise ValueError("Expected a successful 1080p120 NVDEC texture replay")
+        raise ValueError(f"Expected a successful {tier} NVDEC texture replay")
     start = report.get("start_qpc")
     frequency = report.get("qpc_frequency")
     swaps = report.get("swap_frame_id_qpc")
@@ -66,11 +73,11 @@ def check_texture_report(report, live=False):
                 or swap[0] != frame or type(swap[1]) is not int or swap[1] <= previous):
             raise ValueError(f"Invalid NVDEC texture swap at frame {frame}")
         previous = swap[1]
-        if previous - start < frequency:
+        if previous - start < frequency * seconds:
             in_window += 1
     if (not in_window or report.get("unique_qt_swaps") != in_window
-            or report.get("unique_qt_swap_fps") != in_window):
-        raise ValueError("Inconsistent first-second Qt swap count")
+            or report.get("unique_qt_swap_fps") != in_window / seconds):
+        raise ValueError("Inconsistent sampling-window Qt swap count")
     if live:
         first = report.get("first_transfer_qpc")
         last = report.get("last_arrival_qpc")

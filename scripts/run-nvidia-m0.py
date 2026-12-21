@@ -16,7 +16,7 @@ def tool_info(command, output):
     return lines
 
 
-def run_suite(bin_dir, ffmpeg, run_dir):
+def run_suite(bin_dir, ffmpeg, run_dir, all_tiers=False):
     texture = bin_dir / "remote-m0-texture-probe.exe"
     rtp = bin_dir / "remote-m0-h264-rtp-probe.exe"
     verifier = Path(__file__).with_name("check-h264-rtp-m0.py")
@@ -25,12 +25,17 @@ def run_suite(bin_dir, ffmpeg, run_dir):
         "live": ["--live", texture],
         "encode-live": ["--live", "--encode-live", texture],
     }
+    if all_tiers:
+        for tier in ("1080p60", "720p30"):
+            cases[f"encode-live-{tier}"] = ["--tier", tier, "--live", "--encode-live", texture]
     manifest = {
         "run_id": run_dir.name, "system": platform.platform(), "python": platform.python_version(),
         "topology": "local_synthetic_loopback", "target_fps": 120, "display_fps_status": "NOT_RUN",
         "cases": {name: {"status": "NOT_RUN"} for name in cases},
         "status": "NOT_RUN",
     }
+    if all_tiers:
+        del manifest["target_fps"]
     run_dir.mkdir(parents=True)
     current = None
     try:
@@ -64,12 +69,17 @@ def run_suite(bin_dir, ffmpeg, run_dir):
             current.update(adapter=texture_info["adapter"], screen_hz=texture_info["screen_hz"],
                            decode_adapter=metrics["decode_adapter"], decode_fps=metrics["decode_fps"],
                            unique_qt_swaps=metrics["unique_qt_swaps"])
+            if all_tiers:
+                current.update(tier=metrics["tier"], target_fps=metrics["target_fps"],
+                               sample_seconds=metrics["sample_seconds"])
+                if name != "rtp-replay":
+                    current.update(sender=metrics["sender"], rtp_timestamp_fps=metrics["rtp_timestamp_fps"])
             if "presentation_mode" in metrics:
                 current.update(presentation_mode=metrics["presentation_mode"],
                                superseded_frames=metrics["superseded_frames"], swap_samples=metrics["swap_samples"])
             current["status"] = "PASS"
             print(f"{name} passed: NVDEC {current['decode_fps']:.2f} fps, "
-                  f"{current['unique_qt_swaps']} first-second Qt swaps (not display fps)")
+                  f"{current['unique_qt_swaps']} in-window Qt swaps (not display fps)")
         manifest["status"] = "PASS"
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         manifest["error"] = str(error) or "Interrupted"
@@ -86,11 +96,12 @@ def main():
     parser.add_argument("--bin-dir", type=Path, default=Path(__file__).resolve().parents[1] / "bin",
                         help="Extracted m0-rtc bin directory")
     parser.add_argument("--ffmpeg", default="ffmpeg", help="FFmpeg executable with NVENC and CUDA support")
+    parser.add_argument("--all-tiers", action="store_true", help="Also run 1080p60 and 720p30 live encoding")
     args = parser.parse_args()
     if sys.platform != "win32":
         parser.error("Requires Windows and a visible NVIDIA desktop")
     try:
-        run_suite(args.bin_dir.resolve(), args.ffmpeg, args.run_dir.resolve())
+        run_suite(args.bin_dir.resolve(), args.ffmpeg, args.run_dir.resolve(), args.all_tiers)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"M0 NVIDIA checks stopped: {error}\n")
     print(f"Functional checks passed. See {args.run_dir / 'manifest.json'}")

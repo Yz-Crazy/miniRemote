@@ -59,6 +59,18 @@ python -B .\scripts\run-desktop-m0.py .\artifacts\m0-win-local\desktop-001
 
 保留整个目录。`manifest.json` 给出分项结果和采集统计，`*-window.json` 记录窗口收到的固定按键、释放与右拖位移。鼠标探针应发送十次移动，窗口检查按住期间向右移动且最终净位移为正，不以系统合并后的消息数推导移动次数。只核对系统接收记录可用下文 `check-game-m0.py`，两个参数均指向同一自测目录。桌面通过不代表真实游戏响应或实际呈现帧率，两项均保留 `NOT_RUN`。
 
+## M0 验收进度（2026-12-21）
+
+单机 Windows 11，RTX 4060 Laptop、驱动 621.47、Qt 6.8.2 D3D11，FFmpeg 8.0.1 Essentials。原始目录为 `artifacts/m0-win-rtx4060/`。以下记录区分探针功能与现场验收：
+
+| 项目 | 状态与证据 |
+| --- | --- |
+| 1080p120 本机合成回环 | PASS：`848e4d9` 的 `nvidia-003/004/005`，75/240/60 Hz 各三项，120 帧哈希和 GPU 交接完整。240 Hz 的逐帧编码首秒 Qt 换帧 118 次，发送到换帧 p95 76.31 ms。 |
+| 1080p60、720p30 编解码和 RTP 负载 | PASS：`tiers-001`，两档各 120 帧哈希相同；旧包没有验证对应档位的 PeerConnection 节奏与呈现。 |
+| 桌面采集与输入 | PASS：`desktop-004`，`848e4d9` 探针加 V4 脚本，六项通过。10.003 秒内采集 941 次桌面更新，右拖 133 像素，中断无残留。 |
+| 三档发送配置回读、新增两档完整实时回环 | NOT_RUN：2026-12-21 远程连接已断开，RTX 4060 笔记本已归还，未执行计划中的 `nvidia-006`。待重新具备 Windows NVIDIA 真机条件后，用新版 `m0-rtc` 包按下方 `--all-tiers` 命令补测。 |
+| 现场验收 | NOT_RUN：第二台 Windows 设备 GPU/Qt 互操作、真实游戏 DXGI 与游戏内键鼠响应、实际屏幕呈现帧率。仍需补齐两端环境、工具链及游戏场景记录。 |
+
 ## Windows DXGI 采集探针
 
 Windows MSVC 构建会生成 `remote-m0-dxgi-probe.exe`，可独立于 libwebrtc 运行。`m0-dxgi-probe-help` 通过 CTest 检查程序可启动。真机测量在本地登录的桌面会话中执行。先让目标显示器播放连续动态画面，或在指定游戏中重复同一段操作，再运行安装后的探针。
@@ -260,9 +272,19 @@ if ($result -ne 0) { throw 'Live PeerConnection probe failed' }
 
 发送端使用 NVENC 预编码的一秒合成流。纹理初始化后启动本机 PeerConnection 回环，接收回调记录压缩帧和 RTP 时间戳，信令线程逐帧通过子进程标准输出管道交接，Qt 按接收顺序送入 NVDEC，不等重组文件写完。Qt 待解码队列最多 8 帧，满时以 `live_queue_full` 失败；单帧至多 2 MiB，总码流至多 8 MiB。按 Esc 或超时退出会停止子进程。
 
+**三档实时回环**：使用同时更新了原生 PeerConnection、Qt 探针和脚本的 Windows `m0-rtc` 包，从解压根目录执行：
+
+```powershell
+python -B .\scripts\run-nvidia-m0.py .\artifacts\m0-win-local\nvidia-006 --all-tiers --ffmpeg D:\miniRemote\ffmpeg.exe
+```
+
+默认仍运行原三项。加 `--all-tiers` 后另跑 `encode-live-1080p60`、`encode-live-720p30`，每档独立建立连接。三个逐帧编码档位用 12/8/3 Mbps 合成源，均为 120 帧、High 5.1、无 B 帧，分别采样 1/2/4 秒。单档命令在 `--live --nvidia --encode-live` 后加 `--tier 720p30` 或 `--tier 1080p60`。Actions 另用 libx264 与 Qt 管道检查这两个档位，不计硬件验收。
+
+检查每项 `metrics.json`：`sender` 包含编码器校验过的尺寸、发送端回读的帧率上限、缩放倍数 1 和保持帧率与分辨率策略。对照 `rtp_timestamp_fps` 实测节奏、`target_fps` 目标、`sample_seconds` 采样时长及 `unique_qt_swaps` 窗口内唯一换帧总数。Qt 报告 `unique_qt_swap_fps` 为该计数除以秒数。低刷判断以所选源帧率为准。各档仍要求解码哈希、帧号、交接、时序和提交关系完整。此项验证固定档位配置，不验证 A7 同一连接内弱网降档与恢复。
+
 **低刷新率兼容性复测**：第 19 次构建在 RTX 4060 Laptop 的外屏（74.968 Hz，`nvidia-001`）交接 13 帧后队列满；同一构建在内屏（240.003 Hz，`nvidia-002`）三项通过，两个实时用例队列峰值均为 2。用新包分别在外屏和内屏重复三项测试，使用新目录 `nvidia-003`、`nvidia-004`。以报告的 `screen_hz` 确认选屏。
 
-当实时探针报告的刷新率大于 0 且低于 120 Hz 时，`presentation_mode=latest_per_render`。每次有可写纹理时，按顺序解码并写入当时排队的全部帧，只提交最后一帧给 Qt。`submitted_frame_ids` 记录每批末帧，最后必须是 119；`superseded_frames` 是被更新画面替代的帧数。每批大小不得超过实测队列峰值，120 帧哈希、解码及 GPU 拷贝仍须完整。换帧必须与提交帧号逐项一致；首秒之外的换帧不计入首秒统计。此模式只验证低刷兼容性，不作为 120 fps 显示验收。文件回放、刷新率未知或至少 120 Hz 的实时模式仍逐帧检查 120 次换帧。
+当实时探针报告的刷新率大于 0 且低于所选源帧率时，`presentation_mode=latest_per_render`。每次有可写纹理时，按顺序解码并写入当时排队的全部帧，只提交最后一帧给 Qt。`submitted_frame_ids` 记录每批末帧，最后必须是 119；`superseded_frames` 是被更新画面替代的帧数。每批大小不得超过实测队列峰值，120 帧哈希、解码及 GPU 拷贝仍须完整。换帧必须与提交帧号逐项一致；首秒之外的换帧不计入首秒统计。此模式只验证低刷兼容性，不作为 120 fps 显示验收。文件回放、刷新率未知或不低于源帧率的实时模式仍逐帧检查 120 次换帧。
 
 保留 `nvdec-live.json`、`live-stderr.log`、`metrics.json`、码流、切片日志、帧号及哈希。检查 `case=m0_nvdec_live`、`peer_stats` 的协商和时间戳、`queue_peak` 和 120 帧交接。首帧 GPU 交接完成时间 `first_transfer_qpc` 必须早于 WebRTC 末帧接收时间 `peer_stats.last_receive_qpc`，后者不晚于 Qt 读完末帧的 `last_arrival_qpc`。Qt 首秒计数从首个完整压缩帧到达 Qt 起算。实际显示按下方拍屏步骤另测，将报告文件替换为 `nvdec-live.json`，结果应为 `m0_nvdec_live_display`。本项不测实时编码和跨机传输。
 

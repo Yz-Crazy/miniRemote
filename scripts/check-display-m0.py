@@ -2,7 +2,7 @@ import argparse
 import json
 from pathlib import Path
 
-from m0_markers import CELLS, check_decoded_markers, check_texture_report, decode_marker
+from m0_markers import CELLS, TIERS, check_decoded_markers, check_texture_report, decode_marker
 
 
 def measure(report, samples, capture_fps, decoded_markers=None):
@@ -11,7 +11,10 @@ def measure(report, samples, capture_fps, decoded_markers=None):
     live = report.get("case") == "m0_nvdec_live"
     replay = report.get("case") == "m0_nvdec_texture"
     if live or replay:
-        check_texture_report(report, live=live)
+        tier = next((name for name, values in TIERS.items() if values[2] == report.get("target_fps")), None)
+        if not tier:
+            raise ValueError("Unsupported NVDEC tier")
+        check_texture_report(report, live=live, tier=tier)
         if decoded_markers is None:
             raise ValueError("NVDEC replay requires --decoded-markers from the same RTP run")
         check_decoded_markers(decoded_markers)

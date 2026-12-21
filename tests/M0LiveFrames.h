@@ -44,10 +44,10 @@ struct LiveFrames {
 
     bool append(const QByteArray &chunk)
     {
-        if (error || !stats.isEmpty() || chunk.size() > maxStreamBytes + maxStatsBytes + 32 * fixtureFps)
+        if (error || !stats.isEmpty() || chunk.size() > maxStreamBytes + maxStatsBytes + 32 * replayFrameCount)
             return fail("unexpected_live_data");
         buffer.append(chunk);
-        while (timestamps.size() < fixtureFps) {
+        while (timestamps.size() < replayFrameCount) {
             const auto newline = buffer.indexOf('\n');
             if (newline < 0)
                 return buffer.size() <= 32 || fail("live_header_too_long");
@@ -94,7 +94,7 @@ struct LiveFrames {
 
     bool finish()
     {
-        if (error || timestamps.size() != fixtureFps)
+        if (error || timestamps.size() != replayFrameCount)
             return fail("incomplete_live_stream");
         stats = QJsonDocument::fromJson(buffer).object();
         if (stats.value("received_bytes").toInteger() != total

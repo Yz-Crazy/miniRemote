@@ -7,6 +7,7 @@
 namespace remote::m0 {
 
 constexpr int fixtureFps = 120;
+constexpr int replayFrameCount = 120;
 constexpr int textureCount = 3;
 constexpr int markerCells = 36;
 
@@ -23,17 +24,17 @@ struct TextureSequence {
         std::int64_t ticks;
     };
 
-    TextureSequence(std::int64_t frequency, int seconds)
-        : ticksPerSecond(frequency), durationTicks(seconds * frequency)
+    TextureSequence(std::int64_t frequency, int seconds, int fps = fixtureFps)
+        : ticksPerSecond(frequency), durationTicks(seconds * frequency), targetFps(fps)
     {
-        swaps.reserve(seconds * fixtureFps);
+        swaps.reserve(seconds * targetFps);
     }
 
     int frameAt(std::int64_t elapsed) const
     {
         if (elapsed < 0 || elapsed >= durationTicks)
             return -1;
-        return static_cast<int>(elapsed * fixtureFps / ticksPerSecond);
+        return static_cast<int>(elapsed * targetFps / ticksPerSecond);
     }
 
     template <typename Ready>
@@ -68,6 +69,7 @@ struct TextureSequence {
 
     const std::int64_t ticksPerSecond;
     const std::int64_t durationTicks;
+    const int targetFps;
     int currentTexture = -1;
     int currentFrame = -1;
     int reuses = 0;

@@ -210,6 +210,24 @@ private slots:
         QVERIFY(replayFrames(stream + QByteArray(maxReplayBytes, 'x')).isEmpty());
     }
 
+    void lowerTiersKeepAllFramesAcrossMultipleSeconds()
+    {
+        for (const int fps : {30, 60}) {
+            TextureSequence sequence(1200, replayFrameCount / fps, fps);
+            const int interval = 1200 / fps;
+            for (int frame = 0; frame < replayFrameCount; ++frame) {
+                const int due = frame * interval;
+                QCOMPARE(replayFrameAt(sequence, due - 1), frame - 1);
+                QCOMPARE(replayFrameAt(sequence, due), frame);
+                sequence.select(frame % textureCount, frame);
+                sequence.recordSwap(due + 1, 0);
+            }
+            QCOMPARE(sequence.inWindowSwaps, replayFrameCount);
+            QCOMPARE(replayFrameAt(sequence, sequence.durationTicks - 1), 119);
+            QCOMPARE(replayFrameAt(sequence, sequence.durationTicks), -1);
+        }
+    }
+
     void delayedReplayDoesNotSkipReferenceFrames()
     {
         TextureSequence sequence(1200, 1);
