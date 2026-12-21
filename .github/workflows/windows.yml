@@ -126,6 +126,13 @@ jobs:
       - name: Run CTest
         run: ctest --preset windows-release --output-on-failure --no-tests=error --output-junit "$env:GITHUB_WORKSPACE\out\ctest.xml"
 
+      - name: Smoke test staged clients without developer paths
+        timeout-minutes: 2
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake -DSTAGE_BIN=out/stage/bin -DWITH_RTC=${{ matrix.variant == 'm0-rtc' && 'ON' || 'OFF' }} -P tests/M0StageSmoke.cmake 2>&1 |
+            Tee-Object -FilePath out/stage-smoke.log
+
       - name: Verify live H.264 PeerConnection pipe
         if: matrix.variant == 'm0-rtc'
         timeout-minutes: 5
@@ -139,6 +146,15 @@ jobs:
           python -B scripts/check-h264-rtp-m0.py --peer-stream --ffmpeg $ffmpeg --pipe-probe out/build/windows-release/m0-live-pipe-probe.exe out/stage/bin/remote-m0-h264-peer-probe.exe out/live-pipe
           python -B scripts/check-h264-rtp-m0.py --peer-stream --encode-live --ffmpeg $ffmpeg --pipe-probe out/build/windows-release/m0-live-pipe-probe.exe out/stage/bin/remote-m0-h264-peer-probe.exe out/encode-live
 
+      - name: Verify H.264 RTP round trip and single PeerConnection keyframe
+        if: matrix.variant == 'm0-rtc'
+        timeout-minutes: 5
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ffmpeg = (Get-Item out/ffmpeg/imageio_ffmpeg/binaries/ffmpeg*.exe).FullName
+          python -B scripts/check-h264-rtp-m0.py --ffmpeg $ffmpeg out/stage/bin/remote-m0-h264-rtp-probe.exe out/rtp-roundtrip
+          python -B scripts/check-h264-rtp-m0.py --peer-connection --ffmpeg $ffmpeg out/stage/bin/remote-m0-h264-peer-probe.exe out/peer-idr
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -146,6 +162,9 @@ jobs:
           name: tests-windows-x64-${{ matrix.variant }}
           path: |
             out/ctest.xml
+            out/stage-smoke.log
+            out/rtp-roundtrip/
+            out/peer-idr/
             out/live-pipe/
             out/encode-live/
             out/build/windows-release/pairing.junit.xml

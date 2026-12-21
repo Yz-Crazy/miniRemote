@@ -1,4 +1,5 @@
 #include "PreviewItem.h"
+#include "media/PreviewCodec.h"
 #include "media/PreviewSource.h"
 #include "session/Session.h"
 
@@ -6,10 +7,52 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
+#include <QQuickWindow>
 #include <QSslSocket>
 #include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTimer>
 
+#include <optional>
 #include <utility>
+
+static int checkStartup(QGuiApplication &app, QQuickWindow *window, const remote::Session &session)
+{
+    if (!window || !window->isVisible() || !session.ready() || session.listening()
+        || session.state() != remote::Session::Idle) {
+        qCritical("Expected a visible window and an idle, ready session without a listener.");
+        return EXIT_FAILURE;
+    }
+#ifdef Q_OS_WIN
+    if (QSslSocket::activeBackend() != "openssl") {
+        qCritical("Expected the OpenSSL TLS backend.");
+        return EXIT_FAILURE;
+    }
+#endif
+    QImage picture(64, 36, QImage::Format_RGB32);
+    picture.fill(Qt::blue);
+    if (remote::decodePreview(remote::encodePreview(picture)).size() != picture.size()) {
+        qCritical("JPEG preview round trip failed.");
+        return EXIT_FAILURE;
+    }
+
+    bool swapped = false;
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    QObject::connect(&timeout, &QTimer::timeout, &app, &QCoreApplication::quit);
+    QObject::connect(window, &QQuickWindow::frameSwapped, &timeout, [&] {
+        swapped = true;
+        app.quit();
+    }, Qt::QueuedConnection);
+    timeout.start(10000);
+    window->update();
+    const int result = app.exec();
+    if (!swapped) {
+        qCritical("No Qt Quick frame swap before exit.");
+        return EXIT_FAILURE;
+    }
+    return result;
+}
 
 int main(int argc, char *argv[])
 {
@@ -32,11 +75,18 @@ int main(int argc, char *argv[])
                            : QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
 
     const auto mode = role == "host" ? remote::Session::Host : remote::Session::Viewer;
-    remote::Session session(mode, QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+    const bool smoke = app.arguments().contains("--smoke-test");
+    std::optional<QTemporaryDir> profile;
+    if (smoke && !profile.emplace().isValid()) {
+        qCritical("Cannot create temporary startup test profile.");
+        return EXIT_FAILURE;
+    }
+    remote::Session session(mode, smoke ? profile->path()
+                                        : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
     remote::PreviewSource::Capture capture;
     QString previewDescription;
     if (mode == remote::Session::Host)
-        capture = remote::PreviewSource::forHost(app.arguments().contains("--test-picture"), previewDescription);
+        capture = remote::PreviewSource::forHost(smoke || app.arguments().contains("--test-picture"), previewDescription);
     remote::PreviewSource previewSource(session, std::move(capture));
     qmlRegisterUncreatableType<remote::Session>("MiniRemote.Session", 1, 0, "Session",
                                                "The application owns its session.");
@@ -50,5 +100,7 @@ int main(int argc, char *argv[])
     engine.loadFromModule(QStringLiteral(REMOTE_QML_MODULE), "Main");
     if (engine.rootObjects().isEmpty())
         return EXIT_FAILURE;
+    if (smoke)
+        return checkStartup(app, qobject_cast<QQuickWindow *>(engine.rootObjects().first()), session);
     return app.exec();
 }

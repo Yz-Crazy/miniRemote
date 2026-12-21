@@ -34,6 +34,19 @@ GN 产出上游 `webrtc_lib_link_test.exe` 和供 CMake 导入的 H.264 探针 D
 
 在 `PATH` 无构建树和 Qt 安装目录的普通终端运行 `out/stage-m0/bin/remote-m0-h264-probe.exe`，保存输出和退出码。同一暂存目录内从资源管理器启动主控端和被控端，按 README 的正常入口完成本机预览并结束连接，记录两端启动、画面与清屏。保存 `cl /Bv`、GN、Ninja、Clang 版本与 Windows SDK、VC 运行库实际版本。
 
+### 双端启动和暂存包检查
+
+CTest 的 `m0-host-startup` 和 `m0-viewer-startup` 分别运行构建目录中的应用并传入 `--smoke-test`。使用临时身份目录和 Qt Quick 软件渲染，macOS 另用离屏平台。检查正常 QML 主窗口可见、会话就绪且空闲、未开启监听、合成图 JPEG 编解码和首次 Qt 换帧。Windows 还要求 OpenSSL 后端。被控端只配置测试图，不采集桌面。未换帧就退出或等待换帧超过 10 秒均失败。
+
+Windows Actions 的两个任务还从暂存包重复启动检查。用下面命令复测 `m0-rtc` 包；仅含客户端的包改用 `-DWITH_RTC=OFF`。
+
+```powershell
+cmake -DSTAGE_BIN=out/stage-m0/bin -DWITH_RTC=ON -P tests/M0StageSmoke.cmake
+if ($LASTEXITCODE -ne 0) { throw 'Staged startup failed' }
+```
+
+脚本只在子进程环境中保留 Windows 系统目录的 `PATH`，清除 Qt 插件和 QML 导入路径，使用 Windows 平台插件。每个程序最多运行 20 秒。`m0-rtc` 还从包内运行 H.264 参数探针和 RTP 非法输入自检。查看测试归档的 `stage-smoke.log` 和 `ctest.xml`。这不替代干净真机的安装、双端连接、预览或 D3D11 验收。
+
 ## Windows DXGI 采集探针
 
 Windows MSVC 构建会生成 `remote-m0-dxgi-probe.exe`，可独立于 libwebrtc 运行。`m0-dxgi-probe-help` 通过 CTest 检查程序可启动。真机测量在本地登录的桌面会话中执行。先让目标显示器播放连续动态画面，或在指定游戏中重复同一段操作，再运行安装后的探针。
@@ -114,6 +127,8 @@ $LASTEXITCODE | Set-Content "$run\exit-code.txt"
 使用新的证据目录。脚本生成带 AUD 的 High 5.1 `1080p120` Annex B 码流。探针逐帧分包、解析 RTP 头并重组码流，检查序列号、90 kHz 时间戳和帧尾标记。`PASS` 要求实际经过 FU-A 分片和 STAP-A 聚合、最大 RTP 负载不超过 1200 字节，且回环前后的 120 帧软件解码 SHA-256 全部一致。保留 `rtp-stats.json`、两份 `framehash` 文件、编解码日志和退出码，随 `manifest.json` 记录构建版本和 FFmpeg 版本。该用例在单进程中运行，随后按 NVIDIA 真机用例验证 `PeerConnection`、硬件编解码和实际呈现帧率。
 
 ## H.264 PeerConnection 双端回环
+
+Windows Actions 的 `m0-rtc` 任务另用暂存包运行上节的进程内 RTP 正常码流测试和下方的单 IDR 回环。查看测试归档的 `rtp-roundtrip/`（120 帧、FU-A 与 STAP-A、负载上限和解码哈希）及 `peer-idr/`（协商、SRTP 套件及单帧解码哈希）。两者均使用软件编解码。
 
 Windows Actions 的 `m0-rtc` 任务在 CTest 之后使用固定 SHA-256 的 `imageio-ffmpeg==0.6.0` Windows x64 包做软件回环。测试专用的 Qt 管道探针启动暂存包里的 PeerConnection 探针，逐帧读取 `--live` 输出。可从仓库根目录用带 libx264 和 trace_headers 的 FFmpeg 复现：
 

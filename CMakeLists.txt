@@ -179,6 +179,14 @@ endif()
 
 if(BUILD_TESTING)
     find_package(Qt6 6.8.2 EXACT REQUIRED COMPONENTS Test)
+    foreach(role IN ITEMS host viewer)
+        add_test(NAME m0-${role}-startup COMMAND remote-${role} --smoke-test)
+        set_tests_properties(m0-${role}-startup PROPERTIES TIMEOUT 20
+            ENVIRONMENT "QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1")
+        if(APPLE)
+            set_property(TEST m0-${role}-startup APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        endif()
+    endforeach()
     find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(NAME m0-webrtc-build COMMAND Python3::Interpreter -B
