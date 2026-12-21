@@ -11,6 +11,16 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "BUILD_TESTING": "ON" }
     },
     {
+      "name": "macos-rtc",
+      "inherits": "macos-dev",
+      "displayName": "macOS · Native WebRTC video",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "13.0",
+        "MINIREMOTE_M0_RTC_DIR": "${sourceDir}/out/rtc-mac"
+      }
+    },
+    {
       "name": "windows-release",
       "displayName": "Windows · LAN preview development",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
@@ -20,10 +30,12 @@
     }
   ],
   "buildPresets": [
+    { "name": "macos-rtc", "configurePreset": "macos-rtc" },
     { "name": "macos-dev", "configurePreset": "macos-dev" },
     { "name": "windows-release", "configurePreset": "windows-release" }
   ],
   "testPresets": [
+    { "name": "macos-rtc", "configurePreset": "macos-rtc" },
     { "name": "macos-dev", "configurePreset": "macos-dev" },
     { "name": "windows-release", "configurePreset": "windows-release" }
   ]

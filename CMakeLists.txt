@@ -131,15 +131,17 @@ endif()
 
 set(MINIREMOTE_M0_RTC_DIR "" CACHE PATH "Output of scripts/build-webrtc-m0.py")
 if(MINIREMOTE_M0_RTC_DIR)
-    if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
-        message(FATAL_ERROR "The M0 WebRTC probe requires the Windows x64 MSVC ABI.")
-    endif()
-
     set(rtc_revision_file "${MINIREMOTE_M0_RTC_DIR}/miniremote-webrtc-revision.txt")
-    set(rtc_dll "${MINIREMOTE_M0_RTC_DIR}/miniremote_m0_rtc.dll")
-    set(rtc_implib "${MINIREMOTE_M0_RTC_DIR}/miniremote_m0_rtc.dll.lib")
-    set(rtc_peer_probe "${MINIREMOTE_M0_RTC_DIR}/remote-m0-h264-peer-probe.exe")
-    foreach(rtc_file IN ITEMS "${rtc_revision_file}" "${rtc_dll}" "${rtc_implib}")
+    set(rtc_library "${MINIREMOTE_M0_RTC_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}miniremote_m0_rtc${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    set(rtc_files "${rtc_revision_file}" "${rtc_library}")
+    if(WIN32)
+        if(NOT MSVC OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+            message(FATAL_ERROR "The Windows WebRTC build requires the x64 MSVC ABI.")
+        endif()
+        set(rtc_implib "${rtc_library}.lib")
+        list(APPEND rtc_files "${rtc_implib}")
+    endif()
+    foreach(rtc_file IN LISTS rtc_files)
         if(NOT EXISTS "${rtc_file}")
             message(FATAL_ERROR "Missing ${rtc_file}. Run scripts/build-webrtc-m0.py first.")
         endif()
@@ -154,20 +156,38 @@ if(MINIREMOTE_M0_RTC_DIR)
 
     add_library(miniremote-m0-rtc SHARED IMPORTED)
     set_target_properties(miniremote-m0-rtc PROPERTIES
-        IMPORTED_LOCATION "${rtc_dll}"
-        IMPORTED_IMPLIB "${rtc_implib}"
+        IMPORTED_LOCATION "${rtc_library}"
         INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webrtc-m0"
     )
     target_sources(remote-session PRIVATE src/rtc/VideoPeer.cpp)
     target_link_libraries(remote-session PRIVATE miniremote-m0-rtc)
     target_compile_definitions(remote-session PUBLIC MINIREMOTE_WEBRTC_VIDEO)
+    if(APPLE)
+        set_source_files_properties("${rtc_library}" PROPERTIES MACOSX_PACKAGE_LOCATION Frameworks)
+        foreach(app IN ITEMS remote-host remote-viewer)
+            target_sources(${app} PRIVATE "${rtc_library}")
+            set_property(TARGET ${app} APPEND PROPERTY BUILD_RPATH "@executable_path/../Frameworks")
+        endforeach()
+    endif()
+endif()
+
+if(WIN32 AND MINIREMOTE_M0_RTC_DIR)
+    set_target_properties(miniremote-m0-rtc PROPERTIES IMPORTED_IMPLIB "${rtc_implib}")
+    set(rtc_peer_probe "${MINIREMOTE_M0_RTC_DIR}/remote-m0-h264-peer-probe.exe")
+    target_sources(remote-session PRIVATE
+        src/media/windows/DxgiCapture.cpp
+        src/media/windows/DxgiDesktop.cpp
+        src/media/windows/DxgiDesktop.h
+    )
+    target_compile_definitions(remote-session PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(remote-session PRIVATE d3d11 dxgi user32)
     qt_add_executable(remote-m0-h264-probe tests/M0H264Probe.cpp)
     target_link_libraries(remote-m0-h264-probe PRIVATE miniremote-m0-rtc Qt6::Core)
     qt_add_executable(remote-m0-h264-rtp-probe tests/M0H264RtpProbe.cpp)
     target_link_libraries(remote-m0-h264-rtp-probe PRIVATE miniremote-m0-rtc Qt6::Core)
-    configure_file("${rtc_dll}" "${CMAKE_CURRENT_BINARY_DIR}/miniremote_m0_rtc.dll" COPYONLY)
+    configure_file("${rtc_library}" "${CMAKE_CURRENT_BINARY_DIR}/miniremote_m0_rtc.dll" COPYONLY)
     install(TARGETS remote-m0-h264-probe remote-m0-h264-rtp-probe RUNTIME DESTINATION bin)
-    install(FILES "${rtc_dll}" DESTINATION bin)
+    install(FILES "${rtc_library}" DESTINATION bin)
     if(BUILD_TESTING)
         add_test(NAME m0-h264-profile-level COMMAND remote-m0-h264-probe)
         add_test(NAME m0-h264-rtp-invalid-input COMMAND remote-m0-h264-rtp-probe --self-test)

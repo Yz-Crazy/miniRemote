@@ -14,7 +14,7 @@ def check_stage(stage, variant):
     env.update(QT_QPA_PLATFORM="windows", QT_QUICK_BACKEND="software", QT_FORCE_STDERR_LOGGING="1")
 
     programs = [("remote-host", "--smoke-test"), ("remote-viewer", "--smoke-test")]
-    if variant == "m0-rtc":
+    if variant == "full":
         programs.extend([("remote-m0-h264-probe",), ("remote-m0-h264-rtp-probe", "--self-test")])
 
     for name, *arguments in programs:
@@ -27,7 +27,7 @@ def check_stage(stage, variant):
 def main():
     parser = argparse.ArgumentParser(description="Smoke test staged Windows clients without developer paths.")
     parser.add_argument("stage_bin", type=Path)
-    parser.add_argument("--variant", choices=("clients", "m0-rtc"), required=True)
+    parser.add_argument("--variant", choices=("clients", "full"), required=True)
     args = parser.parse_args()
     if sys.platform != "win32" or not args.stage_bin.is_dir():
         parser.error("Expected an installed bin directory on Windows")

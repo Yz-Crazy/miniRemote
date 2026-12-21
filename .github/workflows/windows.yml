@@ -16,11 +16,11 @@ jobs:
   build:
     name: Windows x64 / ${{ matrix.variant }}
     runs-on: windows-2022
-    timeout-minutes: ${{ matrix.variant == 'm0-rtc' && 330 || 45 }}
+    timeout-minutes: ${{ matrix.variant == 'full' && 330 || 45 }}
     strategy:
       fail-fast: false
       matrix:
-        variant: [clients, m0-rtc]
+        variant: [clients, full]
     env:
       OPENSSL_ROOT: 'C:\Program Files\OpenSSL'
       DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
 
       - name: Restore M0 WebRTC binaries
-        if: matrix.variant == 'm0-rtc'
+        if: matrix.variant == 'full'
         id: rtc
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
@@ -38,7 +38,7 @@ jobs:
           key: rtc-win2022-x64-${{ hashFiles('third_party/versions.lock', 'third_party/webrtc-m0/**', 'scripts/build-webrtc-m0.py') }}
 
       - name: Install Windows SDK 10.0.28000.2270 and debugging tools
-        if: matrix.variant == 'm0-rtc' && steps.rtc.outputs.cache-hit != 'true'
+        if: matrix.variant == 'full' && steps.rtc.outputs.cache-hit != 'true'
         run: |
           $setup = "$env:RUNNER_TEMP\winsdksetup.exe"
           Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2370315' -OutFile $setup
@@ -56,7 +56,7 @@ jobs:
           vsversion: '2022'
 
       - name: Build pinned WebRTC and M0 probes
-        if: matrix.variant == 'm0-rtc' && steps.rtc.outputs.cache-hit != 'true'
+        if: matrix.variant == 'full' && steps.rtc.outputs.cache-hit != 'true'
         env:
           DEPOT_TOOLS_UPDATE: '0'
         run: |
@@ -92,7 +92,7 @@ jobs:
           cache: true
 
       - name: Check out NVDEC interface headers
-        if: matrix.variant == 'm0-rtc'
+        if: matrix.variant == 'full'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: FFmpeg/nv-codec-headers
@@ -105,7 +105,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $options = @("-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR", "-DOPENSSL_ROOT_DIR=$env:OPENSSL_ROOT")
-          if ('${{ matrix.variant }}' -eq 'm0-rtc') {
+          if ('${{ matrix.variant }}' -eq 'full') {
             Get-Item out/rtc/remote-m0-h264-peer-probe.exe
             $options += "-DMINIREMOTE_M0_RTC_DIR=$env:GITHUB_WORKSPACE\out\rtc"
             $options += "-DMINIREMOTE_NV_HEADERS=$env:GITHUB_WORKSPACE\out\nv-codec-headers\include"
@@ -135,7 +135,7 @@ jobs:
             Tee-Object -FilePath out/stage-smoke.log
 
       - name: Verify live H.264 PeerConnection pipe
-        if: matrix.variant == 'm0-rtc'
+        if: matrix.variant == 'full'
         timeout-minutes: 5
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -153,7 +153,7 @@ jobs:
           }
 
       - name: Verify H.264 RTP round trip and single PeerConnection keyframe
-        if: matrix.variant == 'm0-rtc'
+        if: matrix.variant == 'full'
         timeout-minutes: 5
         run: |
           $PSNativeCommandUseErrorActionPreference = $true

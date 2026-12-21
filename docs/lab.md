@@ -2,6 +2,26 @@
 
 验收以 [MVP 设计与验收](自建低延迟远程控制_MVP设计与验收.md) 第 9 节为准。每轮使用 `artifacts/<build-id>/<run-id>/` 保存命令、退出码、提交及工作区状态、系统、工具版本和原始输出。运行并达标记 `PASS`，执行后不达标记 `FAIL`，缺设备或必要证据记 `NOT_RUN`。
 
+## M1 macOS WebRTC 主控
+
+优先使用同一提交、同一架构的原生库，按 README 的 `macos-rtc` 步骤运行。Intel Mac 的 Actions 工作流 `macOS WebRTC` 使用固定提交和 `third_party/webrtc-m0/args.mac.gn` 构建。若要在本机从源码构建，准备足够的独立磁盘空间、与固定提交兼容的 Xcode/SDK 和 PATH 中的 depot_tools。从仓库根目录执行，`checkout` 指向新建的空目录：
+
+```sh
+checkout="$PWD/out/webrtc-mac"
+revision=$(sed -n 's/^libwebrtc=//p' third_party/versions.lock)
+mkdir -p "$checkout"
+pushd "$checkout"
+gclient config --name src https://webrtc.googlesource.com/src.git
+gclient sync --no-history --revision "src@$revision"
+popd
+python3 scripts/build-webrtc-m0.py "$checkout/src"
+cmake --preset macos-rtc -DMINIREMOTE_M0_RTC_DIR="$checkout/src/out/miniremote-m1-mac"
+cmake --build --preset macos-rtc --parallel 4
+ctest --preset macos-rtc --output-on-failure
+```
+
+`m1-video` 的 `authenticatedVideoAndStop` 在该预设使用真实 PeerConnection，通过本机 IPv4 回环检查授权后收到红、蓝两帧、被控端停止后清屏、重新连接收到新的红帧、主控主动断开清屏。也可运行同一构建下的 `remote-host.app --args --test-picture` 和 `remote-viewer.app` 观察动态测试图；macOS 不采集桌面。记录回环与 Windows → Mac 局域网实测的各自结果，均不能替代 Windows 双机验收。
+
 ## Windows 构建与 H.264 参数探针
 
 使用干净的 Windows x64 参考机以及 README 中的 Qt、OpenSSL、CMake 和 VS 2022 x64 工具链。在 `PATH` 中提供 Git、`depot_tools`、Python 3.9 或更高版本及 Ninja。同步会下载 WebRTC 和 Chromium 构建依赖。GN、Clang 和 WebRTC 构建用的 Ninja 版本由固定提交的 `DEPS` 指定。同步后查看 `src/build/vs_toolchain.py` 的 `SDK_VERSION`，安装对应 SDK 和 Debugging Tools for Windows，再在 VS x64 开发者终端运行构建。
@@ -36,16 +56,18 @@ GN 产出上游 `webrtc_lib_link_test.exe` 和供 CMake 导入的 H.264 探针 D
 
 ### 双端启动和暂存包检查
 
+M1 分支将带原生 WebRTC 的 Windows 构建从 `m0-rtc` 更名为 `full`。历史构建记录及已上传的压缩包沿用当时的名称。
+
 CTest 的 `m0-host-startup` 和 `m0-viewer-startup` 分别运行构建目录中的应用并传入 `--smoke-test`。使用临时身份目录和 Qt Quick 软件渲染，macOS 另用离屏平台。检查正常 QML 主窗口可见、会话就绪且空闲、未开启监听、合成图 JPEG 编解码和首次 Qt 换帧。Windows 还要求 OpenSSL 后端。被控端只配置测试图，不采集桌面。未换帧就退出或等待换帧超过 10 秒均失败。
 
-Windows Actions 的两个任务还从暂存包重复启动检查。使用 Python 直接启动程序，避免 CMake `execute_process` 在 Windows 上请求隐藏首个窗口，导致无法观察 Qt 换帧。用下面命令复测 `m0-rtc` 包；仅含客户端的包改用 `--variant clients`。
+Windows Actions 的两个任务还从暂存包重复启动检查。使用 Python 直接启动程序，避免 CMake `execute_process` 在 Windows 上请求隐藏首个窗口，导致无法观察 Qt 换帧。用下面命令复测 `full` 包；仅含客户端的包改用 `--variant clients`。
 
 ```powershell
-python -B tests/M0StageSmoke.py out/stage-m0/bin --variant m0-rtc
+python -B tests/M0StageSmoke.py out/stage-m0/bin --variant full
 if ($LASTEXITCODE -ne 0) { throw 'Staged startup failed' }
 ```
 
-脚本只在子进程环境中保留 Windows 系统目录的 `PATH`，清除 Qt 插件和 QML 导入路径，使用 Windows 平台插件。每个程序最多运行 20 秒。`m0-rtc` 还从包内运行 H.264 参数探针和 RTP 非法输入自检。查看测试归档的 `stage-smoke.log` 和 `ctest.xml`。这不替代干净真机的安装、双端连接、预览或 D3D11 验收。
+脚本只在子进程环境中保留 Windows 系统目录的 `PATH`，清除 Qt 插件和 QML 导入路径，使用 Windows 平台插件。每个程序最多运行 20 秒。`full` 还从包内运行 H.264 参数探针和 RTP 非法输入自检。查看测试归档的 `stage-smoke.log` 和 `ctest.xml`。这不替代干净真机的安装、双端连接、预览或 D3D11 验收。
 
 ## Windows 桌面自测（无游戏）
 
@@ -68,7 +90,7 @@ python -B .\scripts\run-desktop-m0.py .\artifacts\m0-win-local\desktop-001
 | 1080p120 本机合成回环 | PASS：`848e4d9` 的 `nvidia-003/004/005`，75/240/60 Hz 各三项，120 帧哈希和 GPU 交接完整。240 Hz 的逐帧编码首秒 Qt 换帧 118 次，发送到换帧 p95 76.31 ms。 |
 | 1080p60、720p30 编解码和 RTP 负载 | PASS：`tiers-001`，两档各 120 帧哈希相同；旧包没有验证对应档位的 PeerConnection 节奏与呈现。 |
 | 桌面采集与输入 | PASS：`desktop-004`，`848e4d9` 探针加 V4 脚本，六项通过。10.003 秒内采集 941 次桌面更新，右拖 133 像素，中断无残留。 |
-| 三档发送配置回读、新增两档完整实时回环 | NOT_RUN：2026-12-21 远程连接已断开，RTX 4060 笔记本已归还，未执行计划中的 `nvidia-006`。待重新具备 Windows NVIDIA 真机条件后，用新版 `m0-rtc` 包按下方 `--all-tiers` 命令补测。 |
+| 三档发送配置回读、新增两档完整实时回环 | NOT_RUN：2026-12-21 远程连接已断开，RTX 4060 笔记本已归还，未执行计划中的 `nvidia-006`。待重新具备 Windows NVIDIA 真机条件后，用新版 `full` 包按下方 `--all-tiers` 命令补测。 |
 | 现场验收 | NOT_RUN：第二台 Windows 设备 GPU/Qt 互操作、真实游戏 DXGI 与游戏内键鼠响应、实际屏幕呈现帧率。仍需补齐两端环境、工具链及游戏场景记录。 |
 
 ## Windows DXGI 采集探针
@@ -152,15 +174,15 @@ $LASTEXITCODE | Set-Content "$run\exit-code.txt"
 
 ## H.264 PeerConnection 双端回环
 
-Windows Actions 的 `m0-rtc` 任务另用暂存包运行上节的进程内 RTP 正常码流测试和下方的单 IDR 回环。查看测试归档的 `rtp-roundtrip/`（120 帧、FU-A 与 STAP-A、负载上限和解码哈希）及 `peer-idr/`（协商、SRTP 套件及单帧解码哈希）。两者均使用软件编解码。
+Windows Actions 的 `full` 任务另用暂存包运行上节的进程内 RTP 正常码流测试和下方的单 IDR 回环。查看测试归档的 `rtp-roundtrip/`（120 帧、FU-A 与 STAP-A、负载上限和解码哈希）及 `peer-idr/`（协商、SRTP 套件及单帧解码哈希）。两者均使用软件编解码。
 
-Windows Actions 的 `m0-rtc` 任务在 CTest 之后使用固定 SHA-256 的 `imageio-ffmpeg==0.6.0` Windows x64 包做软件回环。测试专用的 Qt 管道探针启动暂存包里的 PeerConnection 探针，逐帧读取 `--live` 输出。可从仓库根目录用带 libx264 和 trace_headers 的 FFmpeg 复现：
+Windows Actions 的 `full` 任务在 CTest 之后使用固定 SHA-256 的 `imageio-ffmpeg==0.6.0` Windows x64 包做软件回环。测试专用的 Qt 管道探针启动暂存包里的 PeerConnection 探针，逐帧读取 `--live` 输出。可从仓库根目录用带 libx264 和 trace_headers 的 FFmpeg 复现：
 
 ```powershell
 python -B scripts/check-h264-rtp-m0.py --peer-stream --pipe-probe out/build/windows-release/m0-live-pipe-probe.exe out/stage/bin/remote-m0-h264-peer-probe.exe artifacts/m0-win-local/live-pipe-001
 ```
 
-除连续流原有检查外，管道中的 120 个访问单元必须逐帧与接收文件相同，时间戳与接收统计一致。Windows 还要求首帧读完早于 WebRTC 末帧接收。查看 `tests-windows-x64-m0-rtc` 归档的 `live-pipe/peer-stats.json`、`peer-probe.log` 和 `metrics.json`。本项只验证软件回环及管道，不计为 NVDEC 或显示实测。
+除连续流原有检查外，管道中的 120 个访问单元必须逐帧与接收文件相同，时间戳与接收统计一致。Windows 还要求首帧读完早于 WebRTC 末帧接收。查看 `tests-windows-x64-full` 归档的 `live-pipe/peer-stats.json`、`peer-probe.log` 和 `metrics.json`。本项只验证软件回环及管道，不计为 NVDEC 或显示实测。
 
 按前面的 Windows 步骤重建固定提交的 WebRTC 和暂存包。以下用例在同一进程内创建两个 `PeerConnection`，通过 `127.0.0.1` 上的 UDP 套接字建立 ICE 和 DTLS-SRTP 连接，无需信令服务器、STUN 或 TURN。
 
@@ -239,7 +261,7 @@ $LASTEXITCODE | Set-Content "$run\display-exit-code.txt"
 
 ### 一次运行三项硬件回环
 
-从 Actions 下载并解压 `miniRemote-windows-x64-m0-rtc`，不要用 `clients` 包。在可见的 Windows NVIDIA 桌面上打开 PowerShell，切到包含 `bin` 和 `scripts` 的解压目录。需要 Python 3.9+、`nvidia-smi` 和支持 `h264_nvenc`、CUDA 硬解、`h264_metadata`、`trace_headers`、`framehash` 的 FFmpeg，无需安装 Qt 或编译器。可用 `--ffmpeg C:\tools\ffmpeg.exe` 指定程序。建议使用主显示器 1080p、144 Hz 或以上，保持全屏窗口可见。
+从 Actions 下载并解压 `miniRemote-windows-x64-full`，不要用 `clients` 包。在可见的 Windows NVIDIA 桌面上打开 PowerShell，切到包含 `bin` 和 `scripts` 的解压目录。需要 Python 3.9+、`nvidia-smi` 和支持 `h264_nvenc`、CUDA 硬解、`h264_metadata`、`trace_headers`、`framehash` 的 FFmpeg，无需安装 Qt 或编译器。可用 `--ffmpeg C:\tools\ffmpeg.exe` 指定程序。建议使用主显示器 1080p、144 Hz 或以上，保持全屏窗口可见。
 
 ```powershell
 python -B .\scripts\run-nvidia-m0.py .\artifacts\m0-win-local\nvidia-001
@@ -260,7 +282,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Check manifest.json and the failing step log' 
 
 ### PeerConnection 实时收帧 → NVDEC → Qt
 
-在可见的 Windows NVIDIA 桌面上使用同一版 `m0-rtc` 安装包，确保纹理探针与 `remote-m0-h264-peer-probe.exe` 在同一目录。按下方 NVIDIA 回环要求准备 FFmpeg 和驱动记录。从仓库根目录运行，使用新目录：
+在可见的 Windows NVIDIA 桌面上使用同一版 `full` 安装包，确保纹理探针与 `remote-m0-h264-peer-probe.exe` 在同一目录。按下方 NVIDIA 回环要求准备 FFmpeg 和驱动记录。从仓库根目录运行，使用新目录：
 
 ```powershell
 $run = '.\artifacts\m0-win-local\windows-nvidia-live-001'
@@ -272,7 +294,7 @@ if ($result -ne 0) { throw 'Live PeerConnection probe failed' }
 
 发送端使用 NVENC 预编码的一秒合成流。纹理初始化后启动本机 PeerConnection 回环，接收回调记录压缩帧和 RTP 时间戳，信令线程逐帧通过子进程标准输出管道交接，Qt 按接收顺序送入 NVDEC，不等重组文件写完。Qt 待解码队列最多 8 帧，满时以 `live_queue_full` 失败；单帧至多 2 MiB，总码流至多 8 MiB。按 Esc 或超时退出会停止子进程。
 
-**三档实时回环**：使用同时更新了原生 PeerConnection、Qt 探针和脚本的 Windows `m0-rtc` 包，从解压根目录执行：
+**三档实时回环**：使用同时更新了原生 PeerConnection、Qt 探针和脚本的 Windows `full` 包，从解压根目录执行：
 
 ```powershell
 python -B .\scripts\run-nvidia-m0.py .\artifacts\m0-win-local\nvidia-006 --all-tiers --ffmpeg D:\miniRemote\ffmpeg.exe
@@ -304,11 +326,11 @@ if ($result -ne 0) { throw 'Incremental NVENC loopback failed' }
 
 向 Qt 转发首个接收帧前，探针必须确认末帧文件尚未发布。检查 `nvdec-live.json` 中的 `peer_stats.first_receive_before_final_source=true`，且 `0 < first_source_read_us < first_forward_check_us < last_source_read_us`。三者从探针开始等帧起算，分别记录首帧读入并解析完成、首次转发前检查、末帧读入并解析完成的时刻。它们包含文件交接和发送调度，不能当作 NVENC 耗时或实际显示帧率。本项不验证 DXGI 直送编码器或跨机传输。
 
-无显卡时，在上文的 `--peer-stream --pipe-probe` 命令中追加 `--encode-live` 并更换输出目录。Windows Actions 的 `m0-rtc` 任务用 libx264 跑这一项，在 `encode-live/peer-stats.json` 顶层检查相同字段，另保留 `live-pipe/` 预编码回归结果。
+无显卡时，在上文的 `--peer-stream --pipe-probe` 命令中追加 `--encode-live` 并更换输出目录。Windows Actions 的 `full` 任务用 libx264 跑这一项，在 `encode-live/peer-stats.json` 顶层检查相同字段，另保留 `live-pipe/` 预编码回归结果。
 
 ### NVDEC → CUDA → D3D11 → Qt 文件回放
 
-使用 `miniRemote-windows-x64-m0-rtc` 包。只有 Actions 的 `m0-rtc` 任务取 `FFmpeg/nv-codec-headers` 标签 `n12.2.72.0` 的头文件，通过 `MINIREMOTE_NV_HEADERS` 指向其 `include` 目录。编译不需要 CUDA Toolkit；运行时从系统目录加载 NVIDIA 驱动，Qt 必须使用同一块 NVIDIA 显卡。`clients` 包继续提供合成纹理模式。Windows CTest 检查帮助和非法输入，不需要显卡。
+使用 `miniRemote-windows-x64-full` 包。只有 Actions 的 `full` 任务取 `FFmpeg/nv-codec-headers` 标签 `n12.2.72.0` 的头文件，通过 `MINIREMOTE_NV_HEADERS` 指向其 `include` 目录。编译不需要 CUDA Toolkit；运行时从系统目录加载 NVIDIA 驱动，Qt 必须使用同一块 NVIDIA 显卡。`clients` 包继续提供合成纹理模式。Windows CTest 检查帮助和非法输入，不需要显卡。
 
 在可见的 Windows 桌面上，可给下方 NVIDIA RTP 回环或上文 `--peer-stream --nvidia` 命令追加 `--texture-probe .\out\stage-m0\bin\remote-m0-texture-probe.exe`。脚本在解码哈希一致、重组流通过 I/P 切片检查后启动回放，要求进程正常退出、120 次 RGBA 拷贝和交接、完整有序的帧号与递增的 QPC 时间戳。脚本按首秒窗口复核 Qt 换帧数，写入 `metrics.json` 的 `unique_qt_swaps`，保留 `nvdec-texture.json` 和 `nvdec-stderr.log`。
 

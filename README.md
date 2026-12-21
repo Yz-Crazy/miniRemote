@@ -2,7 +2,7 @@
 
 当前是局域网只读预览开发版。`remote-host` 和 `remote-viewer` 是独立的 Qt Quick 应用。主控端使用被控端的 9 位固定设备 ID 和有效验证码，在本机或同一 IPv4 子网发起 WSS 连接。验证码验证通过即授权本次连接，一个实例同时接受一个会话。远程协助开关默认关闭，监听地址默认选择 `127.0.0.1`。
 
-正式里程碑见 [MVP 设计与验收](docs/自建低延迟远程控制_MVP设计与验收.md)。Windows 的 `m0-rtc` 构建接入 M1 WebRTC 软件视频；普通 `clients` 包和 macOS 开发版仍使用 WSS 上的 JPEG。两端须使用相同版本和构建类型。系统声音和远程键鼠尚未接入。
+正式里程碑见 [MVP 设计与验收](docs/自建低延迟远程控制_MVP设计与验收.md)。Windows 的 `full` 和 macOS 的 `macos-rtc` 使用原生 WebRTC VP8 视频；Windows `clients` 和 `macos-dev` 使用 WSS 上的 JPEG。两端须使用相同版本和视频协议。系统声音和远程键鼠尚未接入。
 
 ## 构建与运行
 
@@ -17,6 +17,19 @@ open out/build/macos-dev/remote-viewer.app
 ```
 
 macOS 被控端加 `--test-picture` 时共享带帧号的动态测试图。默认仅建立连接，macOS 桌面采集尚未接入。应用应从已退出的状态按上述方式启动，避免复用原来的进程。
+
+### macOS 主控接收 Windows WebRTC 视频
+
+Intel Mac 从同一提交的 Actions「macOS WebRTC」下载 `miniRemote-macos-x64-rtc`，将压缩包中的动态库和版本文件解压到仓库的 `out/rtc-mac/`。这是原生库，仍需本机的 Qt、OpenSSL 和 CMake。也可按[实验手册](docs/lab.md)在本机编译依赖。
+
+```sh
+cmake --preset macos-rtc
+cmake --build --preset macos-rtc --parallel 4
+ctest --preset macos-rtc --output-on-failure
+open out/build/macos-rtc/remote-viewer.app
+```
+
+在 Windows `full` 包运行 `bin\remote-host.exe --test-picture`，选择与 Mac 同子网的 IPv4 地址并打开远程协助。Mac 用设备 ID 和验证码连接，确认状态为“WebRTC 视频已连接”、帧号持续变化，结束会话后画面清空。再去掉 `--test-picture` 重启 Windows 被控端测试主屏幕。两端允许本地网络通信，视频使用 UDP。协议不匹配时连接会结束，不会自动切换到 JPEG。
 
 ### Windows 原生构建（待实机验证）
 
@@ -37,11 +50,13 @@ M0 的固定版本 WebRTC 构建入口、Qt 探针和验收步骤见 [实验手�
 
 ### M1 集显 Windows 视频联测
 
-从 Windows Release 下载本次代码构建的 `miniRemote-windows-x64-m0-rtc`，两端解压同一包。工作流自动构建推送到 main 的代码，其他分支可从 Run workflow 选择分支手动运行。本地编译按实验手册传入重新构建的 `MINIREMOTE_M0_RTC_DIR`；旧版 DLL 不提供视频接口。
+从 Windows Release 下载本次代码构建的 `miniRemote-windows-x64-full`，两端解压同一包。工作流自动构建推送到 main 的代码，其他分支可从 Run workflow 选择分支手动运行。本地编译按实验手册传入重新构建的 `MINIREMOTE_M0_RTC_DIR`；旧版 DLL 不提供视频接口。
 
 在包根目录先运行 `.\bin\remote-host.exe --test-picture` 和 `.\bin\remote-viewer.exe`，按下节连接。确认显示“WebRTC 视频已连接”、测试图帧号持续变化，本地结束后清屏。退出被控端后去掉 `--test-picture` 再启动，验证主屏共享。双机联测时在可信的本地网络为两个应用允许 UDP 通信，记录两端构建号、环境、连接方式、画面和断开结果。
 
-软件路径使用 Qt 主屏采集，等比限制在 1280×720 内，采集间隔 34 ms。WebRTC 使用 VP8 软件编解码，无需 NVIDIA 或外部 FFmpeg。配对后通过 WSS 交换签名的完整 SDP（含 DTLS 指纹和 ICE 候选），每端仅接受与 WSS 对端 IPv4 一致的单个 UDP host 候选，协商失败结束会话。此路径用于验证传输和呈现，不计入 H.264 硬编硬解、DXGI 或 1080p60 验收。
+`full` 被控端在 WebRTC 就绪后才通过 DXGI 采集主屏幕。后台采集线程按 34 ms 间隔取最新画面，读回 CPU，等比限制在 1280×720 内，用 VP8 软件编解码，无需 NVIDIA 或外部 FFmpeg。桌面静止时复用本次连接的最近一帧。切换显示模式导致采集失效时会结束会话，待显示器稳定后重新连接。此路径用于集显联测，不计入 NVIDIA 硬编硬解或 1080p60 验收。
+
+配对后通过 WSS 交换签名的完整 SDP（含 DTLS 指纹和 ICE 候选），每端仅接受与 WSS 对端 IPv4 一致的单个 UDP host 候选，协商失败结束会话。双机测试时，在被控端切换窗口、静止 10 秒再恢复操作，检查主控画面保持并更新。断开后更换屏幕内容并重新连接，确认清屏且不会重现上一轮画面。
 
 CTest 的 `m1-video` 在 Windows RTC 构建使用真实 PeerConnection，在其他构建使用视频替身；两种构建均经过本机 WSS 认证，检查画面变化、结束清屏、签名绑定和版本不兼容。
 

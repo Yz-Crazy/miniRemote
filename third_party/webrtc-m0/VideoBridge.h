@@ -2,7 +2,9 @@
 
 #include <cstdint>
 
-#ifdef MINIREMOTE_M0_RTC_EXPORTS
+#if !defined(_WIN32)
+#define MINIREMOTE_VIDEO_API __attribute__((visibility("default")))
+#elif defined(MINIREMOTE_M0_RTC_EXPORTS)
 #define MINIREMOTE_VIDEO_API __declspec(dllexport)
 #else
 #define MINIREMOTE_VIDEO_API __declspec(dllimport)

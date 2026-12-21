@@ -12,6 +12,7 @@ namespace {
 class TestPeer final : public VideoPeer {
 public:
     explicit TestPeer(bool sender) : sending(sender) {}
+    ~TestPeer() override { latest = {}; }
 
     State poll(QByteArray &description) override
     {
@@ -105,6 +106,71 @@ private slots:
         QVERIFY(!viewer.previewAvailable());
         QTest::qWait(150);
         QCOMPARE(captures, stopped);
+        QVERIFY(host.startListening(0));
+        blue = false;
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY_WITH_TIMEOUT(viewer.hasPreviewFrame() || viewer.state() == Session::Idle, 15000);
+        QVERIFY2(viewer.hasPreviewFrame(), qPrintable(host.status() + " / " + viewer.status()));
+        QVERIFY(viewer.previewFrame().pixelColor(50, 50).red() > 200);
+        viewer.disconnectPeer();
+        QCOMPARE(viewer.state(), Session::Idle);
+        QVERIFY(!viewer.hasPreviewFrame());
+        QVERIFY(!viewer.previewAvailable());
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QVERIFY(!host.previewRequested());
+    }
+
+    void captureFailureReleasesSourceBeforeReconnect()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(TestPeer::create);
+        viewer.setVideoFactory(TestPeer::create);
+        int opened = 0;
+        int reads = 0;
+        bool fail = false;
+        std::weak_ptr<int> active;
+        PreviewSource source(host, [&]() -> PreviewSource::Stream {
+            auto generation = std::make_shared<int>(++opened);
+            active = generation;
+            return [&, generation](QString &error) {
+                ++reads;
+                if (fail) {
+                    error = "capture_error";
+                    return QImage{};
+                }
+                QImage frame(32, 24, QImage::Format_RGB32);
+                frame.fill(*generation == 1 ? Qt::red : Qt::blue);
+                return frame;
+            };
+        });
+        QVERIFY(host.startListening(0));
+        QCOMPARE(opened, 0);
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY(viewer.hasPreviewFrame());
+        QCOMPARE(viewer.previewFrame().pixelColor(0, 0), QColor(Qt::red));
+        QCOMPARE(opened, 1);
+        QVERIFY(!active.expired());
+        fail = true;
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QCOMPARE(host.status(), QStringLiteral("capture_error"));
+        QVERIFY(active.expired());
+        const int stopped = reads;
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(!viewer.hasPreviewFrame());
+        QTest::qWait(100);
+        QCOMPARE(reads, stopped);
+        fail = false;
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY(viewer.hasPreviewFrame());
+        QCOMPARE(opened, 2);
+        QCOMPARE(viewer.previewFrame().pixelColor(0, 0), QColor(Qt::blue));
+        host.stopListening();
+        QVERIFY(active.expired());
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(!viewer.hasPreviewFrame());
     }
 
     void mismatchedTransportDoesNotCapture_data()

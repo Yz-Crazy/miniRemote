@@ -110,6 +110,7 @@ Session::Session(Role role, const QString &directory, QObject *parent, int refre
 
 Session::~Session()
 {
+    emit stopCapture();
     if (socket_) {
         QObject::disconnect(socket_, nullptr, this, nullptr);
         socket_->abort();
@@ -751,6 +752,12 @@ void Session::submitVideo(const QImage &image)
         finish(tr("无法提交视频画面。"), "close");
 }
 
+void Session::captureFailed(const QString &reason)
+{
+    if (role_ == Host && previewRequested())
+        finish(reason, "close");
+}
+
 void Session::clearPreviewFrame()
 {
     previewFrameTimer_.stop();
@@ -915,6 +922,7 @@ void Session::finish(const QString &status, const QString &peerMessage)
     previewInFlight_ = false;
     previewRequested_ = false;
     previewAvailable_ = false;
+    emit stopCapture();
     videoTimer_.stop();
     videoReady_ = false;
     localDescriptionSent_ = false;

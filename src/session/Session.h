@@ -70,6 +70,7 @@ public:
     void setVideoFactory(VideoPeer::Factory factory);
     bool usesVideo() const { return videoFactory_ != nullptr; }
     void submitVideo(const QImage &image);
+    void captureFailed(const QString &reason);
 
     bool startListening(int port);
     Q_INVOKABLE void startListening() { startListening(47821); }
@@ -84,6 +85,7 @@ public:
     Q_INVOKABLE void disconnectPeer();
 
 signals:
+    void stopCapture();
     void changed();
     void previewFrameChanged();
 

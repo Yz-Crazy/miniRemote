@@ -94,7 +94,7 @@ def main():
     parser = argparse.ArgumentParser(description="Run M0 NVIDIA replay and live loopbacks on a visible Windows desktop")
     parser.add_argument("run_dir", type=Path, help="New evidence directory")
     parser.add_argument("--bin-dir", type=Path, default=Path(__file__).resolve().parents[1] / "bin",
-                        help="Extracted m0-rtc bin directory")
+                        help="Extracted full bin directory")
     parser.add_argument("--ffmpeg", default="ffmpeg", help="FFmpeg executable with NVENC and CUDA support")
     parser.add_argument("--all-tiers", action="store_true", help="Also run 1080p60 and 720p30 live encoding")
     args = parser.parse_args()

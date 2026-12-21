@@ -41,15 +41,16 @@ def build(source):
     if subprocess.check_output(["git", "status", "--porcelain", "-uno"], cwd=source, text=True):
         raise ValueError("Build from a WebRTC checkout with clean tracked files")
 
-    gn = source / "buildtools/win/gn.exe"
-    ninja = source / "third_party/ninja/ninja.exe"
+    mac = sys.platform == "darwin"
+    gn = source / ("buildtools/mac/gn" if mac else "buildtools/win/gn.exe")
+    ninja = source / "third_party/ninja" / ("ninja" if mac else "ninja.exe")
     if not ninja.is_file():
-        ninja = source / "third_party/ninja/cipd/ninja.exe"
+        ninja = ninja.parent / "cipd" / ninja.name
     for tool in (gn, ninja):
         if not tool.is_file():
             raise ValueError(f"Missing {tool}; run gclient sync with hooks")
 
-    output = source / "out/miniremote-m0-win-x64"
+    output = source / ("out/miniremote-m1-mac" if mac else "out/miniremote-m0-win-x64")
     output.mkdir(parents=True, exist_ok=True)
     stamp = output / "miniremote-webrtc-revision.txt"
     stamp.unlink(missing_ok=True)
@@ -57,13 +58,18 @@ def build(source):
     inputs = project / "third_party/webrtc-m0"
     overlay = "out/miniremote_m0_source"
     shutil.copytree(inputs, source / overlay, dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns("args.gn"))
-    shutil.copyfile(inputs / "args.gn", output / "args.gn")
-    tool_env = dict(os.environ, DEPOT_TOOLS_WIN_TOOLCHAIN="0")
+                    ignore=shutil.ignore_patterns("args*.gn"))
+    shutil.copyfile(inputs / ("args.mac.gn" if mac else "args.gn"), output / "args.gn")
+    tool_env = os.environ.copy()
+    if not mac:
+        tool_env["DEPOT_TOOLS_WIN_TOOLCHAIN"] = "0"
     generate(gn, source, output, overlay, tool_env)
-    subprocess.run([str(ninja), "-C", str(output), "m0"], cwd=source, env=tool_env, check=True)
-    for name in ("miniremote_m0_rtc.dll", "miniremote_m0_rtc.dll.lib", "webrtc_lib_link_test.exe",
-                 "remote-m0-h264-peer-probe.exe"):
+    target = "miniremote_m0_rtc" if mac else "m0"
+    subprocess.run([str(ninja), "-C", str(output), target], cwd=source, env=tool_env, check=True)
+    expected = ("libminiremote_m0_rtc.dylib",) if mac else (
+        "miniremote_m0_rtc.dll", "miniremote_m0_rtc.dll.lib", "webrtc_lib_link_test.exe",
+        "remote-m0-h264-peer-probe.exe")
+    for name in expected:
         if not (output / name).is_file():
             raise ValueError(f"Missing expected GN output: {name}")
     stamp.write_text(revision + "\n", encoding="utf-8")
@@ -71,11 +77,11 @@ def build(source):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Build the locked native WebRTC M0 targets")
+    parser = argparse.ArgumentParser(description="Build pinned WebRTC video and Windows M0 probes")
     parser.add_argument("source", type=Path, help="Path to the WebRTC checkout's src directory")
     args = parser.parse_args()
-    if sys.platform != "win32":
-        parser.exit(2, "This build entry point requires Windows x64.\n")
+    if sys.platform not in ("win32", "darwin"):
+        parser.exit(2, "This build entry point requires Windows x64 or macOS.\n")
     try:
         build(args.source.resolve())
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

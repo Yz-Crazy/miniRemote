@@ -86,7 +86,7 @@ int main(int argc, char *argv[])
 #ifdef MINIREMOTE_WEBRTC_VIDEO
     session.setVideoFactory(remote::createVideoPeer);
 #endif
-    remote::PreviewSource::Capture capture;
+    remote::PreviewSource::OpenStream capture;
     QString previewDescription;
     if (mode == remote::Session::Host)
         capture = remote::PreviewSource::forHost(smoke || app.arguments().contains("--test-picture"), previewDescription);

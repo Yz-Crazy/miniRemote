@@ -23,7 +23,9 @@
 #include "rtc_base/ip_address.h"
 #include "rtc_base/ssl_adapter.h"
 #include "rtc_base/thread.h"
+#ifdef WEBRTC_WIN
 #include "rtc_base/win32_socket_init.h"
+#endif
 #include "third_party/libyuv/include/libyuv.h"
 
 #include <memory>
@@ -242,7 +244,9 @@ struct RemoteVideo {
     const bool sending;
     const webrtc::IPAddress localIp;
     const webrtc::IPAddress peerIp;
+#ifdef WEBRTC_WIN
     webrtc::WinsockInitializer winsock;
+#endif
     std::unique_ptr<webrtc::Thread> signaling = webrtc::Thread::Create();
     std::unique_ptr<webrtc::Thread> network = webrtc::Thread::CreateWithSocketServer();
     Observer observer;
@@ -261,7 +265,11 @@ struct RemoteVideo {
 RemoteVideo *remoteVideoCreate(bool sending, uint32_t localIp, uint32_t peerIp)
 {
     auto video = std::make_unique<RemoteVideo>(sending, localIp, peerIp);
-    if (video->winsock.error() || !video->network->Start() || !video->signaling->Start() || !webrtc::InitializeSSL())
+#ifdef WEBRTC_WIN
+    if (video->winsock.error())
+        return nullptr;
+#endif
+    if (!video->network->Start() || !video->signaling->Start() || !webrtc::InitializeSSL())
         return nullptr;
     if (!video->signaling->BlockingCall([&] { return video->initialize(); })) {
         remoteVideoDestroy(video.release());
