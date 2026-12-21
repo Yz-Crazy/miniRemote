@@ -213,6 +213,27 @@ $LASTEXITCODE | Set-Content "$run\display-exit-code.txt"
 
 ## NVIDIA 真机验收
 
+### 一次运行三项硬件回环
+
+从 Actions 下载并解压 `miniRemote-windows-x64-m0-rtc`，不要用 `clients` 包。在可见的 Windows NVIDIA 桌面上打开 PowerShell，切到包含 `bin` 和 `scripts` 的解压目录。需要 Python 3.9+、`nvidia-smi` 和支持 `h264_nvenc`、CUDA 硬解、`h264_metadata`、`trace_headers`、`framehash` 的 FFmpeg，无需安装 Qt 或编译器。可用 `--ffmpeg C:\tools\ffmpeg.exe` 指定程序。建议使用主显示器 1080p、144 Hz 或以上，保持全屏窗口可见。
+
+```powershell
+python -B .\scripts\run-nvidia-m0.py .\artifacts\m0-win-local\nvidia-001
+if ($LASTEXITCODE -ne 0) { throw 'Check manifest.json and the failing step log' }
+```
+
+第 18 次构建尚未附带脚本。可从当前源码根目录运行同一命令并追加 `--bin-dir C:\miniRemote\bin` 指向已解压的探针。旧包缺少版本文件时用纹理探针 SHA-256 作为构建标识，另记下载的构建号。每次使用新目录，不覆盖历史结果。
+
+按顺序运行下列本机合成流检查，不采集桌面、不发送输入。按 Esc 中止当前全屏探针，失败后停止后续检查。缺少工具或探针时不启动测试；检查根目录的 `manifest.json`、`gpu-driver.txt`、`ffmpeg-version.txt` 和各项同名日志。每项子目录保留原始码流、解码哈希、帧号、探针报告和 `metrics.json`。
+
+| 子目录 | 检查内容 |
+| --- | --- |
+| `rtp-replay` | NVENC → 进程内 RTP → NVDEC 文件回放与 Qt 纹理交接 |
+| `live` | 预编码 → PeerConnection 实时接收 → NVDEC → Qt |
+| `encode-live` | 逐帧 NVENC 编码，与 PeerConnection 接收和 GPU 交接重叠 |
+
+`PASS` 仅表示功能检查通过。逐项核对 `adapter`、`decode_adapter`、`screen_hz`、独立解码吞吐 `decode_fps` 和首秒 Qt 换帧次数 `unique_qt_swaps`。这些值都不是实际显示帧率，`display_fps_status` 保持 `NOT_RUN`，需按拍屏步骤另测。多显卡时还需核对 FFmpeg 使用的设备 0。以下分项命令供单独复测。
+
 ### PeerConnection 实时收帧 → NVDEC → Qt
 
 在可见的 Windows NVIDIA 桌面上使用同一版 `m0-rtc` 安装包，确保纹理探针与 `remote-m0-h264-peer-probe.exe` 在同一目录。按下方 NVIDIA 回环要求准备 FFmpeg 和驱动记录。从仓库根目录运行，使用新目录：
@@ -321,3 +342,5 @@ if (Test-Path $run) {
 2026-12-18 的 macOS 构建、CTest、双端探针对象编译、合成流分帧和进程内 RTP 软件回环为 `PASS`。连续双端校验脚本仅以替身验证，未链接运行完整 `PeerConnection`。双端探针记录见 `artifacts/m0-dev-63f3610/peer-stream-macos-20261218/manifest.json`，早期合成 H.264 基线见 `artifacts/m0-dev-9059bc8/h264-macos-20261214/manifest.json`。
 
 同日，纹理轮换与换帧计数单测、拍屏分析单测、C++ 合成标记经 FFmpeg 缩放再由 Python 解码的交叉验证为 `PASS`，记录见 `artifacts/m0-dev-23b578e/texture-macos-20261218/manifest.json`。这些结果不含真实拍屏。Windows 构建与暂存包启动、双端 RTC、NVIDIA 编解码、Qt GPU 呈现、相机实测和游戏采集与输入均为 `NOT_RUN`。
+
+Windows Release 第 18 次构建（`b05c3af`，Actions run `50735883867`）的 `clients` 和 `m0-rtc` 分别通过 12/12、16/16 项 CTest，两个暂存包均通过独立启动检查。`m0-rtc` 的进程内 RTP、预编码及逐帧编码的 PeerConnection 管道各有 120 帧解码哈希一致，单 IDR 回环 1 帧一致。该次为 Windows CI 软件回环，不包含 NVIDIA 真机或显示帧率验收。

@@ -114,6 +114,7 @@ jobs:
           cmake --preset windows-release @options
           cmake --build --preset windows-release --parallel 4
           cmake --install out/build/windows-release --config Release --prefix out/stage
+          $env:GITHUB_SHA | Set-Content -Encoding ascii out/stage/bin/miniremote-revision.txt
           Get-Item out/stage/bin/remote-host.exe, out/stage/bin/remote-viewer.exe, out/stage/bin/libcrypto-3-x64.dll, out/stage/bin/libssl-3-x64.dll
 
       - name: Upload Windows package
@@ -143,8 +144,10 @@ jobs:
           python -m pip install --no-deps --only-binary=:all: --require-hashes --target out/ffmpeg -r out/ffmpeg-requirements.txt
           $ffmpeg = (Get-Item out/ffmpeg/imageio_ffmpeg/binaries/ffmpeg*.exe).FullName
           & $ffmpeg -version
-          python -B scripts/check-h264-rtp-m0.py --peer-stream --ffmpeg $ffmpeg --pipe-probe out/build/windows-release/m0-live-pipe-probe.exe out/stage/bin/remote-m0-h264-peer-probe.exe out/live-pipe
-          python -B scripts/check-h264-rtp-m0.py --peer-stream --encode-live --ffmpeg $ffmpeg --pipe-probe out/build/windows-release/m0-live-pipe-probe.exe out/stage/bin/remote-m0-h264-peer-probe.exe out/encode-live
+          python -B out/stage/scripts/run-nvidia-m0.py --help
+          python -B out/stage/scripts/check-display-m0.py --help
+          python -B out/stage/scripts/check-h264-rtp-m0.py --peer-stream --ffmpeg $ffmpeg --pipe-probe out/build/windows-release/m0-live-pipe-probe.exe out/stage/bin/remote-m0-h264-peer-probe.exe out/live-pipe
+          python -B out/stage/scripts/check-h264-rtp-m0.py --peer-stream --encode-live --ffmpeg $ffmpeg --pipe-probe out/build/windows-release/m0-live-pipe-probe.exe out/stage/bin/remote-m0-h264-peer-probe.exe out/encode-live
 
       - name: Verify H.264 RTP round trip and single PeerConnection keyframe
         if: matrix.variant == 'm0-rtc'
@@ -152,8 +155,8 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $ffmpeg = (Get-Item out/ffmpeg/imageio_ffmpeg/binaries/ffmpeg*.exe).FullName
-          python -B scripts/check-h264-rtp-m0.py --ffmpeg $ffmpeg out/stage/bin/remote-m0-h264-rtp-probe.exe out/rtp-roundtrip
-          python -B scripts/check-h264-rtp-m0.py --peer-connection --ffmpeg $ffmpeg out/stage/bin/remote-m0-h264-peer-probe.exe out/peer-idr
+          python -B out/stage/scripts/check-h264-rtp-m0.py --ffmpeg $ffmpeg out/stage/bin/remote-m0-h264-rtp-probe.exe out/rtp-roundtrip
+          python -B out/stage/scripts/check-h264-rtp-m0.py --peer-connection --ffmpeg $ffmpeg out/stage/bin/remote-m0-h264-peer-probe.exe out/peer-idr
 
       - name: Upload test results
         if: always()

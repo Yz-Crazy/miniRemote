@@ -170,6 +170,11 @@ if(MINIREMOTE_M0_RTC_DIR)
     endif()
     if(EXISTS "${rtc_peer_probe}")
         install(PROGRAMS "${rtc_peer_probe}" DESTINATION bin)
+        if(MINIREMOTE_NV_HEADERS)
+            install(FILES "${rtc_revision_file}" DESTINATION bin)
+            install(FILES scripts/run-nvidia-m0.py scripts/check-h264-rtp-m0.py scripts/m0_markers.py
+                scripts/check-display-m0.py DESTINATION scripts)
+        endif()
         if(BUILD_TESTING)
             add_test(NAME m0-h264-peer-probe-help COMMAND "${rtc_peer_probe}" --help)
             set_tests_properties(m0-h264-peer-probe-help PROPERTIES TIMEOUT 10)
@@ -195,6 +200,9 @@ if(BUILD_TESTING)
         add_test(NAME m0-h264-peer-verifier COMMAND Python3::Interpreter -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/M0H264PeerVerifierTest.py")
         set_tests_properties(m0-h264-peer-verifier PROPERTIES TIMEOUT 10)
+        add_test(NAME m0-nvidia-suite COMMAND Python3::Interpreter -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/M0NvidiaSuiteTest.py")
+        set_tests_properties(m0-nvidia-suite PROPERTIES TIMEOUT 10)
         add_test(NAME m0-display-verifier COMMAND Python3::Interpreter -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/M0DisplayTest.py")
         set_tests_properties(m0-display-verifier PROPERTIES TIMEOUT 10)
