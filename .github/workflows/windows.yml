@@ -137,6 +137,7 @@ jobs:
           $ffmpeg = (Get-Item out/ffmpeg/imageio_ffmpeg/binaries/ffmpeg*.exe).FullName
           & $ffmpeg -version
           python -B scripts/check-h264-rtp-m0.py --peer-stream --ffmpeg $ffmpeg --pipe-probe out/build/windows-release/m0-live-pipe-probe.exe out/stage/bin/remote-m0-h264-peer-probe.exe out/live-pipe
+          python -B scripts/check-h264-rtp-m0.py --peer-stream --encode-live --ffmpeg $ffmpeg --pipe-probe out/build/windows-release/m0-live-pipe-probe.exe out/stage/bin/remote-m0-h264-peer-probe.exe out/encode-live
 
       - name: Upload test results
         if: always()
@@ -146,6 +147,7 @@ jobs:
           path: |
             out/ctest.xml
             out/live-pipe/
+            out/encode-live/
             out/build/windows-release/pairing.junit.xml
             out/build/windows-release/Testing/Temporary/LastTest.log
           if-no-files-found: ignore

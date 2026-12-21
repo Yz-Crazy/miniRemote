@@ -4,14 +4,15 @@ import math
 from pathlib import Path
 import re
 import subprocess
+import time
 
 from m0_markers import CELLS, FRAME_COUNT, check_decoded_markers, check_texture_report, marker_rows
 
 
-def run(command, log, stdout):
+def run(command, log, stdout, timeout=120):
     try:
         with stdout.open("wb") as output, log.open("wb") as errors:
-            subprocess.run(command, stdout=output, stderr=errors, check=True, timeout=120)
+            subprocess.run(command, stdout=output, stderr=errors, check=True, timeout=timeout)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         reason = (f"Exit {error.returncode}" if isinstance(error, subprocess.CalledProcessError)
                   else f"Timed out after {error.timeout} seconds")
@@ -90,15 +91,18 @@ def check_peer_stats(stats, received_bytes, continuous):
     return check_timestamps(stats) if continuous else None
 
 
-def run_peer(probe, source, received, run_dir, continuous=False, pipe_probe=None):
+def run_peer(probe, source, received, run_dir, continuous=False, pipe_probe=None, incremental=False):
     probe_output = run_dir / "peer-stats.json"
-    options = ["--stream"] if continuous else []
-    command = [str(pipe_probe), str(probe)] if pipe_probe else [str(probe), *options]
-    run([*command, str(source), str(received)], run_dir / "peer-probe.log", probe_output)
-    stats = json.loads(probe_output.read_text(encoding="ascii"))
+    if not incremental:
+        options = ["--stream"] if continuous else []
+        command = [str(pipe_probe), str(probe)] if pipe_probe else [str(probe), *options]
+        run([*command, str(source), str(received)], run_dir / "peer-probe.log", probe_output)
+    stats = json.loads(probe_output.read_bytes())
     cadence = check_peer_stats(stats, received.stat().st_size, continuous)
     if pipe_probe and stats.get("matching_pipe_frames") != FRAME_COUNT:
         raise ValueError("Expected 120 live pipe frames matching the received stream")
+    if incremental:
+        check_encoding_overlap(stats)
     return cadence
 
 
@@ -134,7 +138,55 @@ def decode_metrics(report):
             "decode_p95_ms": sorted(intervals)[(95 * FRAME_COUNT - 1) // 100] * 1000 / frequency}
 
 
-def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False, texture_probe=None, live=False, pipe_probe=None):
+def assemble_source(directory, source):
+    expected = {f"{index}.h264" for index in range(FRAME_COUNT)}
+    if {path.name for path in directory.iterdir()} != expected:
+        raise ValueError("Expected exactly 120 published access units")
+    stream = bytearray()
+    for index in range(FRAME_COUNT):
+        with (directory / f"{index}.h264").open("rb") as unit:
+            data = unit.read(2 * 1024 * 1024 + 1)
+        if not 0 < len(data) <= 2 * 1024 * 1024 or len(stream) + len(data) > 8 * 1024 * 1024:
+            raise ValueError(f"Invalid encoded size at frame {index}")
+        stream.extend(data)
+    source.write_bytes(stream)
+
+
+def check_encoding_overlap(stats):
+    if not isinstance(stats, dict) or stats.get("first_receive_before_final_source") is not True:
+        raise ValueError("Missing evidence of overlapping encoding and reception")
+    times = [stats.get(key) for key in ("first_source_read_us", "first_forward_check_us", "last_source_read_us")]
+    if any(type(value) is not int for value in times) or not 0 < times[0] < times[1] < times[2]:
+        raise ValueError("Invalid source and forwarding times")
+
+
+def encode_live(command, peer, directory, log, output):
+    if directory.exists():
+        raise ValueError("Expected a new live source directory")
+    with output.open("wb") as stats, log.open("wb") as errors:
+        with subprocess.Popen(peer, stdout=stats, stderr=errors) as process:
+            try:
+                deadline = time.monotonic() + 30
+                while not directory.is_dir():
+                    if process.poll() is not None:
+                        raise ValueError(f"Peer exited before encoding (exit {process.returncode}). See {log}")
+                    if time.monotonic() >= deadline:
+                        raise ValueError(f"Peer did not request frames within 30 seconds. See {log}")
+                    time.sleep(0.005)
+                run([*command, "-f", "image2", "-start_number", "0", "-atomic_writing", "1",
+                     str(directory / "%d.h264")], directory.parent / "encode.log", directory.parent / "encode.stdout",
+                    timeout=15)
+                if process.wait(timeout=30):
+                    raise ValueError(f"Peer exit {process.returncode}. See {log}")
+            except subprocess.TimeoutExpired as error:
+                raise ValueError(f"Peer did not finish within 30 seconds. See {log}") from error
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+
+def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False, texture_probe=None, live=False, pipe_probe=None,
+          incremental=False):
     run_dir.mkdir(parents=True)
     source = run_dir / "high51-1080p120.h264"
     received = run_dir / "reconstructed.h264"
@@ -147,25 +199,41 @@ def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False, texture_probe
     else:
         encoder = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p",
                    "-x264-params", "aud=1:repeat-headers=1"]
-    run([ffmpeg, "-hide_banner", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=120",
-         "-f", "rawvideo", "-pixel_format", "gray", "-video_size", f"{CELLS}x1",
-         "-framerate", "120", "-i", str(markers),
-         "-filter_complex", "[1:v]scale=1728:192:flags=neighbor[bar];[0:v][bar]overlay=96:444:shortest=1",
-         "-frames:v", str(FRAME_COUNT), "-an", *encoder, "-profile:v", "high", "-level:v", "5.1",
-         "-bf", "0", "-g", "120", "-b:v", "12M", "-maxrate", "12M", "-bufsize", "12M",
-         "-f", "h264", str(source)],
-        run_dir / "encode.log", run_dir / "encode.stdout")
+    command = [
+        ffmpeg, "-hide_banner", *(["-re"] if incremental else []),
+        "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=120",
+        "-f", "rawvideo", "-pixel_format", "gray", "-video_size", f"{CELLS}x1",
+        "-framerate", "120", "-i", str(markers),
+        "-filter_complex", "[1:v]scale=1728:192:flags=neighbor[bar];[0:v][bar]overlay=96:444:shortest=1",
+        "-frames:v", str(FRAME_COUNT), "-an", *encoder, "-profile:v", "high", "-level:v", "5.1",
+        "-bf", "0", "-g", "120", "-b:v", "12M", "-maxrate", "12M", "-bufsize", "12M",
+    ]
+    if incremental:
+        directory = run_dir / "encoded-frames"
+        if live:
+            peer = [str(probe), "--encode-live", str(directory), "--live", str(received)]
+        else:
+            peer = [str(pipe_probe), "--encode-live", str(probe), str(directory), str(received)]
+        encode_live(command, peer, directory, run_dir / ("live-stderr.log" if live else "peer-probe.log"),
+                    run_dir / ("nvdec-live.json" if live else "peer-stats.json"))
+        assemble_source(directory, source)
+    else:
+        run([*command, "-f", "h264", str(source)], run_dir / "encode.log", run_dir / "encode.stdout")
     if nvidia or peer_stream:
         check_headers(ffmpeg, source, run_dir)
     if peer_stream or live:
         if live:
             output = run_dir / "nvdec-live.json"
-            run([str(probe), "--h264", str(source), "--live", str(received)], run_dir / "live-stderr.log", output)
+            if not incremental:
+                run([str(probe), "--h264", str(source), "--live", str(received)], run_dir / "live-stderr.log", output)
             report = json.loads(output.read_bytes())
             swaps = check_texture_report(report, live=True)
             cadence = check_peer_stats(report.get("peer_stats"), received.stat().st_size, continuous=True)
+            if incremental:
+                check_encoding_overlap(report["peer_stats"])
         else:
-            cadence = run_peer(probe, source, received, run_dir, continuous=True, pipe_probe=pipe_probe)
+            cadence = run_peer(probe, source, received, run_dir, continuous=True, pipe_probe=pipe_probe,
+                               incremental=incremental)
         print(f"RTP timestamp cadence: {cadence:.2f} fps (not display fps)")
         check_headers(ffmpeg, received, run_dir, "received-trace-headers")
     else:
@@ -186,6 +254,8 @@ def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False, texture_probe
     check_received_markers(ffmpeg, received, run_dir)
     if peer_stream or texture_probe or live:
         metrics = {"target_fps": 120, "matching_decoded_frames": len(after)}
+        if incremental:
+            metrics.update(encoder="h264_nvenc" if nvidia else "libx264", first_receive_before_final_source=True)
         if peer_stream or live:
             metrics["rtp_timestamp_fps"] = cadence
         if live:
@@ -244,7 +314,11 @@ def main():
                         help="Replay the verified NVIDIA stream with remote-m0-texture-probe on a visible desktop")
     parser.add_argument("--pipe-probe", type=Path,
                         help="Use the Qt live pipe verifier with --peer-stream (no GPU required)")
+    parser.add_argument("--encode-live", action="store_true",
+                        help="Publish paced access units while the connected peer is running")
     args = parser.parse_args()
+    if args.encode_live and not (args.live or (args.peer_stream and args.pipe_probe)):
+        parser.error("--encode-live requires --live or --peer-stream with --pipe-probe")
     if args.pipe_probe and not args.peer_stream:
         parser.error("--pipe-probe requires --peer-stream")
     if args.live and (not args.nvidia or args.texture_probe):
@@ -262,7 +336,7 @@ def main():
             texture = args.texture_probe.resolve(strict=True) if args.texture_probe else None
             pipe = args.pipe_probe.resolve(strict=True) if args.pipe_probe else None
             check(probe, args.ffmpeg, run_dir, nvidia=args.nvidia, peer_stream=args.peer_stream,
-                  texture_probe=texture, live=args.live, pipe_probe=pipe)
+                  texture_probe=texture, live=args.live, pipe_probe=pipe, incremental=args.encode_live)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"FAIL: {error}\n")
     expected_frames = 1 if args.peer_connection else FRAME_COUNT

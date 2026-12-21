@@ -19,6 +19,54 @@ class PeerVerifierTest(unittest.TestCase):
     def test_wrap_and_independent_timestamp_bases(self):
         self.assertEqual(verifier["check_timestamps"](self.stats), 120)
 
+    def test_incremental_source_is_bounded_and_assembled_in_numeric_order(self):
+        assemble = verifier["assemble_source"]
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / "frames"
+            source = Path(root) / "source.h264"
+            directory.mkdir()
+            for index in reversed(range(120)):
+                (directory / f"{index}.h264").write_bytes(bytes([index]))
+            assemble(directory, source)
+            self.assertEqual(source.read_bytes(), bytes(range(120)))
+            for size in (0, 2 * 1024 * 1024 + 1):
+                (directory / "5.h264").write_bytes(bytes(size))
+                with self.assertRaisesRegex(ValueError, "frame 5"):
+                    assemble(directory, source)
+            for index in range(2, 6):
+                (directory / f"{index}.h264").write_bytes(bytes(2 * 1024 * 1024))
+            with self.assertRaisesRegex(ValueError, "frame 5"):
+                assemble(directory, source)
+            (directory / "7.h264").rename(directory / "7.h264.tmp")
+            with self.assertRaisesRegex(ValueError, "120 published"):
+                assemble(directory, source)
+            self.assertEqual(source.read_bytes(), bytes(range(120)))
+
+    def test_incremental_source_requires_overlap_and_ordered_times(self):
+        verify = verifier["check_encoding_overlap"]
+        stats = dict(first_receive_before_final_source=True, first_source_read_us=1,
+                     first_forward_check_us=5, last_source_read_us=10)
+        verify(stats)
+        for change in ({"first_receive_before_final_source": 1}, {"first_receive_before_final_source": False},
+                       {"first_source_read_us": 0}, {"first_forward_check_us": True},
+                       {"first_forward_check_us": 1}, {"last_source_read_us": 4}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                verify(dict(stats, **change))
+
+    def test_live_encoder_waits_for_peer_and_propagates_failures(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / "frames"
+            args = (directory, Path(root) / "peer.log", Path(root) / "report.json")
+            peer = [sys.executable, "-c", "import sys; sys.exit(7)"]
+            with self.assertRaisesRegex(ValueError, "exit 7"):
+                verifier["encode_live"]([], peer, *args)
+            peer = [sys.executable, "-c", "import os,sys,time; os.mkdir(sys.argv[1]); time.sleep(20)", str(directory)]
+            encoder = [sys.executable, "-c", "import sys; print('no codec', file=sys.stderr); sys.exit(3)"]
+            with self.assertRaisesRegex(ValueError, "no codec"):
+                verifier["encode_live"](encoder, peer, *args)
+            with self.assertRaisesRegex(ValueError, "new live source"):
+                verifier["encode_live"](encoder, peer, *args)
+
     def test_peer_failure_reports_stderr_tail_and_preserves_full_log(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

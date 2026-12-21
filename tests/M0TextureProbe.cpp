@@ -160,7 +160,7 @@ public:
                 return E_FAIL;
         }
 #ifdef MINIREMOTE_NVDEC
-        if (!sample.frames.isEmpty()) {
+        if (sample.live || !sample.frames.isEmpty()) {
             std::array<ID3D11Texture2D *, textureCount> images{};
             for (int index = 0; index < textureCount; ++index)
                 images[index] = textures[index].image.Get();
@@ -197,7 +197,7 @@ public:
 
         auto &texture = textures[next];
 #ifdef MINIREMOTE_NVDEC
-        if (!sample.frames.isEmpty()) {
+        if (sample.live || !sample.frames.isEmpty()) {
             const auto before = counter();
             const auto bytes = sample.live ? QByteArrayView(sample.live->ready.head()) : sample.frames.at(frameId);
             if (!decoder.write(bytes, next)) {
@@ -329,6 +329,8 @@ int main(int argc, char **argv)
     parser.addOption(input);
     const QCommandLineOption live("live", "Stream --h264 through the sibling PeerConnection probe; save received bytes.", "received-file");
     parser.addOption(live);
+    const QCommandLineOption encoding("encode-live", "Read newly encoded access units with --live.", "new-directory");
+    parser.addOption(encoding);
     const QCommandLineOption decodeOnly("decode-only", "Measure unpaced NVDEC on --h264 without displaying frames.");
     parser.addOption(decodeOnly);
 #endif
@@ -341,7 +343,13 @@ int main(int argc, char **argv)
         return 0;
     }
 #ifdef MINIREMOTE_NVDEC
-    const bool replay = parser.isSet(input);
+    const bool incremental = parser.isSet(encoding);
+    if (incremental && (!parser.isSet(live) || parser.isSet(input) || parser.value(encoding).isEmpty()
+                        || QFileInfo::exists(parser.value(encoding)))) {
+        std::fputs("--encode-live requires --live, a new directory and no --h264\n", stderr);
+        return 2;
+    }
+    const bool replay = parser.isSet(input) || incremental;
     if (parser.isSet(decodeOnly) && (!replay || parser.isSet(live))) {
         std::fputs("--decode-only requires --h264 without --live\n", stderr);
         return 2;
@@ -373,7 +381,8 @@ int main(int argc, char **argv)
         sample.live = &incoming;
         sample.peer = &peer;
         peer.setProgram(QCoreApplication::applicationDirPath() + "/remote-m0-h264-peer-probe.exe");
-        peer.setArguments({"--live", parser.value(input), parser.value(live)});
+        peer.setArguments({incremental ? "--encode-live" : "--live",
+                           parser.value(incremental ? encoding : input), parser.value(live)});
         peer.setProcessChannelMode(QProcess::ForwardedErrorChannel);
         const auto drain = [&] {
             const auto chunk = peer.readAllStandardOutput();
@@ -395,7 +404,7 @@ int main(int argc, char **argv)
         });
     }
     QByteArray stream;
-    if (replay) {
+    if (parser.isSet(input)) {
         QFile file(parser.value(input));
         if (!file.open(QIODevice::ReadOnly) || file.size() > maxReplayBytes) {
             std::fputs("Cannot open H.264 fixture or file exceeds 16 MiB\n", stderr);

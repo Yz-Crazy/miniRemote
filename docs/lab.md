@@ -186,6 +186,24 @@ if ($result -ne 0) { throw 'Live PeerConnection probe failed' }
 
 保留 `nvdec-live.json`、`live-stderr.log`、`metrics.json`、码流、切片日志、帧号及哈希。检查 `case=m0_nvdec_live`、`peer_stats` 的协商和时间戳、`queue_peak` 和 120 帧交接。首帧 GPU 交接完成时间 `first_transfer_qpc` 必须早于 WebRTC 末帧接收时间 `peer_stats.last_receive_qpc`，后者不晚于 Qt 读完末帧的 `last_arrival_qpc`。Qt 首秒计数从首个完整压缩帧到达 Qt 起算。实际显示按下方拍屏步骤另测，将报告文件替换为 `nvdec-live.json`，结果应为 `m0_nvdec_live_display`。本项不测实时编码和跨机传输。
 
+### 逐帧编码与 PeerConnection 回环
+
+在上一节的 Windows NVIDIA 环境中追加 `--encode-live`，每次使用新目录。保留不带该选项的预编码基线。
+
+```powershell
+$run = '.\artifacts\m0-win-local\windows-nvidia-encode-live-001'
+python -B .\scripts\check-h264-rtp-m0.py --live --nvidia --encode-live .\out\stage-m0\bin\remote-m0-texture-probe.exe $run
+$result = $LASTEXITCODE
+if (Test-Path $run) { $result | Set-Content "$run\exit-code.txt" }
+if ($result -ne 0) { throw 'Incremental NVENC loopback failed' }
+```
+
+协商完成后，PeerConnection 探针创建 `encoded-frames` 目录，脚本才启动 FFmpeg。使用 `-re` 按源帧率读取合成画面，NVENC 输出经 `image2` 原子发布为 `0.h264` 至 `119.h264`。发送探针按序读取完整访问单元，不等整段码流写完。结束后按帧号拼回源文件，复用 High 5.1、I/P 切片、120 帧标记和解码哈希校验。保留逐帧文件、`encode.log` 和上一节的回环证据。
+
+向 Qt 转发首个接收帧前，探针必须确认末帧文件尚未发布。检查 `nvdec-live.json` 中的 `peer_stats.first_receive_before_final_source=true`，且 `0 < first_source_read_us < first_forward_check_us < last_source_read_us`。三者从探针开始等帧起算，分别记录首帧读入并解析完成、首次转发前检查、末帧读入并解析完成的时刻。它们包含文件交接和发送调度，不能当作 NVENC 耗时或实际显示帧率。本项不验证 DXGI 直送编码器或跨机传输。
+
+无显卡时，在上文的 `--peer-stream --pipe-probe` 命令中追加 `--encode-live` 并更换输出目录。Windows Actions 的 `m0-rtc` 任务用 libx264 跑这一项，在 `encode-live/peer-stats.json` 顶层检查相同字段，另保留 `live-pipe/` 预编码回归结果。
+
 ### NVDEC → CUDA → D3D11 → Qt 文件回放
 
 使用 `miniRemote-windows-x64-m0-rtc` 包。只有 Actions 的 `m0-rtc` 任务取 `FFmpeg/nv-codec-headers` 标签 `n12.2.72.0` 的头文件，通过 `MINIREMOTE_NV_HEADERS` 指向其 `include` 目录。编译不需要 CUDA Toolkit；运行时从系统目录加载 NVIDIA 驱动，Qt 必须使用同一块 NVIDIA 显卡。`clients` 包继续提供合成纹理模式。Windows CTest 检查帮助和非法输入，不需要显卡。

@@ -41,10 +41,13 @@
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -72,8 +75,10 @@ const webrtc::CodecParameterMap fmtp{
 
 using Frames = std::vector<webrtc::scoped_refptr<webrtc::EncodedImageBuffer>>;
 
-Frames parseFixture(std::span<const uint8_t> input, const Format &format)
+Frames parseFixture(std::span<const uint8_t> input, const Format &format,
+                    std::optional<size_t> liveIndex = std::nullopt)
 {
+    const size_t expected = liveIndex ? 1 : format.frames;
     const auto nals = webrtc::H264::FindNaluIndices(input);
     if (nals.empty() || nals.front().start_offset != 0)
         return {};
@@ -100,7 +105,7 @@ Frames parseFixture(std::span<const uint8_t> input, const Format &format)
             return {};
         switch (type) {
         case webrtc::H264::kAud:
-            if (nal.start_offset != 0 && (!finishFrame(nal.start_offset) || frames.size() >= format.frames))
+            if (nal.start_offset != 0 && (!finishFrame(nal.start_offset) || frames.size() >= expected))
                 return {};
             break;
         case webrtc::H264::kSps: {
@@ -115,12 +120,12 @@ Frames parseFixture(std::span<const uint8_t> input, const Format &format)
             hasPps = true;
             break;
         case webrtc::H264::kIdr:
-            if (!frames.empty() || !hasSps || !hasPps)
+            if (liveIndex.value_or(frames.size()) != 0 || !hasSps || !hasPps)
                 return {};
             ++slices;
             break;
         case webrtc::H264::kSlice:
-            if (frames.empty())
+            if (liveIndex.value_or(frames.size()) == 0)
                 return {};
             ++slices;
             break;
@@ -128,7 +133,7 @@ Frames parseFixture(std::span<const uint8_t> input, const Format &format)
             break;
         }
     }
-    if (!finishFrame(input.size()) || frames.size() != format.frames)
+    if (!finishFrame(input.size()) || frames.size() != expected)
         return {};
     return frames;
 }
@@ -151,10 +156,14 @@ private:
 };
 
 struct Replay {
-    Replay(Format settings, Frames input) : format(settings), frames(std::move(input)) {}
+    explicit Replay(Format settings) : format(settings) {}
 
     const Format format;
-    const Frames frames;
+    Frames frames;
+    std::filesystem::path sourceDirectory;
+    long long firstSourceReadUs = 0;
+    long long firstForwardCheckUs = 0;
+    long long lastSourceReadUs = 0;
     std::mutex mutex;
     std::vector<uint32_t> sent;
     std::vector<uint32_t> received;
@@ -211,7 +220,7 @@ public:
         if (replay.format.frames > 1) {
             const std::lock_guard lock(replay.mutex);
             index = replay.sent.size();
-            if (index >= replay.frames.size())
+            if (index >= replay.frames.size() || !replay.frames[index])
                 return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
             replay.sent.push_back(frame.rtp_timestamp());
         }
@@ -509,12 +518,21 @@ const char *run(Replay &replay, int &payload, int &srtpCipherSuite)
     }
     const auto black = webrtc::I420Buffer::Create(format.width, format.height);
     webrtc::I420Buffer::SetBlack(black.get());
+    const bool encoding = !replay.sourceDirectory.empty();
+    std::error_code fileError;
+    if (encoding && !std::filesystem::create_directory(replay.sourceDirectory, fileError))
+        return "create_live_source_directory";
+    size_t sourceBytes = 0;
+    size_t loaded = 0;
     const auto start = std::chrono::steady_clock::now();
+    const auto elapsedUs = [start] {
+        return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+    };
     const auto period = 1'000'000'000ns / format.fps;
     auto nextFrame = start;
     size_t forwarded = 0;
     while (std::chrono::steady_clock::now() < start + 8s) {
-        bool sending = false;
+        size_t sent = 0;
         std::span<const uint8_t> pending;
         uint32_t timestamp = 0;
         {
@@ -528,9 +546,15 @@ const char *run(Replay &replay, int &payload, int &srtpCipherSuite)
             } else if (replay.received.size() == format.frames) {
                 break;
             }
-            sending = replay.sent.size() < format.frames;
+            sent = replay.sent.size();
         }
         if (!pending.empty()) {
+            if (encoding && !forwarded) {
+                const auto last = replay.sourceDirectory / (std::to_string(format.frames - 1) + ".h264");
+                replay.firstForwardCheckUs = elapsedUs();
+                if (std::filesystem::exists(last, fileError) || fileError)
+                    return "live_encoding_did_not_overlap";
+            }
             if (std::printf("%zu %u\n", pending.size(), timestamp) < 0
                 || std::fwrite(pending.data(), 1, pending.size(), stdout) != pending.size()
                 || std::fflush(stdout) != 0)
@@ -538,7 +562,32 @@ const char *run(Replay &replay, int &payload, int &srtpCipherSuite)
             ++forwarded;
         }
         const auto now = std::chrono::steady_clock::now();
-        if (sending && now >= nextFrame) {
+        if (encoding && sent == loaded && loaded < format.frames && now >= nextFrame) {
+            const auto path = replay.sourceDirectory / (std::to_string(loaded) + ".h264");
+            if (std::filesystem::exists(path, fileError)) {
+                const auto size = std::filesystem::file_size(path, fileError);
+                if (fileError || !size || size > maxFrameBytes || size > format.maxBytes - sourceBytes)
+                    return "invalid_live_source_size";
+                std::vector<uint8_t> bytes(static_cast<size_t>(size));
+                std::ifstream file(path, std::ios::binary);
+                if (!file.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(size))
+                    || file.peek() != std::ifstream::traits_type::eof() || file.bad())
+                    return "read_live_source_frame";
+                const auto unit = parseFixture(bytes, format, loaded);
+                if (unit.empty())
+                    return "invalid_live_source_frame";
+                if (loaded == 0)
+                    replay.firstSourceReadUs = elapsedUs();
+                if (loaded + 1 == format.frames)
+                    replay.lastSourceReadUs = elapsedUs();
+                const std::lock_guard lock(replay.mutex);
+                replay.frames[loaded++] = unit.front();
+                sourceBytes += bytes.size();
+            } else if (fileError) {
+                return "find_live_source_frame";
+            }
+        }
+        if (sent < (encoding ? loaded : format.frames) && now >= nextFrame) {
             source->tick(black);
             nextFrame += period;
             if (nextFrame <= now)
@@ -576,9 +625,11 @@ int main(int argc, char **argv)
         std::puts("remote-m0-h264-peer-probe <single-idr-320x240-high51.h264> <received.h264>");
         std::puts("remote-m0-h264-peer-probe --stream <120-frames-1080p-high51.h264> <received.h264>");
         std::puts("remote-m0-h264-peer-probe --live <120-frames-1080p-high51.h264> <received.h264> (binary stdout)");
+        std::puts("remote-m0-h264-peer-probe --encode-live <new-frame-directory> <received.h264> (binary stdout)");
         return 0;
     }
-    const bool live = args.size() == 4 && std::string_view(args[1]) == "--live";
+    const bool encoding = args.size() == 4 && std::string_view(args[1]) == "--encode-live";
+    const bool live = encoding || (args.size() == 4 && std::string_view(args[1]) == "--live");
     const bool continuous = live || (args.size() == 4 && std::string_view(args[1]) == "--stream");
     if (!continuous && args.size() != 3) {
         std::fprintf(stderr, "Expected input and output file paths\n");
@@ -586,16 +637,23 @@ int main(int argc, char **argv)
     }
 
     const Format format = continuous ? stream : singleIdr;
-    std::ifstream inputFile(args.last<2>().front(), std::ios::binary);
-    std::vector<uint8_t> input(format.maxBytes + 1);
-    inputFile.read(reinterpret_cast<char *>(input.data()), static_cast<std::streamsize>(input.size()));
-    input.resize(static_cast<size_t>(inputFile.gcount()));
-    Replay replay(format, parseFixture(input, format));
-    if (!inputFile.eof() || inputFile.bad() || input.size() > format.maxBytes || replay.frames.empty()) {
-        std::fprintf(stderr, "%s\n", continuous ? "expected_120_frames_1080p_high51" : "expected_single_idr_320x240_high51");
-        return 1;
+    Replay replay(format);
+    if (encoding) {
+        replay.sourceDirectory = args[2];
+        if (replay.sourceDirectory.empty())
+            return 2;
+        replay.frames.resize(format.frames);
+    } else {
+        std::ifstream inputFile(args.last<2>().front(), std::ios::binary);
+        std::vector<uint8_t> input(format.maxBytes + 1);
+        inputFile.read(reinterpret_cast<char *>(input.data()), static_cast<std::streamsize>(input.size()));
+        input.resize(static_cast<size_t>(inputFile.gcount()));
+        replay.frames = parseFixture(input, format);
+        if (!inputFile.eof() || inputFile.bad() || input.size() > format.maxBytes || replay.frames.empty()) {
+            std::fprintf(stderr, "%s\n", continuous ? "expected_120_frames_1080p_high51" : "expected_single_idr_320x240_high51");
+            return 1;
+        }
     }
-    inputFile.close();
     if (live) {
         replay.live = true;
         replay.bytes.reserve(format.maxBytes);
@@ -637,6 +695,10 @@ int main(int argc, char **argv)
     }
     if (live)
         std::printf(",\"last_receive_qpc\":%lld", replay.lastReceiveQpc);
+    if (encoding)
+        std::printf(",\"first_receive_before_final_source\":true,\"first_source_read_us\":%lld,"
+                    "\"first_forward_check_us\":%lld,\"last_source_read_us\":%lld",
+                    replay.firstSourceReadUs, replay.firstForwardCheckUs, replay.lastSourceReadUs);
     std::puts("}");
     return 0;
 }

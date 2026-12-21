@@ -19,15 +19,17 @@ int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
-    if (args.size() != 4 || QFileInfo::exists(args.last())) {
-        std::fputs("Expected peer probe, input stream and new output file\n", stderr);
+    const bool incremental = args.value(1) == "--encode-live";
+    if (args.size() != (incremental ? 5 : 4) || QFileInfo::exists(args.last())) {
+        std::fputs("Expected [--encode-live] peer probe, source and new output file\n", stderr);
         return 2;
     }
 
     LiveFrames incoming;
     QProcess peer;
     peer.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-    peer.start(args.at(1), {"--live", args.at(2), args.at(3)}, QIODevice::ReadOnly);
+    peer.start(args.at(incremental ? 2 : 1), {incremental ? "--encode-live" : "--live",
+                                             args.at(args.size() - 2), args.last()}, QIODevice::ReadOnly);
     const auto fail = [&](const char *reason) {
         std::fprintf(stderr, "%s: received=%lld bytes=%lld\n", reason,
                      static_cast<long long>(incoming.timestamps.size()), static_cast<long long>(incoming.total));
