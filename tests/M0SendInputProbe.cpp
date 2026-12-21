@@ -2,6 +2,7 @@
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTextStream>
@@ -12,6 +13,7 @@
 #include <atomic>
 #include <iterator>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -48,6 +50,20 @@ bool waitWhile(std::chrono::milliseconds duration, const auto& allowed)
 }
 
 constexpr WORD forwardScanCode = 0x11;
+
+const char *eventName(InputEvent event)
+{
+    switch (event) {
+    case InputEvent::ShiftDown: return "shift_down";
+    case InputEvent::ShiftUp: return "shift_up";
+    case InputEvent::ForwardDown: return "forward_down";
+    case InputEvent::ForwardUp: return "forward_up";
+    case InputEvent::RightDown: return "right_down";
+    case InputEvent::RightUp: return "right_up";
+    case InputEvent::MoveRight: return "move_right";
+    }
+    return "unknown";
+}
 
 INPUT nativeEvent(InputEvent event)
 {
@@ -102,7 +118,8 @@ int main(int argc, char** argv)
     parser.process(app);
     const auto title = parser.value(windowOption);
     const auto scenario = parser.value(scenarioOption);
-    QJsonObject report{{"scope", "sendinput_sequence"}, {"scenario", scenario}, {"accepted_events", 0}};
+    QJsonObject report{{"scope", "sendinput_sequence"}, {"scenario", scenario}, {"accepted_events", 0},
+                       {"accepted_sequence", QJsonArray{}}};
     if (title.isEmpty() || title.size() >= 1024 || !parser.positionalArguments().isEmpty()
         || (scenario != "keyboard" && scenario != "mouse"))
         return reportResult(report, 2, "invalid_arguments");
@@ -143,14 +160,15 @@ int main(int argc, char** argv)
         stopReason = "foreground_changed";
         return false;
     };
-    int accepted = 0;
+    std::vector<InputEvent> accepted;
+    accepted.reserve(12);
     int rejected = 0;
     DWORD firstError = 0;
     const auto send = [&](InputEvent event) {
         INPUT input = nativeEvent(event);
         SetLastError(ERROR_SUCCESS);
         if (SendInput(1, &input, int(sizeof(input))) == 1) {
-            ++accepted;
+            accepted.push_back(event);
             return true;
         }
         if (rejected++ == 0)
@@ -161,7 +179,11 @@ int main(int argc, char** argv)
     const auto result = runInputSequence(scenario == "keyboard" ? InputScenario::Keyboard : InputScenario::Mouse,
                                          send, [&](auto duration) { return waitWhile(duration, allowed); });
     report.insert("elapsed_ms", qint64(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count()));
-    report.insert("accepted_events", accepted);
+    QJsonArray sequence;
+    for (const auto event : accepted)
+        sequence.append(QString::fromLatin1(eventName(event)));
+    report.insert("accepted_events", qint64(accepted.size()));
+    report.insert("accepted_sequence", sequence);
     report.insert("rejected_events", rejected);
     report.insert("release_failures", result.releaseFailures);
     report.insert("unreleased_controls", result.unreleasedControls);

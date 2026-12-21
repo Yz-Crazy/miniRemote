@@ -190,6 +190,9 @@ if(BUILD_TESTING)
         add_test(NAME m0-display-verifier COMMAND Python3::Interpreter -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/M0DisplayTest.py")
         set_tests_properties(m0-display-verifier PROPERTIES TIMEOUT 10)
+        add_test(NAME m0-game-verifier COMMAND Python3::Interpreter -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/M0GameVerifierTest.py")
+        set_tests_properties(m0-game-verifier PROPERTIES TIMEOUT 10)
     endif()
     qt_add_executable(m0-input-sequence-tests tests/M0InputSequenceTest.cpp tests/M0InputSequence.h)
     target_link_libraries(m0-input-sequence-tests PRIVATE Qt6::Test)

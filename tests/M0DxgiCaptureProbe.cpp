@@ -2,12 +2,14 @@
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <vector>
 
 namespace {
 
@@ -84,11 +86,25 @@ int main(int argc, char **argv)
     qint64 nonDesktopUpdates = 0;
     qint64 accumulatedUpdates = 0;
     qint64 waitTimeouts = 0;
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    struct Sample {
+        qint64 acquired;
+        qint64 accumulated;
+    };
+    constexpr size_t maxSamples = 131072;
+    std::vector<Sample> samples;
+    samples.reserve(size_t(durationSeconds) * 240);
     D3D11_TEXTURE2D_DESC textureDesc{};
     const remote::DxgiCapture::FrameCallback recordFrame = [&](ID3D11Texture2D &texture, const DXGI_OUTDUPL_FRAME_INFO &info) {
         if (info.LastPresentTime.QuadPart == 0) {
             ++nonDesktopUpdates;
             return;
+        }
+        if (samples.size() < maxSamples) {
+            LARGE_INTEGER acquired{};
+            QueryPerformanceCounter(&acquired);
+            samples.push_back({acquired.QuadPart, info.AccumulatedFrames});
         }
         if (desktopFrames == 0)
             texture.GetDesc(&textureDesc);
@@ -118,6 +134,11 @@ int main(int argc, char **argv)
     report.insert("non_desktop_updates", nonDesktopUpdates);
     report.insert("additional_accumulated_updates", accumulatedUpdates);
     report.insert("wait_timeouts", waitTimeouts);
+    QJsonArray timings;
+    for (const auto &sample : samples)
+        timings.append(QJsonArray{sample.acquired, sample.accumulated});
+    report.insert("qpc_frequency", qint64(frequency.QuadPart));
+    report.insert("desktop_acquired_qpc_accumulated", timings);
     if (desktopFrames > 0) {
         report.insert("texture", QJsonObject{
             {"width", qint64(textureDesc.Width)},
@@ -129,6 +150,10 @@ int main(int argc, char **argv)
     bool passed = desktopFrames > 0;
     if (FAILED(result.code) && result.code != DXGI_ERROR_WAIT_TIMEOUT) {
         addError(report, result);
+        passed = false;
+    } else if (desktopFrames != qint64(samples.size())) {
+        report.insert("status", "FAIL");
+        report.insert("reason", "capture_timing_overflow");
         passed = false;
     } else {
         report.insert("status", passed ? "PASS" : "FAIL");

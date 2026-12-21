@@ -49,6 +49,8 @@ $LASTEXITCODE | Set-Content "$($run.FullName)\dxgi-invalid-display-exit-code.txt
 
 默认采集主屏，可用 `--display '\\.\DISPLAY2'` 指定另一块已连接的显示器。探针在采集期间只读取 D3D11 纹理描述与 DXGI 帧信息，退出时输出一次 JSON。`desktop_capture_fps` 按收到的桌面图像更新计数，鼠标指针更新单列，`additional_accumulated_updates` 记录 DXGI 在各次采集前合并的额外更新。另行记录 Windows 显示设置中的实际刷新率、GPU 驱动、游戏版本及重复场景。
 
+`desktop_acquired_qpc_accumulated` 按顺序记录每次桌面图像更新的 [采集回调入口 QPC, DXGI AccumulatedFrames]，频率见 `qpc_frequency`。不记录像素或仅指针更新。最多保留 131072 条，超出时报告 `capture_timing_overflow`，不得以截断序列计算间隔。
+
 动态场景应有 `desktop_frames > 0`、有效的纹理尺寸和退出码 `0`。无效显示器应报告 `find_display`、`0x887a0002` 和退出码 `1`。若切换显示模式或全屏状态后出现 `DXGI_ERROR_ACCESS_LOST`，保留 HRESULT 和退出码，待场景稳定后另开一轮测量。探针 `PASS` 只计入 DXGI 采集用例，端到端呈现帧率单独测量。
 
 ## Windows 游戏输入探针
@@ -72,6 +74,20 @@ $LASTEXITCODE | Set-Content "$($run.FullName)\$scenario-exit-code.txt"
 - `SendInput` 返回成功仅说明事件被系统接收。单独在录像或人工记录中确认游戏内组合键动作、镜头转向及结束后无粘键或粘鼠标，填写实测结果；仅探针 `PASS` 不代表游戏响应通过。若 `SendInput` 返回失败，保留错误值，不能仅凭该值判定是否为权限隔离。
 
 `m0-input-sequence` 用替身回归事件顺序、取消、部分失败和释放重试，不计入游戏输入验收。
+
+### 离线核对游戏探针记录
+
+使用同一构建、设备和游戏场景下的两组目录，保留上文的文件名。输入探针的 `accepted_sequence` 只记录探针自身被系统接收的固定动作，不记录本地键盘输入或窗口标题。负例分别保存为 `wrong-title.json`、`wrong-title-exit-code.txt` 和 `interrupted.json`、`interrupted-exit-code.txt`。中断测试必须在实际按下后、正常释放前取消或切走窗口；倒计时期间退出不能验证清理。运行预期非零退出码的负例时，确保终端不会在保存退出码之前中止。
+
+```powershell
+$capture = '.\artifacts\m0-win-local\windows-dxgi-001'
+$inputRun = '.\artifacts\m0-win-local\windows-sendinput-001'
+python -B .\scripts\check-game-m0.py $capture $inputRun |
+    Set-Content -Encoding utf8 "$inputRun\game-probe-metrics.json"
+$LASTEXITCODE | Set-Content "$inputRun\game-probe-check-exit-code.txt"
+```
+
+脚本只读取文件，不启动采集或发送输入。它复算桌面更新率、合并更新数、相邻采集间隔的最近秩 p95 和最大值（单帧时两项为 `null`），核对无效显示器、键鼠顺序、错误标题拒绝与中断释放。缺文件退出 `2`，报告不符退出 `1`；旧版探针缺少逐帧或动作记录时须用新构建重新采集，不补造记录。退出 `0` 仅表示 `probe_status=PASS`，不表示游戏帧率或 A3 达标。`game_response_status` 保持 `NOT_RUN`，实际游戏动作和无粘键结论仍需独立记录。
 
 ## 合成 H.264 基线
 
