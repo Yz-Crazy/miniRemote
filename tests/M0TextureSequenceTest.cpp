@@ -64,6 +64,26 @@ private slots:
         QVERIFY(replayFrames(stream.chopped(delta.size()) + QByteArray::fromHex("0000010930")).isEmpty());
     }
 
+    void receivedKeyframeMayStartWithSpsWithoutLosingBytes()
+    {
+        const auto aud = QByteArray::fromHex("000000010910");
+        const auto first = QByteArray::fromHex("0000000167640033aa0000000168ee0000000106ff0000000165ff0000000165ab");
+        const auto delta = QByteArray::fromHex("0000000109300000000141ab0000000141ff");
+        const auto stream = first + delta.repeated(119);
+        const auto received = ReplayInput::Received;
+        const auto frames = replayFrames(stream, received);
+        QCOMPARE(frames.size(), 120);
+        QCOMPARE(frames.front(), QByteArrayView(first));
+        QCOMPARE(frames.at(1), QByteArrayView(delta));
+        QCOMPARE(frames.back(), QByteArrayView(delta));
+        QVERIFY(replayFrames(stream).isEmpty());
+        QCOMPARE(replayFrames(aud + stream, received).size(), 120);
+        QVERIFY(replayFrames("x" + stream, received).isEmpty());
+        QVERIFY(replayFrames(stream.sliced(9), received).isEmpty());
+        QVERIFY(replayFrames(first + delta.sliced(6) + delta.repeated(118), received).isEmpty());
+        QVERIFY(replayFrames(first + first + delta.repeated(118), received).isEmpty());
+    }
+
     void replayRejectsTruncatedNalsAndMissingParameters()
     {
         const auto aud = QByteArray::fromHex("0000010910");

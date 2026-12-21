@@ -9,7 +9,9 @@ namespace remote::m0 {
 
 constexpr int maxReplayBytes = 16 * 1024 * 1024;
 
-inline QList<QByteArrayView> replayFrames(QByteArrayView bytes)
+enum class ReplayInput { Source, Received };
+
+inline QList<QByteArrayView> replayFrames(QByteArrayView bytes, ReplayInput input = ReplayInput::Source)
 {
     QList<QByteArrayView> frames;
     if (bytes.isEmpty() || bytes.size() > maxReplayBytes)
@@ -34,6 +36,9 @@ inline QList<QByteArrayView> replayFrames(QByteArrayView bytes)
             return {};
         const auto offset = pos > 0 && bytes[pos - 1] == 0 ? pos - 1 : pos;
         const int type = bytes[pos + 3] & 31;
+        // WebRTC's keyframe SPS rewriter drops the AUD. Keep the received bytes intact.
+        if (input == ReplayInput::Received && offset == 0 && type == 7)
+            start = 0;
         if (type == 9) {
             if (start < 0 ? offset != 0 : !finish(offset))
                 return {};

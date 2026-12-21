@@ -73,7 +73,7 @@ int main(int argc, char **argv)
     if (!file.open(QIODevice::ReadOnly) || file.size() != incoming.total)
         return fail("live_file_size");
     const auto bytes = file.read(LiveFrames::maxStreamBytes + 1);
-    const auto units = replayFrames(bytes);
+    const auto units = replayFrames(bytes, ReplayInput::Received);
     if (file.error() != QFile::NoError || units.size() != frames.size()) {
         std::fprintf(stderr, "file_error=%d access_units=%lld\n", int(file.error()),
                      static_cast<long long>(units.size()));

@@ -200,7 +200,7 @@ if ($result -ne 0) { throw 'Live PeerConnection probe failed' }
 $LASTEXITCODE | Set-Content "$run\nvdec-texture.exit-code.txt"
 ```
 
-输入为 120 个含 AUD 的 Annex B 访问单元，首帧 IDR，High 5.1、1080p、8 位 4:2:0，文件至多 16 MiB，单帧至多 2 MiB。`--h264` 与 `--seconds` 互斥。逐帧按 120 fps 节奏提交，落后时顺序追赶，不能丢弃参考帧。渲染线程同步等待 NVDEC 映射并检查解码状态；CUDA 按合成源的 BT.601 限幅约定转换 NV12，显式执行一次设备内 RGBA 拷贝到预注册的 D3D11 纹理，再归还 Qt。没有视频像素 CPU 回读。`rgba_gpu_copies` 仅统计交接成功的显式拷贝，不含驱动内部操作。
+输入为 120 个 Annex B 访问单元，首帧 IDR，High 5.1、1080p、8 位 4:2:0，文件至多 16 MiB，单帧至多 2 MiB。发送源每帧都要有 AUD。WebRTC 重写关键帧时会移除 AUD，因此接收文件的首帧也可从文件开头的 SPS 开始，后续 119 帧仍须以 AUD 分隔。管道校验按原始字节逐帧比较。`--h264` 与 `--seconds` 互斥。逐帧按 120 fps 节奏提交，落后时顺序追赶，不能丢弃参考帧。渲染线程同步等待 NVDEC 映射并检查解码状态；CUDA 按合成源的 BT.601 限幅约定转换 NV12，显式执行一次设备内 RGBA 拷贝到预注册的 D3D11 纹理，再归还 Qt。没有视频像素 CPU 回读。`rgba_gpu_copies` 仅统计交接成功的显式拷贝，不含驱动内部操作。
 
 检查 `case=m0_nvdec_texture`、退出码 `0`、`status=PASS`、`transferred_frames=120`，以及 `swap_frame_id_qpc` 的 0–119 顺序。`decode_and_transfer_ms` 累加解码、转换、拷贝与同步用时；`last_transfer_ms` 从采样开始计至最后一次交接，包含节拍等待。超过一秒的尾帧会保留记录但不计入首秒换帧数。功能通过不代表达到 120 fps。保留驱动、显卡、屏幕刷新率和日志。文件回放不验证实时 RTC 接收、颜色准确度或实际屏幕帧率，不能作为 A2/A3 证据。
 

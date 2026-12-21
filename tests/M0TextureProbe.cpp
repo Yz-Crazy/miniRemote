@@ -363,7 +363,7 @@ int main(int argc, char **argv)
             return 2;
         }
         stream = file.read(maxReplayBytes + 1);
-        sample.frames = replayFrames(stream);
+        sample.frames = replayFrames(stream, sample.live ? ReplayInput::Source : ReplayInput::Received);
         if (file.error() != QFile::NoError || sample.frames.isEmpty()) {
             std::fputs("Expected 120 High 5.1 Annex B frames with AUDs and one initial IDR\n", stderr);
             return 2;
