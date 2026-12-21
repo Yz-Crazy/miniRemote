@@ -47,6 +47,18 @@ if ($LASTEXITCODE -ne 0) { throw 'Staged startup failed' }
 
 脚本只在子进程环境中保留 Windows 系统目录的 `PATH`，清除 Qt 插件和 QML 导入路径，使用 Windows 平台插件。每个程序最多运行 20 秒。`m0-rtc` 还从包内运行 H.264 参数探针和 RTP 非法输入自检。查看测试归档的 `stage-smoke.log` 和 `ctest.xml`。这不替代干净真机的安装、双端连接、预览或 D3D11 验收。
 
+## Windows 桌面自测（无游戏）
+
+在 Windows 包根目录的 PowerShell 中运行，使用带 Tcl/Tk 的 Python 3.9+，每次使用新目录。旧包（如 `848e4d9`）可将仓库的 `scripts/run-desktop-m0.py` 与 `scripts/check-game-m0.py` 复制到包内的 `scripts` 目录。无需 FFmpeg。
+
+```powershell
+python -B .\scripts\run-desktop-m0.py .\artifacts\m0-win-local\desktop-001
+```
+
+在有授权的交互桌面使用英文键盘布局，保持窗口位于主屏。点击“同意并开始测试”后松开键鼠，将指针留在按钮原位的“鼠标停留区”，保持前台约 35 秒。Esc、关闭或失焦取消；不要强制结束。先在移动色条期间采集 10 秒主屏更新并检查无效显示器，再依次验证 Shift+W、错误标题、按住组合键后向探针进程组发中断并观察释放，最后检查右键向右拖动。鼠标测试前等待指针在停留区内连续停留 1 秒，30 秒内未就绪则取消。探针仅以本次窗口的随机标题为输入目标，错误标题用例预期拒绝。窗口按 Windows 虚拟键码识别 W，须实际收到按下和松开。远程桌面可能改变输入路由和显示适配器，另记连接方式。
+
+保留整个目录。`manifest.json` 给出分项结果和采集统计，`*-window.json` 记录窗口收到的固定按键、释放与右拖位移。鼠标探针应发送十次移动，窗口检查按住期间向右移动且最终净位移为正，不以系统合并后的消息数推导移动次数。只核对系统接收记录可用下文 `check-game-m0.py`，两个参数均指向同一自测目录。桌面通过不代表真实游戏响应或实际呈现帧率，两项均保留 `NOT_RUN`。
+
 ## Windows DXGI 采集探针
 
 Windows MSVC 构建会生成 `remote-m0-dxgi-probe.exe`，可独立于 libwebrtc 运行。`m0-dxgi-probe-help` 通过 CTest 检查程序可启动。真机测量在本地登录的桌面会话中执行。先让目标显示器播放连续动态画面，或在指定游戏中重复同一段操作，再运行安装后的探针。

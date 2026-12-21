@@ -4,11 +4,14 @@ import runpy
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 
 script = Path(__file__).resolve().parents[1] / "scripts" / "check-game-m0.py"
 verifier = runpy.run_path(str(script))
+desktop = runpy.run_path(str(script.with_name("run-desktop-m0.py")))
 
 
 class GameVerifierTest(unittest.TestCase):
@@ -67,6 +70,98 @@ class GameVerifierTest(unittest.TestCase):
         for events in ([], ["right_down"], ["right_down", "right_up", "move_right"], self.mouse["accepted_sequence"]):
             with self.subTest(events=events), self.assertRaises(ValueError):
                 check("interrupted", dict(self.stop, accepted_events=len(events), accepted_sequence=events))
+
+    def test_desktop_shift_w_uses_windows_keycode_when_press_symbol_is_missing(self):
+        shift = SimpleNamespace(keycode=16, keysym="Shift_L")
+        response = desktop["Response"]()
+        response.key(shift, True)
+        response.key(SimpleNamespace(keycode=87, keysym="??"), True)
+        response.key(SimpleNamespace(keycode=87, keysym="W"), False)
+        response.key(shift, False)
+        response.validate("keyboard", self.keyboard)
+
+    def test_desktop_rejects_missing_w_press_from_desktop_001(self):
+        shift = SimpleNamespace(keycode=16, keysym="Shift_L")
+        response = desktop["Response"]()
+        response.key(shift, True)
+        response.key(SimpleNamespace(keycode=65, keysym="A"), True)
+        response.key(SimpleNamespace(keycode=87, keysym="W"), False)
+        response.key(shift, False)
+        self.assertEqual(response.events, ["shift_down", "forward_up", "shift_up"])
+        with self.assertRaises(ValueError):
+            response.validate("keyboard", self.keyboard)
+
+    def test_desktop_requires_observed_combo_and_release_even_when_sender_passes(self):
+        response = desktop["Response"]()
+        response.button("shift", True)
+        response.button("forward", True)
+        response.button("forward", True)
+        response.button("forward", False)
+        with self.assertRaises(ValueError):
+            response.validate("keyboard", self.keyboard)
+        response.button("shift", False)
+        response.validate("keyboard", self.keyboard)
+        with self.assertRaises(ValueError):
+            response.validate("wrong-title", self.mismatch)
+        desktop["Response"]().validate("wrong-title", self.mismatch)
+        interrupted = dict(self.keyboard, status="NOT_RUN", reason="cancelled")
+        with self.assertRaises(ValueError):
+            response.validate("interrupted", interrupted)
+        response.interrupted = True
+        response.validate("interrupted", interrupted)
+        with self.assertRaises(ValueError):
+            response.validate("interrupted", self.stop)
+
+    def test_mouse_needs_visible_drag_origin_with_room_to_move(self):
+        window = desktop["Desktop"].__new__(desktop["Desktop"])
+        canvas = window.canvas = SimpleNamespace(winfo_rootx=lambda: -600, winfo_rooty=lambda: 80)
+        canvas.winfo_containing = lambda screen_x, screen_y: canvas
+        canvas.winfo_pointerxy = lambda: (-500, 390)
+        self.assertTrue(window.pointer_ready())
+        canvas.winfo_pointerxy = lambda: (140, 390)
+        self.assertFalse(window.pointer_ready())
+        canvas.winfo_pointerxy = lambda: (-500, 390)
+        canvas.winfo_containing = lambda screen_x, screen_y: None
+        self.assertFalse(window.pointer_ready())
+
+    def test_desktop_requires_rightward_motion_while_held_and_release(self):
+        for end in (50, 100, 120):
+            response = desktop["Response"]()
+            response.mouse(True, 100)
+            response.move(end)
+            with self.assertRaises(ValueError):
+                response.validate("mouse", self.mouse)
+            response.mouse(False, end)
+            if end > 100:
+                response.validate("mouse", self.mouse)
+                self.assertEqual(response.report()["drag_dx"], 20)
+            else:
+                with self.assertRaises(ValueError):
+                    response.validate("mouse", self.mouse)
+
+    def test_desktop_dxgi_checks_finish_before_any_input_files_exist(self):
+        def capture_only(window, bin_dir, directory, name):
+            if name == "dxgi-capture":
+                report, stem, code = self.capture, "dxgi", 0
+            elif name == "dxgi-invalid-display":
+                report = dict(case="m0_dxgi_capture", status="FAIL", operation="find_display", hresult="0x887a0002")
+                stem, code = name, 1
+            else:
+                raise InterruptedError("Stopped before input")
+            (directory / f"{name}.json").write_text(json.dumps(report), encoding="ascii")
+            (directory / f"{stem}-exit-code.txt").write_text(str(code), encoding="ascii")
+
+        suite = desktop["run_suite"]
+        with tempfile.TemporaryDirectory() as root, patch.dict(suite.__globals__, run_case=capture_only):
+            directory = Path(root) / "desktop"
+            with self.assertRaisesRegex(InterruptedError, "Stopped before input"):
+                suite(SimpleNamespace(started=True), Path(root), directory)
+            manifest = json.loads((directory / "manifest.json").read_bytes())
+            self.assertEqual(manifest["cases"]["dxgi-capture"], "PASS")
+            self.assertEqual(manifest["cases"]["dxgi-invalid-display"], "PASS")
+            self.assertEqual(manifest["cases"]["keyboard"], "NOT_RUN")
+            with self.assertRaises(FileNotFoundError):
+                verifier["verify"](directory, directory)
 
     def test_cli_checks_bom_files_and_expected_negative_exits(self):
         with tempfile.TemporaryDirectory() as root:

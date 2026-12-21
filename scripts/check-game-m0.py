@@ -88,12 +88,16 @@ def check_input(name, report):
         raise ValueError(f"{name}: incorrect input order or incomplete sequence")
 
 
-def verify(capture_dir, input_dir):
-    metrics = capture_metrics(read_case(capture_dir, "dxgi-capture", 0))
+def check_invalid_display(capture_dir):
     invalid = read_case(capture_dir, "dxgi-invalid-display", 1)
     if (invalid.get("case") != "m0_dxgi_capture" or invalid.get("status") != "FAIL"
             or invalid.get("operation") != "find_display" or invalid.get("hresult") != "0x887a0002"):
         raise ValueError("dxgi-invalid-display: expected find_display / 0x887a0002")
+
+
+def verify(capture_dir, input_dir):
+    metrics = capture_metrics(read_case(capture_dir, "dxgi-capture", 0))
+    check_invalid_display(capture_dir)
     for name, code in (("keyboard", 0), ("mouse", 0), ("wrong-title", 2), ("interrupted", 2)):
         check_input(name, read_case(input_dir, name, code))
     return {"case": "m0_game_probes", "probe_status": "PASS", "game_response_status": "NOT_RUN", **metrics}
