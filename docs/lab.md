@@ -38,10 +38,10 @@ GN 产出上游 `webrtc_lib_link_test.exe` 和供 CMake 导入的 H.264 探针 D
 
 CTest 的 `m0-host-startup` 和 `m0-viewer-startup` 分别运行构建目录中的应用并传入 `--smoke-test`。使用临时身份目录和 Qt Quick 软件渲染，macOS 另用离屏平台。检查正常 QML 主窗口可见、会话就绪且空闲、未开启监听、合成图 JPEG 编解码和首次 Qt 换帧。Windows 还要求 OpenSSL 后端。被控端只配置测试图，不采集桌面。未换帧就退出或等待换帧超过 10 秒均失败。
 
-Windows Actions 的两个任务还从暂存包重复启动检查。用下面命令复测 `m0-rtc` 包；仅含客户端的包改用 `-DWITH_RTC=OFF`。
+Windows Actions 的两个任务还从暂存包重复启动检查。使用 Python 直接启动程序，避免 CMake `execute_process` 在 Windows 上请求隐藏首个窗口，导致无法观察 Qt 换帧。用下面命令复测 `m0-rtc` 包；仅含客户端的包改用 `--variant clients`。
 
 ```powershell
-cmake -DSTAGE_BIN=out/stage-m0/bin -DWITH_RTC=ON -P tests/M0StageSmoke.cmake
+python -B tests/M0StageSmoke.py out/stage-m0/bin --variant m0-rtc
 if ($LASTEXITCODE -ne 0) { throw 'Staged startup failed' }
 ```
 

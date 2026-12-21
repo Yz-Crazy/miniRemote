@@ -130,7 +130,7 @@ jobs:
         timeout-minutes: 2
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          cmake -DSTAGE_BIN=out/stage/bin -DWITH_RTC=${{ matrix.variant == 'm0-rtc' && 'ON' || 'OFF' }} -P tests/M0StageSmoke.cmake 2>&1 |
+          python -B tests/M0StageSmoke.py out/stage/bin --variant ${{ matrix.variant }} 2>&1 |
             Tee-Object -FilePath out/stage-smoke.log
 
       - name: Verify live H.264 PeerConnection pipe
