@@ -179,7 +179,7 @@ FFmpeg 预编码一秒 `1920×1080`、120 fps、12 Mbps 的 Annex B 合成流。
 | 追加 `--pipe-probe` 或实时纹理 | `pipe_qpc` 在 Qt 解析完一批完整帧时记录；同批帧共用时间，不插值。 | `receive_to_pipe` 包含信令线程转发、管道读取和 Qt 调度。 |
 | 实时纹理 | `nvdec-live.json` 顶层的 `decode_start_qpc`、`transfer_qpc`、`swap_frame_id_qpc` 分别记录开始解码、GPU 交接完成、Qt 换帧。 | `pipe_to_decode`、`decode_and_transfer`、`transfer_to_swap` 和逐帧计算的 `send_to_swap`。 |
 
-各项保留最近秩 p50、p95 和最大值，间隔取全部 119 个差值，阶段耗时取全部 120 帧。脚本核对时序、首尾重叠记录、GPU 交接累计耗时及末帧时间；缺帧或顺序矛盾时失败。即使使用 `--encode-live`，起点也在压缩帧就绪之后，终点不是实际屏幕显示。本项不计入输入到画面的延迟或 A2/A3 验收。
+各项保留最近秩 p50、p95 和最大值，间隔取全部 119 个差值，到 GPU 交接为止的阶段耗时取全部 120 帧。涉及换帧的两项按实际提交的源帧号配对，低刷兼容模式另记样本数 `swap_samples`。脚本核对时序、首尾重叠记录、GPU 交接累计耗时及末帧时间；缺少解码、交接、已提交画面的换帧记录或顺序矛盾时失败。即使使用 `--encode-live`，起点也在压缩帧就绪之后，终点不是实际屏幕显示。本项不计入输入到画面的延迟或 A2/A3 验收。
 
 所有 1080p120 回环在编码前将 0–119 的帧号写入动态画面，位置和编码与下方 Qt 合成纹理一致。保留 `source-markers.gray` 和 `decoded-markers.gray`（各 120 行，每行 36 字节）。脚本额外用 FFmpeg 软件解码重组流并检查每一行的对比度、边界和编号，任一帧缺失、重复或错序都会失败。此处解码只核对夹具，独立于 GPU 回放计时。
 
@@ -247,6 +247,10 @@ if ($result -ne 0) { throw 'Live PeerConnection probe failed' }
 ```
 
 发送端使用 NVENC 预编码的一秒合成流。纹理初始化后启动本机 PeerConnection 回环，接收回调记录压缩帧和 RTP 时间戳，信令线程逐帧通过子进程标准输出管道交接，Qt 按接收顺序送入 NVDEC，不等重组文件写完。Qt 待解码队列最多 8 帧，满时以 `live_queue_full` 失败；单帧至多 2 MiB，总码流至多 8 MiB。按 Esc 或超时退出会停止子进程。
+
+**低刷新率兼容性复测**：第 19 次构建在 RTX 4060 Laptop 的外屏（74.968 Hz，`nvidia-001`）交接 13 帧后队列满；同一构建在内屏（240.003 Hz，`nvidia-002`）三项通过，两个实时用例队列峰值均为 2。用新包分别在外屏和内屏重复三项测试，使用新目录 `nvidia-003`、`nvidia-004`。以报告的 `screen_hz` 确认选屏。
+
+当实时探针报告的刷新率大于 0 且低于 120 Hz 时，`presentation_mode=latest_per_render`。每次有可写纹理时，按顺序解码并写入当时排队的全部帧，只提交最后一帧给 Qt。`submitted_frame_ids` 记录每批末帧，最后必须是 119；`superseded_frames` 是被更新画面替代的帧数。每批大小不得超过实测队列峰值，120 帧哈希、解码及 GPU 拷贝仍须完整。换帧必须与提交帧号逐项一致；首秒之外的换帧不计入首秒统计。此模式只验证低刷兼容性，不作为 120 fps 显示验收。文件回放、刷新率未知或至少 120 Hz 的实时模式仍逐帧检查 120 次换帧。
 
 保留 `nvdec-live.json`、`live-stderr.log`、`metrics.json`、码流、切片日志、帧号及哈希。检查 `case=m0_nvdec_live`、`peer_stats` 的协商和时间戳、`queue_peak` 和 120 帧交接。首帧 GPU 交接完成时间 `first_transfer_qpc` 必须早于 WebRTC 末帧接收时间 `peer_stats.last_receive_qpc`，后者不晚于 Qt 读完末帧的 `last_arrival_qpc`。Qt 首秒计数从首个完整压缩帧到达 Qt 起算。实际显示按下方拍屏步骤另测，将报告文件替换为 `nvdec-live.json`，结果应为 `m0_nvdec_live_display`。本项不测实时编码和跨机传输。
 

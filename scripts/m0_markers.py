@@ -27,6 +27,24 @@ def check_decoded_markers(rows):
             raise ValueError(f"Wrong decoded marker at frame {frame}")
 
 
+def submitted_ids(report, live):
+    if "presentation_mode" not in report:
+        return list(range(FRAME_COUNT))
+    refresh = report.get("screen_hz")
+    submitted = report.get("submitted_frame_ids")
+    peak = report.get("queue_peak")
+    if (not live or report["presentation_mode"] != "latest_per_render"
+            or type(refresh) not in (int, float) or not 0 < refresh < FRAME_COUNT
+            or not isinstance(submitted, list) or not submitted or submitted[-1] != FRAME_COUNT - 1
+            or type(peak) is not int or not 1 <= peak <= 8
+            or type(report.get("superseded_frames")) is not int
+            or report["superseded_frames"] != FRAME_COUNT - len(submitted)
+            or any(type(frame) is not int or not 1 <= frame - previous <= peak
+                   for previous, frame in zip([-1] + submitted, submitted))):
+        raise ValueError("Invalid low-refresh live presentation batches")
+    return submitted
+
+
 def check_texture_report(report, live=False):
     expected = {"case": "m0_nvdec_live" if live else "m0_nvdec_texture",
                 "source": "peer_connection" if live else "h264_annex_b", "status": "PASS",
@@ -37,12 +55,13 @@ def check_texture_report(report, live=False):
     start = report.get("start_qpc")
     frequency = report.get("qpc_frequency")
     swaps = report.get("swap_frame_id_qpc")
+    submitted = submitted_ids(report, live)
     if (type(start) is not int or start <= 0 or type(frequency) is not int or frequency <= 0
-            or not isinstance(swaps, list) or len(swaps) != FRAME_COUNT):
-        raise ValueError("Expected QPC timing and 120 NVDEC texture swaps")
+            or not isinstance(swaps, list) or len(swaps) != len(submitted)):
+        raise ValueError("Expected QPC timing and one NVDEC swap per submitted frame")
     previous = start
     in_window = 0
-    for frame, swap in enumerate(swaps):
+    for frame, swap in zip(submitted, swaps):
         if (not isinstance(swap, list) or len(swap) != 2 or type(swap[0]) is not int
                 or swap[0] != frame or type(swap[1]) is not int or swap[1] <= previous):
             raise ValueError(f"Invalid NVDEC texture swap at frame {frame}")

@@ -86,6 +86,8 @@ struct Measurement {
     bool initialized = false;
     QJsonArray decodeStarts;
     QJsonArray transfers;
+    QJsonArray submittedFrames;
+    bool latest = false;
     qint64 transferTicks = 0;
     qint64 lastTransfer = 0;
     qint64 start = 0;
@@ -197,19 +199,28 @@ public:
         auto &texture = textures[next];
 #ifdef MINIREMOTE_NVDEC
         if (sample.live || !sample.frames.isEmpty()) {
-            const auto before = counter();
-            const auto bytes = sample.live ? QByteArrayView(sample.live->ready.head()) : sample.frames.at(frameId);
-            if (!decoder.write(bytes, next)) {
+            auto transfer = [&](QByteArrayView bytes) {
+                const auto before = counter();
+                if (!decoder.write(bytes, next))
+                    return false;
+                sample.lastTransfer = counter();
+                if (sample.live) {
+                    sample.decodeStarts.append(before);
+                    sample.transfers.append(sample.lastTransfer);
+                }
+                sample.transferTicks += sample.lastTransfer - before;
+                return true;
+            };
+            const bool success = sample.live ? sample.live->consumeForRender(sample.latest, transfer)
+                                             : transfer(sample.frames.at(frameId));
+            if (!success) {
                 sample.fail(qPrintable(decoder.error));
                 return;
             }
-            sample.lastTransfer = counter();
             if (sample.live) {
-                sample.live->ready.dequeue();
-                sample.decodeStarts.append(before);
-                sample.transfers.append(sample.lastTransfer);
+                frameId = int(sample.transfers.size()) - 1;
+                sample.submittedFrames.append(frameId);
             }
-            sample.transferTicks += sample.lastTransfer - before;
         } else
 #endif
             drawSynthetic(texture, frameId);
@@ -442,7 +453,9 @@ int main(int argc, char **argv)
         QTimer::singleShot(sample.live ? 30000 : (seconds + 5) * 1000, &window, &QCoreApplication::quit);
         window.showFullScreen();
         resize();
-        report.insert("screen_hz", window.screen()->refreshRate());
+        const auto refresh = window.screen()->refreshRate();
+        report.insert("screen_hz", refresh);
+        sample.latest = sample.live && refresh > 0 && refresh < fixtureFps;
         app.exec();
     }
 
@@ -464,18 +477,25 @@ int main(int argc, char **argv)
             report.insert("last_arrival_qpc", finalArrival);
             report.insert("decode_start_qpc", sample.decodeStarts);
             report.insert("transfer_qpc", sample.transfers);
+            if (sample.latest) {
+                report.insert("presentation_mode", "latest_per_render");
+                report.insert("submitted_frame_ids", sample.submittedFrames);
+                report.insert("superseded_frames", sample.transfers.size() - sample.submittedFrames.size());
+            }
             const auto lastReceive = sample.live->stats.value("last_receive_qpc").toInteger();
             if (sample.completed && sample.error.isEmpty() && (sample.live->error || !firstTransfer
                 || firstTransfer >= lastReceive || lastReceive > finalArrival))
                 sample.error = "incomplete_live_overlap";
         }
-        report.insert("transferred_frames", sequence.currentFrame + 1);
-        report.insert("rgba_gpu_copies", sequence.currentFrame + 1);
+        const int transferred = sample.live ? int(sample.transfers.size()) : sequence.currentFrame + 1;
+        report.insert("transferred_frames", transferred);
+        report.insert("rgba_gpu_copies", transferred);
         report.insert("decode_and_transfer_ms", 1000.0 * sample.transferTicks / frequency.QuadPart);
         if (sample.lastTransfer)
             report.insert("last_transfer_ms", 1000.0 * (sample.lastTransfer - sample.start) / frequency.QuadPart);
-        if (sample.completed && sample.error.isEmpty() && (sequence.currentFrame != fixtureFps - 1
-            || sequence.swaps.size() != fixtureFps))
+        const auto expectedSwaps = sample.latest ? size_t(sample.submittedFrames.size()) : size_t(fixtureFps);
+        if (sample.completed && sample.error.isEmpty() && (transferred != fixtureFps
+            || sequence.currentFrame != fixtureFps - 1 || sequence.swaps.size() != expectedSwaps))
             sample.error = "incomplete_nvdec_replay";
     }
     if (report.contains("scene_graph_error"))

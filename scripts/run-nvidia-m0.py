@@ -64,6 +64,9 @@ def run_suite(bin_dir, ffmpeg, run_dir):
             current.update(adapter=texture_info["adapter"], screen_hz=texture_info["screen_hz"],
                            decode_adapter=metrics["decode_adapter"], decode_fps=metrics["decode_fps"],
                            unique_qt_swaps=metrics["unique_qt_swaps"])
+            if "presentation_mode" in metrics:
+                current.update(presentation_mode=metrics["presentation_mode"],
+                               superseded_frames=metrics["superseded_frames"], swap_samples=metrics["swap_samples"])
             current["status"] = "PASS"
             print(f"{name} passed: NVDEC {current['decode_fps']:.2f} fps, "
                   f"{current['unique_qt_swaps']} first-second Qt swaps (not display fps)")

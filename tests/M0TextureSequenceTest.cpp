@@ -10,6 +10,63 @@ class M0TextureSequenceTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void liveRenderCadence_data()
+    {
+        QTest::addColumn<int>("refresh");
+        QTest::addColumn<bool>("latest");
+        QTest::addColumn<bool>("overflow");
+        QTest::newRow("old-75Hz") << 75 << false << true;
+        QTest::newRow("60Hz") << 60 << true << false;
+        QTest::newRow("75Hz") << 75 << true << false;
+        QTest::newRow("240Hz") << 240 << false << false;
+    }
+
+    void liveRenderCadence()
+    {
+        QFETCH(int, refresh);
+        QFETCH(bool, latest);
+        QFETCH(bool, overflow);
+        LiveFrames live;
+        TextureSequence sequence(1200, 1);
+        int incoming = 0;
+        int decoded = 0;
+        for (int tick = 1; tick <= refresh; ++tick) {
+            const int due = tick * fixtureFps / refresh;
+            while (incoming < due) {
+                if (!live.append("1 " + QByteArray::number(incoming) + '\n' + char(incoming))) {
+                    QVERIFY(overflow);
+                    QCOMPARE(live.error, "live_queue_full");
+                    return;
+                }
+                ++incoming;
+            }
+            if (live.ready.isEmpty())
+                continue;
+            QVERIFY(live.consumeForRender(latest, [&](QByteArrayView bytes) {
+                return bytes.size() == 1 && bytes[0] == decoded++;
+            }));
+            if (!overflow)
+                QCOMPARE(decoded, due);
+            sequence.select(tick % textureCount, decoded - 1);
+            sequence.recordSwap(tick * 1200 / refresh, 0);
+        }
+        QVERIFY(!overflow);
+        QCOMPARE(decoded, fixtureFps);
+        QCOMPARE(sequence.swaps.size(), size_t(qMin(refresh, fixtureFps)));
+        QCOMPARE(sequence.swaps.back().frameId, fixtureFps - 1);
+        QVERIFY(live.peak <= 2);
+        QVERIFY(live.ready.isEmpty());
+    }
+
+    void failedTransferDoesNotConsumeLaterReferences()
+    {
+        LiveFrames live;
+        QVERIFY(live.append("1 1\na1 2\nb1 3\nc"));
+        QVERIFY(!live.consumeForRender(true, [](QByteArrayView bytes) { return bytes != "b"; }));
+        QCOMPARE(live.ready.size(), 2);
+        QCOMPARE(live.ready.head(), "b");
+    }
+
     void unpacedDecodeIncludesFirstFrameAndRejectsPartialRuns()
     {
         const QList<QByteArrayView> frames(fixtureFps, QByteArrayView("frame"));

@@ -24,6 +24,17 @@ struct LiveFrames {
     qsizetype peak = 0;
     const char *error = nullptr;
 
+    bool consumeForRender(bool latest, auto transfer)
+    {
+        const qsizetype count = latest ? ready.size() : qMin(qsizetype(1), ready.size());
+        for (qsizetype index = 0; index < count; ++index) {
+            if (!transfer(QByteArrayView(ready.head())))
+                return false;
+            ready.dequeue();
+        }
+        return count > 0;
+    }
+
     bool fail(const char *reason)
     {
         if (!error)

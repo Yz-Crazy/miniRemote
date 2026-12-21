@@ -59,6 +59,25 @@ class DisplayTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             measure(self.report, BytesIO(camera), 240, decoded)
 
+    def test_low_refresh_camera_accepts_only_submitted_batch_tails(self):
+        submitted = list(range(1, 120, 2))
+        report = dict(self.report, case="m0_nvdec_live", source="peer_connection", backend="d3d11",
+                      width=1920, height=1080, target_fps=120, transferred_frames=120, rgba_gpu_copies=120,
+                      screen_hz=60, queue_peak=2, presentation_mode="latest_per_render", superseded_frames=60,
+                      submitted_frame_ids=submitted, start_qpc=1, qpc_frequency=120000,
+                      unique_qt_swaps=60, unique_qt_swap_fps=60, first_transfer_qpc=500,
+                      last_arrival_qpc=119000, peer_stats={"last_receive_qpc": 118900},
+                      swap_frame_id_qpc=[[frame, frame * 1000 + 100] for frame in submitted])
+        decoded = b"".join(marker(frame) for frame in range(120))
+        camera = b"".join(marker(frame) * 4 for frame in submitted)
+        self.assertEqual(measure(report, BytesIO(camera), 240, decoded)["display_fps"], 60)
+        with self.assertRaises(ValueError):
+            measure(report, BytesIO(self.rows), 240, decoded)
+        for change in ({"transferred_frames": 60}, {"screen_hz": 240}, {"superseded_frames": 0},
+                       {"swap_frame_id_qpc": report["swap_frame_id_qpc"][:-1]}):
+            with self.assertRaises(ValueError):
+                measure(dict(report, **change), BytesIO(camera), 240, decoded)
+
     def test_rejects_bad_markers_order_duration_and_source(self):
         for rows in (self.rows[:-1], self.rows + b"\x00", bytes(36) + self.rows[36:],
                      b"\xff\x00" + self.rows[2:], marker(1) + self.rows[36:], marker(120) + self.rows[36:]):

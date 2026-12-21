@@ -75,6 +75,33 @@ class PeerVerifierTest(unittest.TestCase):
             with self.subTest(field=next(iter(change))), self.assertRaises(ValueError):
                 verify(stats, texture=dict(texture, **change))
 
+    def test_low_refresh_swaps_use_actual_sent_ids_and_require_every_transfer(self):
+        def series(offset):
+            return [1000 + index * 10 + offset for index in range(120)]
+
+        arrivals = [1013 + index // 2 * 20 for index in range(120)]
+        stats = dict(qpc_frequency=1200, send_qpc=series(0), receive_qpc=series(2), pipe_qpc=arrivals,
+                     first_pipe_frame_qpc=1013, last_receive_qpc=2192)
+        submitted = list(range(1, 120, 2))
+        starts = [tick + 1 + (index % 2) * 3 for index, tick in enumerate(arrivals)]
+        transfers = [tick + 2 for tick in starts]
+        rows = [[frame, transfers[frame] + 1] for frame in submitted]
+        texture = dict(qpc_frequency=1200, start_qpc=1013, first_transfer_qpc=1016, last_arrival_qpc=2193,
+                       decode_start_qpc=starts, transfer_qpc=transfers, decode_and_transfer_ms=200,
+                       last_transfer_ms=(transfers[-1] - 1013) * 1000 / 1200, swap_frame_id_qpc=rows,
+                       screen_hz=60, queue_peak=2, presentation_mode="latest_per_render",
+                       submitted_frame_ids=submitted, superseded_frames=60)
+        verify = verifier["peer_timing_metrics"]
+        metrics = verify(stats, texture=texture)
+        self.assertAlmostEqual(metrics["send_to_swap"]["p95"], 10 * 1000 / 1200)
+        self.assertAlmostEqual(metrics["transfer_to_swap"]["p95"], 1000 / 1200)
+        for change in ({"screen_hz": 240}, {"queue_peak": 1}, {"superseded_frames": 59},
+                       {"transfer_qpc": transfers[1:]}, {"swap_frame_id_qpc": rows[1:]},
+                       {"submitted_frame_ids": submitted[:-1]}, {"presentation_mode": "unknown"},
+                       {"swap_frame_id_qpc": [[1, starts[2] + 1]] + rows[1:]}):
+            with self.subTest(field=next(iter(change))), self.assertRaises(ValueError):
+                verify(stats, texture=dict(texture, **change))
+
     def test_incremental_source_is_bounded_and_assembled_in_numeric_order(self):
         assemble = verifier["assemble_source"]
         with tempfile.TemporaryDirectory() as root:

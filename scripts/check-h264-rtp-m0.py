@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-from m0_markers import CELLS, FRAME_COUNT, check_decoded_markers, check_texture_report, marker_rows
+from m0_markers import CELLS, FRAME_COUNT, check_decoded_markers, check_texture_report, marker_rows, submitted_ids
 
 
 def run(command, log, stdout, timeout=120):
@@ -128,15 +128,24 @@ def peer_timing_metrics(stats, pipe=False, texture=None):
     if texture is not None:
         starts = series(texture, "decode_start_qpc")
         transfers = series(texture, "transfer_qpc")
-        swaps = [row[1] for row in texture["swap_frame_id_qpc"]]
+        submitted = submitted_ids(texture, live=True)
+        rows = texture["swap_frame_id_qpc"]
+        if [row[0] for row in rows] != submitted:
+            raise ValueError("Wrong source IDs in live texture swaps")
+        swaps = [row[1] for row in rows]
         if (texture["qpc_frequency"] != frequency or texture["start_qpc"] != arrivals[0]
                 or texture["last_arrival_qpc"] != arrivals[-1] or texture["first_transfer_qpc"] != transfers[0]
-                or any(start < previous for start, previous in zip(starts[1:], swaps))):
+                or any(start < previous for start, previous in zip(starts[1:], transfers))
+                or any(starts[frame + 1] < tick for frame, tick in rows[:-1])):
             raise ValueError("Inconsistent live texture timeline")
+        if "presentation_mode" in texture:
+            for previous, frame in zip([-1] + submitted, submitted):
+                if arrivals[frame] > starts[previous + 1]:
+                    raise ValueError("Frame arrived after the render batch began")
         stage("pipe_to_decode", arrivals, starts)
         stage("decode_and_transfer", starts, transfers)
-        stage("transfer_to_swap", transfers, swaps)
-        stage("send_to_swap", sent, swaps)
+        stage("transfer_to_swap", [transfers[frame] for frame in submitted], swaps)
+        stage("send_to_swap", [sent[frame] for frame in submitted], swaps)
         for key, ticks in (("decode_and_transfer_ms", sum(transfers) - sum(starts)),
                            ("last_transfer_ms", transfers[-1] - arrivals[0])):
             reported = texture.get(key)
@@ -320,6 +329,11 @@ def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False, texture_probe
         if live:
             metrics["unique_qt_swaps"] = swaps
             metrics["queue_peak"] = report["queue_peak"]
+            if "presentation_mode" in report:
+                metrics.update(presentation_mode=report["presentation_mode"],
+                               superseded_frames=report["superseded_frames"],
+                               swap_samples=len(report["submitted_frame_ids"]))
+                print(f"Low-refresh compatibility: {metrics['superseded_frames']} frames superseded before Qt")
             print(f"Live PeerConnection: {swaps} first-second Qt swaps (not display fps)")
         if texture_probe:
             if not peer_stream:
