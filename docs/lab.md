@@ -154,6 +154,18 @@ FFmpeg 预编码一秒 `1920×1080`、120 fps、12 Mbps 的 Annex B 合成流。
 
 接收探针保存压缩帧，向 WebRTC 回送的黑帧只用于完成回调；实际解码与哈希比较在回环结束后由 FFmpeg 完成。`metrics.json` 的 `rtp_timestamp_fps` 来自首尾 RTP 时间戳与 90 kHz 时钟，不是实测硬解吞吐或屏幕呈现帧率。本项不能替代实时 NVDEC → CUDA/D3D11 → Qt 呈现测试。配置时找到 Python 3.9 或以上版本会注册 `m0-h264-peer-verifier`，仅回归统计与时间戳判定，不建立 RTC 连接。
 
+### Windows 回环逐帧计时
+
+同一构建重建 WebRTC 与 Qt 探针，按上文运行 `--peer-stream` 或下文运行 `--live --nvidia`。保留 `peer-stats.json`（实时纹理模式为 `nvdec-live.json` 的 `peer_stats`）和 `metrics.json`。每组 QPC 记录按帧号 0–119 排列，同机使用 `qpc_frequency` 换算。旧版 Windows 探针缺计时字段时需重新构建并采样。
+
+| 模式 | 原始计时点 | `metrics.json` 中的 `peer_timing_ms` |
+| --- | --- | --- |
+| 连续回环 | `send_qpc` 在回放编码器选定该压缩帧时记录，`receive_qpc` 在接收解码回调保存完整压缩帧后记录。 | `send_interval`、`receive_interval` 为相邻帧间隔，`rtc_loopback` 为同帧回环耗时，包含发送调度、接收缓冲及回调，不是网络 RTT。 |
+| 追加 `--pipe-probe` 或实时纹理 | `pipe_qpc` 在 Qt 解析完一批完整帧时记录；同批帧共用时间，不插值。 | `receive_to_pipe` 包含信令线程转发、管道读取和 Qt 调度。 |
+| 实时纹理 | `nvdec-live.json` 顶层的 `decode_start_qpc`、`transfer_qpc`、`swap_frame_id_qpc` 分别记录开始解码、GPU 交接完成、Qt 换帧。 | `pipe_to_decode`、`decode_and_transfer`、`transfer_to_swap` 和逐帧计算的 `send_to_swap`。 |
+
+各项保留最近秩 p50、p95 和最大值，间隔取全部 119 个差值，阶段耗时取全部 120 帧。脚本核对时序、首尾重叠记录、GPU 交接累计耗时及末帧时间；缺帧或顺序矛盾时失败。即使使用 `--encode-live`，起点也在压缩帧就绪之后，终点不是实际屏幕显示。本项不计入输入到画面的延迟或 A2/A3 验收。
+
 所有 1080p120 回环在编码前将 0–119 的帧号写入动态画面，位置和编码与下方 Qt 合成纹理一致。保留 `source-markers.gray` 和 `decoded-markers.gray`（各 120 行，每行 36 字节）。脚本额外用 FFmpeg 软件解码重组流并检查每一行的对比度、边界和编号，任一帧缺失、重复或错序都会失败。此处解码只核对夹具，独立于 GPU 回放计时。
 
 ## Windows Qt Quick 纹理交接与拍屏

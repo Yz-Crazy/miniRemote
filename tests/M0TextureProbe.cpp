@@ -84,9 +84,8 @@ struct Measurement {
     LiveFrames *live = nullptr;
     QProcess *peer = nullptr;
     bool initialized = false;
-    qint64 firstArrival = 0;
-    qint64 firstTransfer = 0;
-    qint64 finalArrival = 0;
+    QJsonArray decodeStarts;
+    QJsonArray transfers;
     qint64 transferTicks = 0;
     qint64 lastTransfer = 0;
     qint64 start = 0;
@@ -207,8 +206,8 @@ public:
             sample.lastTransfer = counter();
             if (sample.live) {
                 sample.live->ready.dequeue();
-                if (frameId == 0)
-                    sample.firstTransfer = sample.lastTransfer;
+                sample.decodeStarts.append(before);
+                sample.transfers.append(sample.lastTransfer);
             }
             sample.transferTicks += sample.lastTransfer - before;
         } else
@@ -285,8 +284,8 @@ public:
             sample.fail(sample.live->error);
             return node;
         }
-        if (sample.live && !sample.start)
-            sample.start = sample.firstArrival;
+        if (sample.live && !sample.start && !sample.live->arrivals.isEmpty())
+            sample.start = sample.live->arrivals.first().toInteger();
         if (!sample.start)
             return node;
         const auto elapsed = counter() - sample.start;
@@ -386,12 +385,8 @@ int main(int argc, char **argv)
         peer.setProcessChannelMode(QProcess::ForwardedErrorChannel);
         const auto drain = [&] {
             const auto chunk = peer.readAllStandardOutput();
-            if (chunk.isEmpty() || !incoming.append(chunk))
-                return;
-            if (!sample.firstArrival && !incoming.ready.isEmpty())
-                sample.firstArrival = counter();
-            if (!sample.finalArrival && incoming.timestamps.size() == fixtureFps)
-                sample.finalArrival = counter();
+            if (!chunk.isEmpty())
+                incoming.appendTimed(chunk, counter);
         };
         QObject::connect(&peer, &QProcess::readyReadStandardOutput, &peer, drain);
         QObject::connect(&peer, &QProcess::errorOccurred, &peer, [&](auto) { incoming.fail("live_peer_process"); });
@@ -462,11 +457,16 @@ int main(int argc, char **argv)
         if (sample.live) {
             report.insert("peer_stats", sample.live->stats);
             report.insert("queue_peak", qint64(sample.live->peak));
-            report.insert("first_transfer_qpc", sample.firstTransfer);
-            report.insert("last_arrival_qpc", sample.finalArrival);
+            const auto firstTransfer = sample.transfers.isEmpty() ? 0 : sample.transfers.first().toInteger();
+            const auto finalArrival = sample.live->arrivals.size() == fixtureFps
+                ? sample.live->arrivals.last().toInteger() : 0;
+            report.insert("first_transfer_qpc", firstTransfer);
+            report.insert("last_arrival_qpc", finalArrival);
+            report.insert("decode_start_qpc", sample.decodeStarts);
+            report.insert("transfer_qpc", sample.transfers);
             const auto lastReceive = sample.live->stats.value("last_receive_qpc").toInteger();
-            if (sample.completed && sample.error.isEmpty() && (sample.live->error || !sample.firstTransfer
-                || sample.firstTransfer >= lastReceive || lastReceive > sample.finalArrival))
+            if (sample.completed && sample.error.isEmpty() && (sample.live->error || !firstTransfer
+                || firstTransfer >= lastReceive || lastReceive > finalArrival))
                 sample.error = "incomplete_live_overlap";
         }
         report.insert("transferred_frames", sequence.currentFrame + 1);

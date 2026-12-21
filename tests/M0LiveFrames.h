@@ -17,6 +17,7 @@ struct LiveFrames {
     static constexpr int maxStatsBytes = 16384;
     QQueue<QByteArray> ready;
     QJsonArray timestamps;
+    QJsonArray arrivals;
     QJsonObject stats;
     QByteArray buffer;
     qsizetype total = 0;
@@ -68,6 +69,18 @@ struct LiveFrames {
         return buffer.size() <= maxStatsBytes || fail("live_stats_too_large");
     }
 
+    bool appendTimed(const QByteArray &chunk, auto clock)
+    {
+        if (!append(chunk))
+            return false;
+        if (arrivals.size() < timestamps.size()) {
+            const qint64 now = clock();
+            while (arrivals.size() < timestamps.size())
+                arrivals.append(now);
+        }
+        return true;
+    }
+
     bool finish()
     {
         if (error || timestamps.size() != fixtureFps)
@@ -76,6 +89,10 @@ struct LiveFrames {
         if (stats.value("received_bytes").toInteger() != total
             || stats.value("received_rtp_timestamps").toArray() != timestamps)
             return fail("live_stats_mismatch");
+        if (!arrivals.isEmpty()) {
+            stats.insert("pipe_qpc", arrivals);
+            stats.insert("first_pipe_frame_qpc", arrivals.first());
+        }
         return true;
     }
 };

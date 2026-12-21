@@ -55,6 +55,28 @@ private slots:
         QVERIFY(!live.append("extra"));
     }
 
+    void liveTimingsUseOneClockReadingPerCompletedBatch()
+    {
+        LiveFrames live;
+        qint64 now = 1000;
+        auto clock = [&] { return ++now; };
+        for (int index = 0; index < fixtureFps; index += 2) {
+            QVERIFY(live.appendTimed("2 " + QByteArray::number(index) + "\na", clock));
+            QCOMPARE(live.arrivals.size(), index);
+            QVERIFY(live.appendTimed("b1 " + QByteArray::number(index + 1) + "\nc", clock));
+            QCOMPARE(live.arrivals.at(index).toInteger(), 1001 + index / 2);
+            QCOMPARE(live.arrivals.at(index + 1).toInteger(), now);
+            QCOMPARE(live.ready.dequeue(), "ab");
+            QCOMPARE(live.ready.dequeue(), "c");
+        }
+        const QJsonObject stats{{"received_bytes", 180}, {"received_rtp_timestamps", live.timestamps}};
+        QVERIFY(live.appendTimed(QJsonDocument(stats).toJson(), clock));
+        QVERIFY(live.finish());
+        QCOMPARE(now, 1060);
+        QCOMPARE(live.stats.value("first_pipe_frame_qpc").toInteger(), 1001);
+        QCOMPARE(live.stats.value("pipe_qpc").toArray(), live.arrivals);
+    }
+
     void liveFramesRejectInvalidOrBackloggedStreams()
     {
         for (const auto *wire : {"0 1\n", "2097153 1\n", "1 bad\n", "1 4\na1 4\nb", "1 3\na1 2\nb"}) {

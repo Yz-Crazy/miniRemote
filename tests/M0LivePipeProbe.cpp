@@ -45,20 +45,22 @@ int main(int argc, char **argv)
     }
 
     QList<QByteArray> frames;
-#ifdef Q_OS_WIN
-    LARGE_INTEGER firstRead{};
-#endif
     QDeadlineTimer deadline(30000);
     do {
         if (deadline.hasExpired())
             return fail("live_pipe_timeout");
         peer.waitForReadyRead(int(deadline.remainingTime()));
         const auto chunk = peer.readAllStandardOutput();
+#ifdef Q_OS_WIN
+        if (!chunk.isEmpty() && !incoming.appendTimed(chunk, [] {
+                LARGE_INTEGER ticks{};
+                QueryPerformanceCounter(&ticks);
+                return ticks.QuadPart;
+            }))
+            return fail(incoming.error);
+#else
         if (!chunk.isEmpty() && !incoming.append(chunk))
             return fail(incoming.error);
-#ifdef Q_OS_WIN
-        if (frames.isEmpty() && !incoming.ready.isEmpty())
-            QueryPerformanceCounter(&firstRead);
 #endif
         while (!incoming.ready.isEmpty())
             frames.append(incoming.ready.dequeue());
@@ -90,12 +92,12 @@ int main(int argc, char **argv)
         }
     }
 #ifdef Q_OS_WIN
+    const auto firstRead = incoming.arrivals.first().toInteger();
     const auto lastReceive = incoming.stats.value("last_receive_qpc").toInteger();
-    if (firstRead.QuadPart <= 0 || firstRead.QuadPart >= lastReceive) {
-        std::fprintf(stderr, "first_pipe_frame_qpc=%lld last_receive_qpc=%lld\n", firstRead.QuadPart, lastReceive);
+    if (firstRead <= 0 || firstRead >= lastReceive) {
+        std::fprintf(stderr, "first_pipe_frame_qpc=%lld last_receive_qpc=%lld\n", firstRead, lastReceive);
         return fail("live_pipe_did_not_overlap");
     }
-    incoming.stats.insert("first_pipe_frame_qpc", qint64(firstRead.QuadPart));
 #endif
     incoming.stats.insert("matching_pipe_frames", int(frames.size()));
     incoming.stats.insert("queue_peak", int(incoming.peak));

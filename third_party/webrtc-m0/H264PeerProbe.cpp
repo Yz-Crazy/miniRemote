@@ -170,9 +170,21 @@ struct Replay {
     std::vector<uint8_t> bytes;
     bool live = false;
     std::vector<size_t> ends;
-    long long lastReceiveQpc = 0;
+#ifdef WEBRTC_WIN
+    std::vector<long long> sendQpc;
+    std::vector<long long> receiveQpc;
+#endif
     const char *error = nullptr;
 };
+
+#ifdef WEBRTC_WIN
+long long counter()
+{
+    LARGE_INTEGER ticks{};
+    QueryPerformanceCounter(&ticks);
+    return ticks.QuadPart;
+}
+#endif
 
 class ReplayEncoder final : public webrtc::VideoEncoder {
 public:
@@ -223,6 +235,9 @@ public:
             if (index >= replay.frames.size() || !replay.frames[index])
                 return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
             replay.sent.push_back(frame.rtp_timestamp());
+#ifdef WEBRTC_WIN
+            replay.sendQpc.push_back(counter());
+#endif
         }
         webrtc::EncodedImage image;
         image.SetEncodedData(replay.frames[index]);
@@ -281,14 +296,12 @@ public:
             }
             replay.received.push_back(image.RtpTimestamp());
             replay.bytes.insert(replay.bytes.end(), image.begin(), image.end());
-            if (replay.live) {
 #ifdef WEBRTC_WIN
-                LARGE_INTEGER ticks{};
-                QueryPerformanceCounter(&ticks);
-                replay.lastReceiveQpc = ticks.QuadPart;
+            if (replay.format.frames > 1)
+                replay.receiveQpc.push_back(counter());
 #endif
+            if (replay.live)
                 replay.ends.push_back(replay.bytes.size());
-            }
         }
         auto timingFrame = webrtc::VideoFrame::Builder().set_video_frame_buffer(placeholder)
             .set_rtp_timestamp(image.RtpTimestamp()).build();
@@ -608,11 +621,12 @@ const char *run(Replay &replay, int &payload, int &srtpCipherSuite)
     return nullptr;
 }
 
-void printTimestamps(const char *key, const std::vector<uint32_t> &timestamps)
+template <typename Timestamp>
+void printTimestamps(const char *key, const std::vector<Timestamp> &timestamps)
 {
     std::printf(",\"%s\":[", key);
     for (size_t index = 0; index < timestamps.size(); ++index)
-        std::printf("%s%u", index ? "," : "", timestamps[index]);
+        std::printf("%s%lld", index ? "," : "", static_cast<long long>(timestamps[index]));
     std::printf("]");
 }
 
@@ -659,6 +673,15 @@ int main(int argc, char **argv)
         replay.bytes.reserve(format.maxBytes);
     }
 #ifdef WEBRTC_WIN
+    LARGE_INTEGER frequency{};
+    if (continuous) {
+        if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0) {
+            std::fprintf(stderr, "query_performance_frequency\n");
+            return 1;
+        }
+        replay.sendQpc.reserve(format.frames);
+        replay.receiveQpc.reserve(format.frames);
+    }
     if (live && _setmode(_fileno(stdout), _O_BINARY) == -1)
         return 1;
     webrtc::WinsockInitializer winsock;
@@ -692,9 +715,14 @@ int main(int argc, char **argv)
     if (continuous) {
         printTimestamps("sent_rtp_timestamps", replay.sent);
         printTimestamps("received_rtp_timestamps", replay.received);
+#ifdef WEBRTC_WIN
+        std::printf(",\"qpc_frequency\":%lld", frequency.QuadPart);
+        printTimestamps("send_qpc", replay.sendQpc);
+        printTimestamps("receive_qpc", replay.receiveQpc);
+        if (live)
+            std::printf(",\"last_receive_qpc\":%lld", replay.receiveQpc.back());
+#endif
     }
-    if (live)
-        std::printf(",\"last_receive_qpc\":%lld", replay.lastReceiveQpc);
     if (encoding)
         std::printf(",\"first_receive_before_final_source\":true,\"first_source_read_us\":%lld,"
                     "\"first_forward_check_us\":%lld,\"last_source_read_us\":%lld",

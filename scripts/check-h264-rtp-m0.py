@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 
 from m0_markers import CELLS, FRAME_COUNT, check_decoded_markers, check_texture_report, marker_rows
@@ -91,6 +92,60 @@ def check_peer_stats(stats, received_bytes, continuous):
     return check_timestamps(stats) if continuous else None
 
 
+def peer_timing_metrics(stats, pipe=False, texture=None):
+    frequency = stats.get("qpc_frequency")
+    if type(frequency) is not int or not 0 < frequency < 2**63:
+        raise ValueError("Missing or invalid PeerConnection QPC frequency")
+
+    def series(report, key, batched=False):
+        ticks = report.get(key)
+        if (not isinstance(ticks, list) or len(ticks) != FRAME_COUNT
+                or any(type(value) is not int or not 0 < value < 2**63 for value in ticks)
+                or any(end < start or (not batched and end == start) for start, end in zip(ticks, ticks[1:]))):
+            raise ValueError(f"Invalid timings in {key}")
+        return ticks
+
+    timings = {}
+
+    def stage(name, starts, ends):
+        durations = sorted(end - start for start, end in zip(starts, ends))
+        if durations[0] < 0:
+            raise ValueError(f"Out-of-order timestamps in {name}")
+        timings[name] = {label: durations[(percent * len(durations) - 1) // 100] * 1000 / frequency
+                         for label, percent in (("p50", 50), ("p95", 95), ("max", 100))}
+
+    sent = series(stats, "send_qpc")
+    received = series(stats, "receive_qpc")
+    stage("send_interval", sent[:-1], sent[1:])
+    stage("receive_interval", received[:-1], received[1:])
+    stage("rtc_loopback", sent, received)
+    if pipe or texture is not None:
+        arrivals = series(stats, "pipe_qpc", batched=True)
+        if (stats.get("first_pipe_frame_qpc") != arrivals[0] or stats.get("last_receive_qpc") != received[-1]
+                or arrivals[0] >= received[-1]):
+            raise ValueError("Inconsistent live pipe overlap")
+        stage("receive_to_pipe", received, arrivals)
+    if texture is not None:
+        starts = series(texture, "decode_start_qpc")
+        transfers = series(texture, "transfer_qpc")
+        swaps = [row[1] for row in texture["swap_frame_id_qpc"]]
+        if (texture["qpc_frequency"] != frequency or texture["start_qpc"] != arrivals[0]
+                or texture["last_arrival_qpc"] != arrivals[-1] or texture["first_transfer_qpc"] != transfers[0]
+                or any(start < previous for start, previous in zip(starts[1:], swaps))):
+            raise ValueError("Inconsistent live texture timeline")
+        stage("pipe_to_decode", arrivals, starts)
+        stage("decode_and_transfer", starts, transfers)
+        stage("transfer_to_swap", transfers, swaps)
+        stage("send_to_swap", sent, swaps)
+        for key, ticks in (("decode_and_transfer_ms", sum(transfers) - sum(starts)),
+                           ("last_transfer_ms", transfers[-1] - arrivals[0])):
+            reported = texture.get(key)
+            if (type(reported) not in (float, int) or not 0 < reported < 2**71
+                    or not math.isclose(reported, ticks * 1000 / frequency)):
+                raise ValueError(f"Inconsistent {key} in live texture report")
+    return timings
+
+
 def run_peer(probe, source, received, run_dir, continuous=False, pipe_probe=None, incremental=False):
     probe_output = run_dir / "peer-stats.json"
     if not incremental:
@@ -103,7 +158,7 @@ def run_peer(probe, source, received, run_dir, continuous=False, pipe_probe=None
         raise ValueError("Expected 120 live pipe frames matching the received stream")
     if incremental:
         check_encoding_overlap(stats)
-    return cadence
+    return cadence, stats
 
 
 def check_received_markers(ffmpeg, received, run_dir):
@@ -228,12 +283,13 @@ def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False, texture_probe
                 run([str(probe), "--h264", str(source), "--live", str(received)], run_dir / "live-stderr.log", output)
             report = json.loads(output.read_bytes())
             swaps = check_texture_report(report, live=True)
-            cadence = check_peer_stats(report.get("peer_stats"), received.stat().st_size, continuous=True)
+            stats = report["peer_stats"]
+            cadence = check_peer_stats(stats, received.stat().st_size, continuous=True)
             if incremental:
-                check_encoding_overlap(report["peer_stats"])
+                check_encoding_overlap(stats)
         else:
-            cadence = run_peer(probe, source, received, run_dir, continuous=True, pipe_probe=pipe_probe,
-                               incremental=incremental)
+            cadence, stats = run_peer(probe, source, received, run_dir, continuous=True, pipe_probe=pipe_probe,
+                                      incremental=incremental)
         print(f"RTP timestamp cadence: {cadence:.2f} fps (not display fps)")
         check_headers(ffmpeg, received, run_dir, "received-trace-headers")
     else:
@@ -258,6 +314,9 @@ def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False, texture_probe
             metrics.update(encoder="h264_nvenc" if nvidia else "libx264", first_receive_before_final_source=True)
         if peer_stream or live:
             metrics["rtp_timestamp_fps"] = cadence
+            if live or sys.platform == "win32" or "qpc_frequency" in stats:
+                metrics["peer_timing_ms"] = peer_timing_metrics(stats, pipe=bool(pipe_probe),
+                                                               texture=report if live else None)
         if live:
             metrics["unique_qt_swaps"] = swaps
             metrics["queue_peak"] = report["queue_peak"]
