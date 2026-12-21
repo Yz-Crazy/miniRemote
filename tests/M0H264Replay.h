@@ -3,6 +3,8 @@
 #include "M0TextureSequence.h"
 
 #include <QByteArrayView>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QList>
 
 namespace remote::m0 {
@@ -62,6 +64,36 @@ inline QList<QByteArrayView> replayFrames(QByteArrayView bytes, ReplayInput inpu
     if (!finish(bytes.size()) || frames.size() != fixtureFps)
         return {};
     return frames;
+}
+
+template <typename Decode, typename Clock>
+QJsonObject measureDecode(const QList<QByteArrayView> &frames, qint64 frequency, Decode decode, Clock clock)
+{
+    QJsonObject report{{"status", "FAIL"}, {"qpc_frequency", frequency}};
+    if (frames.size() != fixtureFps || frequency <= 0)
+        return report;
+    std::array<qint64, fixtureFps + 1> ticks{};
+    int count = 0;
+    ticks.front() = clock();
+    for (const auto frame : frames) {
+        if (!decode(frame))
+            break;
+        const auto now = clock();
+        if (now <= ticks[count])
+            break;
+        ticks[++count] = now;
+    }
+    QJsonArray samples;
+    for (int index = 0; index <= count; ++index)
+        samples.append(ticks[index]);
+    report.insert("decode_qpc", samples);
+    report.insert("decoded_frames", count);
+    if (count == fixtureFps) {
+        const auto elapsed = ticks.back() - ticks.front();
+        report.insert("decode_fps", double(count) * frequency / elapsed);
+        report.insert("status", "PASS");
+    }
+    return report;
 }
 
 inline int replayFrameAt(const TextureSequence &sequence, std::int64_t elapsed)

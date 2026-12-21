@@ -45,6 +45,39 @@ qint64 counter()
     return value.QuadPart;
 }
 
+#ifdef MINIREMOTE_NVDEC
+int decodeBenchmark(const QList<QByteArrayView> &frames, qint64 frequency)
+{
+    ComPtr<IDXGIFactory1> factory;
+    ComPtr<IDXGIAdapter1> adapter;
+    DXGI_ADAPTER_DESC1 desc{};
+    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+        for (UINT index = 0; ; ++index) {
+            if (FAILED(factory->EnumAdapters1(index, adapter.ReleaseAndGetAddressOf())))
+                break;
+            if (SUCCEEDED(adapter->GetDesc1(&desc)) && desc.VendorId == 0x10de
+                && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
+                break;
+            adapter.Reset();
+        }
+    }
+    NvdecReplay decoder;
+    QJsonObject report{{"status", "FAIL"}};
+    if (!adapter) {
+        report.insert("operation", "find_nvidia_adapter");
+    } else {
+        if (decoder.initializeDecoder(adapter.Get()))
+            report = measureDecode(frames, frequency, [&](QByteArrayView frame) { return decoder.decodeOnly(frame); }, counter);
+        report.insert("adapter", QString::fromWCharArray(desc.Description));
+        if (!decoder.error.isEmpty())
+            report.insert("operation", decoder.error);
+    }
+    report.insert("case", "m0_nvdec_decode_only");
+    std::puts(QJsonDocument(report).toJson(QJsonDocument::Compact).constData());
+    return report.value("status").toString() == "PASS" ? 0 : 1;
+}
+#endif
+
 struct Measurement {
     TextureSequence sequence;
     QList<QByteArrayView> frames;
@@ -296,6 +329,8 @@ int main(int argc, char **argv)
     parser.addOption(input);
     const QCommandLineOption live("live", "Stream --h264 through the sibling PeerConnection probe; save received bytes.", "received-file");
     parser.addOption(live);
+    const QCommandLineOption decodeOnly("decode-only", "Measure unpaced NVDEC on --h264 without displaying frames.");
+    parser.addOption(decodeOnly);
 #endif
     if (!parser.parse(app.arguments())) {
         std::fprintf(stderr, "%s\n", qPrintable(parser.errorText()));
@@ -307,6 +342,10 @@ int main(int argc, char **argv)
     }
 #ifdef MINIREMOTE_NVDEC
     const bool replay = parser.isSet(input);
+    if (parser.isSet(decodeOnly) && (!replay || parser.isSet(live))) {
+        std::fputs("--decode-only requires --h264 without --live\n", stderr);
+        return 2;
+    }
 #else
     constexpr bool replay = false;
 #endif
@@ -368,6 +407,8 @@ int main(int argc, char **argv)
             std::fputs("Expected 120 High 5.1 Annex B frames with AUDs and one initial IDR\n", stderr);
             return 2;
         }
+        if (parser.isSet(decodeOnly))
+            return decodeBenchmark(sample.frames, frequency.QuadPart);
     }
 #endif
     QQuickWindow::setGraphicsApi(QSGRendererInterface::Direct3D11);

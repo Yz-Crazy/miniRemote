@@ -41,13 +41,9 @@ public:
 
     bool initialize(IDXGIAdapter *adapter, const std::array<ID3D11Texture2D *, textureCount> &textures)
     {
-        if (cuda_load_functions(&cuda, nullptr) || cuvid_load_functions(&video, nullptr))
-            return fail("load_nvidia_driver");
-        CUdevice device{};
-        if (!check(cuda->cuInit(0), "cuInit")
-            || !check(cuda->cuD3D11GetDevice(&device, adapter), "cuD3D11GetDevice")
-            || !check(cuda->cuCtxCreate(&context, 0, device), "cuCtxCreate")
-            || !check(cuda->cuModuleLoadData(&module, conversion), "cuModuleLoadData")
+        if (!initializeDecoder(adapter))
+            return false;
+        if (!check(cuda->cuModuleLoadData(&module, conversion), "cuModuleLoadData")
             || !check(cuda->cuModuleGetFunction(&kernel, module, "nv12_rgba"), "cuModuleGetFunction")
             || !check(cuda->cuMemAllocPitch(&rgba, &stride, 1920 * 4, 1080, 4), "cuMemAllocPitch"))
             return false;
@@ -56,6 +52,18 @@ public:
                        "cuGraphicsD3D11RegisterResource"))
                 return false;
         }
+        return true;
+    }
+
+    bool initializeDecoder(IDXGIAdapter *adapter)
+    {
+        if (cuda_load_functions(&cuda, nullptr) || cuvid_load_functions(&video, nullptr))
+            return fail("load_nvidia_driver");
+        CUdevice device{};
+        if (!check(cuda->cuInit(0), "cuInit")
+            || !check(cuda->cuD3D11GetDevice(&device, adapter), "cuD3D11GetDevice")
+            || !check(cuda->cuCtxCreate(&context, 0, device), "cuCtxCreate"))
+            return false;
         CUVIDPARSERPARAMS params{};
         params.CodecType = cudaVideoCodec_H264;
         params.ulMaxNumDecodeSurfaces = 1;
@@ -66,6 +74,19 @@ public:
     }
 
     bool write(QByteArrayView bytes, int slot)
+    {
+        return process(bytes, resources[slot]);
+    }
+
+    bool decodeOnly(QByteArrayView bytes)
+    {
+        return process(bytes, nullptr);
+    }
+
+    QString error;
+
+private:
+    bool process(QByteArrayView bytes, CUgraphicsResource resource)
     {
         picture = -1;
         CUVIDSOURCEDATAPACKET packet{};
@@ -86,18 +107,15 @@ public:
         if (check(video->cuvidGetDecodeStatus(decoder, picture, &status), "cuvidGetDecodeStatus")) {
             if (status.decodeStatus != cuvidDecodeStatus_Success)
                 fail("invalid_decode_status", int(status.decodeStatus));
-            else if (check(cuda->cuGraphicsMapResources(1, &resources[slot], nullptr), "cuGraphicsMapResources")) {
-                convert(nv12, pitch, resources[slot]);
-                check(cuda->cuGraphicsUnmapResources(1, &resources[slot], nullptr), "cuGraphicsUnmapResources");
+            else if (resource && check(cuda->cuGraphicsMapResources(1, &resource, nullptr), "cuGraphicsMapResources")) {
+                convert(nv12, pitch, resource);
+                check(cuda->cuGraphicsUnmapResources(1, &resource, nullptr), "cuGraphicsUnmapResources");
             }
         }
         check(video->cuvidUnmapVideoFrame(decoder, nv12), "cuvidUnmapVideoFrame");
         return error.isEmpty();
     }
 
-    QString error;
-
-private:
     bool fail(const char *operation, int code = 0)
     {
         if (error.isEmpty()) {

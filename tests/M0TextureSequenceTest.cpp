@@ -10,6 +10,33 @@ class M0TextureSequenceTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void unpacedDecodeIncludesFirstFrameAndRejectsPartialRuns()
+    {
+        const QList<QByteArrayView> frames(fixtureFps, QByteArrayView("frame"));
+        qint64 now = 5000;
+        int calls = 0;
+        auto decode = [&](QByteArrayView) {
+            now += calls++ == 0 ? 101 : 1;
+            return true;
+        };
+        auto clock = [&] { return now; };
+        const auto report = measureDecode(frames, 1000, decode, clock);
+        QCOMPARE(report.value("status").toString(), "PASS");
+        QCOMPARE(report.value("decode_fps").toDouble(), 120000.0 / 220);
+        QCOMPARE(report.value("decode_qpc").toArray().size(), 121);
+        QCOMPARE(calls, 120);
+        calls = 0;
+        const auto failed = measureDecode(frames, 1000, [&](QByteArrayView frame) {
+            return calls < 47 && decode(frame);
+        }, clock);
+        QCOMPARE(failed.value("status").toString(), "FAIL");
+        QCOMPARE(failed.value("decoded_frames").toInt(), 47);
+        QVERIFY(!failed.contains("decode_fps"));
+        const auto stalled = measureDecode(frames, 1000, [](QByteArrayView) { return true; }, clock);
+        QCOMPARE(stalled.value("status").toString(), "FAIL");
+        QVERIFY(!stalled.contains("decode_fps"));
+    }
+
     void liveFramesSurviveSplitReadsAndTimestampWrap()
     {
         LiveFrames live;

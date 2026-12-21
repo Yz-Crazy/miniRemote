@@ -35,6 +35,25 @@ class PeerVerifierTest(unittest.TestCase):
             self.assertLess(len(message), 5000)
             self.assertEqual(log.read_bytes(), b"x" * 10000 + b"\xff\n" + diagnostic)
 
+    def test_decode_throughput_includes_first_frame_and_slow_frames(self):
+        ticks = [500]
+        for duration in [100, *([10] * 6), *([5] * 113)]:
+            ticks.append(ticks[-1] + duration)
+        report = dict(case="m0_nvdec_decode_only", status="PASS", adapter="fixture",
+                      decoded_frames=120, qpc_frequency=1000, decode_qpc=ticks, decode_fps=120000 / 725)
+        verify = verifier["decode_metrics"]
+        measured = verify(report)
+        self.assertEqual(measured["decode_elapsed_ms"], 725)
+        self.assertEqual(measured["decode_first_frame_ms"], 100)
+        self.assertEqual(measured["decode_p95_ms"], 10)
+        self.assertAlmostEqual(measured["decode_fps"], 120000 / 725)
+        for changes in ({"case": "m0_nvdec_texture"}, {"adapter": ""}, {"status": "FAIL"},
+                        {"decoded_frames": 119}, {"qpc_frequency": 0}, {"decode_fps": 120},
+                        {"decode_fps": float("nan")}, {"decode_qpc": ticks[1:]},
+                        {"decode_qpc": ticks[:-1] + [ticks[-2]]}, {"decode_qpc": [False] + ticks[1:]}):
+            with self.subTest(field=next(iter(changes))), self.assertRaises(ValueError):
+                verify(dict(report, **changes))
+
     def test_missing_and_invalid_timestamps(self):
         for value in (None, [], self.sent[:-1], self.sent + [1], [True] * 120, [-1] * 120, [2**32] * 120):
             with self.subTest(value=value), self.assertRaises(ValueError):

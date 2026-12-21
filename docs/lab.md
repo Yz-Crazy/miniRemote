@@ -204,6 +204,20 @@ $LASTEXITCODE | Set-Content "$run\nvdec-texture.exit-code.txt"
 
 检查 `case=m0_nvdec_texture`、退出码 `0`、`status=PASS`、`transferred_frames=120`，以及 `swap_frame_id_qpc` 的 0–119 顺序。`decode_and_transfer_ms` 累加解码、转换、拷贝与同步用时；`last_transfer_ms` 从采样开始计至最后一次交接，包含节拍等待。超过一秒的尾帧会保留记录但不计入首秒换帧数。功能通过不代表达到 120 fps。保留驱动、显卡、屏幕刷新率和日志。文件回放不验证实时 RTC 接收、颜色准确度或实际屏幕帧率，不能作为 A2/A3 证据。
 
+### NVDEC 独立解码吞吐
+
+`--live --nvidia` 和 `--texture-probe` 在显示测试与码流校验结束后，另起进程不按帧率限速地解码同一份 `reconstructed.h264`。单独复测时使用已通过 High 5.1、I/P 切片和帧号校验的文件，在解压目录运行：
+
+```powershell
+& .\bin\remote-m0-texture-probe.exe --h264 "$run\reconstructed.h264" --decode-only 2> "$run\decode-retest.log" |
+    Set-Content -Encoding utf8 "$run\decode-retest.json"
+$LASTEXITCODE | Set-Content "$run\decode-retest.exit-code.txt"
+```
+
+选择 DXGI 枚举的首块 NVIDIA 硬件适配器。多显卡时核对 `decode_adapter` 与显示报告的 `adapter`。计时从提交第一帧前到最后一帧解除映射后，包含首帧创建解码器、逐帧解析、NVDEC 解码、映射和状态检查；不含文件读取、CUDA 上下文和解析器初始化、RGBA 转换、纹理拷贝或 Qt 换帧。该串行测量仅代表本探针的 120 帧处理吞吐。
+
+自动测试保留 `nvdec-decode-only.json` 和 `nvdec-decode-only.log`。用 121 个递增的 `decode_qpc` 计时点和 `qpc_frequency` 复算整段吞吐，在 `metrics.json` 中记录 `decode_fps`、`decode_elapsed_ms`、`decode_first_frame_ms` 和最近秩 `decode_p95_ms`。失败或缺帧不输出有效吞吐。功能通过与吞吐是否达到 120 fps 分开记录。
+
 ### NVDEC 文件回放拍屏
 
 使用带帧号的新码流。按上文相机要求在回放开始前启动录像，从首次显示夹具画面起连续取一秒。示例为实际采样率 240 fps，`$first` 为原始录像起始帧索引，裁剪坐标须按相机画面校准。`$run` 指向同一轮验证目录，保留原始录像、裁剪参数和回放退出码。

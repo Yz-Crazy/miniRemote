@@ -1,5 +1,6 @@
 import argparse
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -109,6 +110,30 @@ def check_received_markers(ffmpeg, received, run_dir):
     check_decoded_markers(output.read_bytes())
 
 
+def decode_metrics(report):
+    if (not isinstance(report, dict) or report.get("case") != "m0_nvdec_decode_only"
+            or report.get("status") != "PASS" or report.get("decoded_frames") != FRAME_COUNT
+            or not isinstance(report.get("adapter"), str) or not report["adapter"].strip()):
+        raise ValueError("Expected 120 completed NVDEC frames and an adapter")
+    ticks = report.get("decode_qpc")
+    frequency = report.get("qpc_frequency")
+    if (type(frequency) is not int or not 0 < frequency < 2**63
+            or not isinstance(ticks, list) or len(ticks) != FRAME_COUNT + 1
+            or any(type(value) is not int or not 0 <= value < 2**63 for value in ticks)):
+        raise ValueError("Invalid NVDEC timing samples")
+    intervals = [end - start for start, end in zip(ticks, ticks[1:])]
+    if min(intervals) <= 0:
+        raise ValueError("NVDEC timestamps must increase")
+    fps = FRAME_COUNT * frequency / (ticks[-1] - ticks[0])
+    reported = report.get("decode_fps")
+    if type(reported) not in (float, int) or not 0 < reported < 2**71 or not math.isclose(reported, fps):
+        raise ValueError("NVDEC throughput does not match the raw timing samples")
+    return {"decode_adapter": report["adapter"], "decode_fps": fps,
+            "decode_elapsed_ms": (ticks[-1] - ticks[0]) * 1000 / frequency,
+            "decode_first_frame_ms": intervals[0] * 1000 / frequency,
+            "decode_p95_ms": sorted(intervals)[(95 * FRAME_COUNT - 1) // 100] * 1000 / frequency}
+
+
 def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False, texture_probe=None, live=False, pipe_probe=None):
     run_dir.mkdir(parents=True)
     source = run_dir / "high51-1080p120.h264"
@@ -174,6 +199,12 @@ def check(probe, ffmpeg, run_dir, nvidia=False, peer_stream=False, texture_probe
             run([str(texture_probe), "--h264", str(received)], run_dir / "nvdec-stderr.log", output)
             metrics["unique_qt_swaps"] = check_texture_report(json.loads(output.read_bytes()))
             print(f"NVDEC replay: {metrics['unique_qt_swaps']} first-second Qt swaps (not display fps)")
+        if live or texture_probe:
+            decoder = probe if live else texture_probe
+            output = run_dir / "nvdec-decode-only.json"
+            run([str(decoder), "--h264", str(received), "--decode-only"], run_dir / "nvdec-decode-only.log", output)
+            metrics.update(decode_metrics(json.loads(output.read_bytes())))
+            print(f"Unpaced NVDEC: {metrics['decode_fps']:.2f} fps on {metrics['decode_adapter']}")
         (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="ascii")
 
 
