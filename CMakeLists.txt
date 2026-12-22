@@ -170,10 +170,23 @@ if(MINIREMOTE_M0_RTC_DIR)
     target_link_libraries(remote-session PRIVATE miniremote-m0-rtc)
     target_compile_definitions(remote-session PUBLIC MINIREMOTE_WEBRTC_VIDEO)
     if(APPLE)
-        set_source_files_properties("${rtc_library}" PROPERTIES MACOSX_PACKAGE_LOCATION Frameworks)
+        # GN's ./ install name bypasses LC_RPATH. Fix the consumers without
+        # modifying the cached library or the copies embedded in the bundles.
+        get_filename_component(rtc_name "${rtc_library}" NAME)
+        function(fix_rtc_install_name target search_path)
+            set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "${search_path}")
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND "${CMAKE_INSTALL_NAME_TOOL}" -change "./${rtc_name}" "@rpath/${rtc_name}"
+                        "$<TARGET_FILE:${target}>"
+                VERBATIM)
+        endfunction()
         foreach(app IN ITEMS remote-host remote-viewer)
-            target_sources(${app} PRIVATE "${rtc_library}")
-            set_property(TARGET ${app} APPEND PROPERTY BUILD_RPATH "@executable_path/../Frameworks")
+            fix_rtc_install_name(${app} "@executable_path/../Frameworks")
+            set(frameworks "$<TARGET_BUNDLE_DIR:${app}>/Contents/Frameworks")
+            add_custom_command(TARGET ${app} POST_BUILD
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${frameworks}"
+                COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${rtc_library}" "${frameworks}/${rtc_name}"
+                VERBATIM)
         endforeach()
     endif()
 endif()
@@ -262,4 +275,11 @@ if(BUILD_TESTING)
     add_test(NAME pairing COMMAND pairing-tests -o -,txt -o pairing.junit.xml,junitxml)
     set_tests_properties(pairing PROPERTIES RESOURCE_LOCK lan_discovery)
     set_tests_properties(pairing PROPERTIES TIMEOUT 75 ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
+    if(APPLE AND MINIREMOTE_M0_RTC_DIR)
+        foreach(test_target IN ITEMS m1-video-tests pairing-tests m1-viewer-tests)
+            if(TARGET ${test_target})
+                fix_rtc_install_name(${test_target} "${MINIREMOTE_M0_RTC_DIR}")
+            endif()
+        endforeach()
+    endif()
 endif()
