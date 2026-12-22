@@ -11,8 +11,11 @@ on:
       - third_party/webrtc-m0/**
       - third_party/versions.lock
       - scripts/build-webrtc-m0.py
+      - apps/viewer/**
+      - apps/PreviewItem.*
       - src/rtc/**
       - tests/M1VideoTest.cpp
+      - tests/M1ViewerTest.cpp
       - tests/PairingTest.cpp
 
 permissions:

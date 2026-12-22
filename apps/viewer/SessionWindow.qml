@@ -1,0 +1,77 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import MiniRemote.Session
+import "Theme.js" as Theme
+
+ApplicationWindow {
+    id: remoteWindow
+    objectName: "sessionWindow"
+    required property Session session
+    required property string deviceId
+    transientParent: null
+    title: qsTr("miniRemote · 远程会话 · %1").arg(deviceId)
+    minimumWidth: 480
+    minimumHeight: 300
+    color: "#090c10"
+    visible: session.state === Session.Connected
+    onClosing: session.disconnectPeer()
+    Component.onCompleted: {
+        width = Math.min(1280, Screen.desktopAvailableWidth * 0.85)
+        height = Math.min(width * 9 / 16 + toolbar.height, Screen.desktopAvailableHeight * 0.85)
+    }
+
+    function bringToFront() {
+        if (visibility === Window.Minimized)
+            showNormal()
+        raise()
+        requestActivate()
+    }
+
+    header: Rectangle {
+        id: toolbar
+        implicitHeight: controls.implicitHeight + 20
+        color: Theme.surface
+        RowLayout {
+            id: controls
+            anchors.fill: parent
+            anchors.leftMargin: 16
+            anchors.rightMargin: 16
+            spacing: 16
+            Label {
+                text: qsTr("只读预览")
+                color: Theme.accent
+                font.weight: Font.DemiBold
+            }
+            Label {
+                Layout.fillWidth: true
+                color: Theme.text
+                elide: Text.ElideRight
+                text: remoteWindow.session.status
+            }
+            Label {
+                visible: remoteWindow.session.hasPreviewFrame
+                text: qsTr("%1 × %2").arg(preview.frameSize.width).arg(preview.frameSize.height)
+                color: Theme.muted
+            }
+            Button {
+                objectName: "endSessionButton"
+                text: qsTr("本地结束")
+                onClicked: remoteWindow.session.disconnectPeer()
+            }
+        }
+    }
+
+    PreviewItem {
+        id: preview
+        anchors.fill: parent
+        visible: remoteWindow.session.hasPreviewFrame
+        frame: remoteWindow.session.previewFrame
+    }
+    Label {
+        anchors.centerIn: parent
+        visible: !remoteWindow.session.hasPreviewFrame
+        color: Theme.muted
+        text: remoteWindow.session.previewAvailable ? qsTr("等待画面") : qsTr("被控端未提供画面")
+    }
+}

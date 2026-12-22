@@ -8,10 +8,10 @@ ApplicationWindow {
     id: window
     required property Session session
     required property string monospaceFamily
-    width: 820
-    height: 760
+    width: 610
+    height: 570
     minimumWidth: 490
-    minimumHeight: 630
+    minimumHeight: 570
     visible: true
     title: qsTr("miniRemote · 主控端")
     color: Theme.background
@@ -23,6 +23,14 @@ ApplicationWindow {
     palette.highlight: Theme.accent
     palette.highlightedText: Theme.ink
     palette.accent: Theme.accent
+    onClosing: window.session.disconnectPeer()
+
+    SessionWindow {
+        id: sessionWindow
+        session: window.session
+        deviceId: deviceIdField.text
+        palette: window.palette
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -64,6 +72,7 @@ ApplicationWindow {
                 }
                 TextField {
                     id: deviceIdField
+                    objectName: "deviceIdField"
                     Layout.fillWidth: true
                     placeholderText: qsTr("输入 9 位设备 ID")
                     Accessible.name: qsTr("被控端设备 ID")
@@ -80,6 +89,7 @@ ApplicationWindow {
                 }
                 TextField {
                     id: passwordField
+                    objectName: "passwordField"
                     Layout.fillWidth: true
                     enabled: window.session.ready && window.session.state === Session.Idle
                     Accessible.name: qsTr("验证码")
@@ -96,6 +106,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.topMargin: 6
                     Button {
+                        objectName: "connectButton"
                         text: window.session.state === Session.Idle ? qsTr("请求连接") : qsTr("断开")
                         enabled: window.session.ready && (window.session.state !== Session.Idle ||
                                                          (deviceIdField.acceptableInput && passwordField.acceptableInput))
@@ -108,6 +119,11 @@ ApplicationWindow {
                                 window.session.disconnectPeer()
                             }
                         }
+                    }
+                    Button {
+                        text: qsTr("显示会话")
+                        visible: window.session.state === Session.Connected
+                        onClicked: sessionWindow.bringToFront()
                     }
                     Label {
                         Layout.fillWidth: true
@@ -135,28 +151,7 @@ ApplicationWindow {
                 wrapMode: Text.WrapAnywhere
             }
         }
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.minimumHeight: 120
-            color: Theme.ink
-            border.color: Theme.outline
-            clip: true
-
-            PreviewItem {
-                anchors.fill: parent
-                anchors.margins: 1
-                visible: window.session.hasPreviewFrame
-                frame: window.session.previewFrame
-            }
-            Label {
-                anchors.centerIn: parent
-                visible: !window.session.hasPreviewFrame
-                color: Theme.muted
-                text: window.session.previewAvailable ? qsTr("等待画面")
-                      : window.session.state === Session.Connected ? qsTr("被控端未提供画面") : qsTr("未连接")
-            }
-        }
+        Item { Layout.fillHeight: true }
         ColumnLayout {
             Layout.fillWidth: true
             visible: window.session.ready

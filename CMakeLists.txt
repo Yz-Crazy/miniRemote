@@ -51,13 +51,14 @@ function(add_remote_app role module)
     set_target_properties(${target} PROPERTIES MACOSX_BUNDLE_GUI_IDENTIFIER "org.miniremote.${role}")
     set_source_files_properties(apps/${role}/Main.qml PROPERTIES QT_RESOURCE_ALIAS Main.qml)
     qt_add_qml_module(${target} URI ${module}
-        QML_FILES apps/${role}/Main.qml apps/Theme.js
+        QML_FILES apps/${role}/Main.qml apps/Theme.js ${ARGN}
     )
 endfunction()
 
 set_source_files_properties(apps/Theme.js PROPERTIES QT_RESOURCE_ALIAS Theme.js)
+set_source_files_properties(apps/viewer/SessionWindow.qml PROPERTIES QT_RESOURCE_ALIAS SessionWindow.qml)
 add_remote_app(host MiniRemote.Host)
-add_remote_app(viewer MiniRemote.Viewer)
+add_remote_app(viewer MiniRemote.Viewer apps/viewer/SessionWindow.qml)
 
 if(WIN32)
     if(OPENSSL_ROOT_DIR)
@@ -271,6 +272,17 @@ if(BUILD_TESTING)
     add_test(NAME m1-video COMMAND m1-video-tests -o -,txt)
     set_tests_properties(m1-video PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
     set_tests_properties(m1-video PROPERTIES RESOURCE_LOCK lan_discovery)
+    qt_add_executable(m1-viewer-tests tests/M1ViewerTest.cpp apps/PreviewItem.cpp apps/PreviewItem.h)
+    target_include_directories(m1-viewer-tests PRIVATE apps)
+    target_link_libraries(m1-viewer-tests PRIVATE remote-session Qt6::Quick Qt6::QuickControls2 Qt6::Test)
+    qt_add_resources(m1-viewer-tests viewer_ui PREFIX "/viewer"
+        FILES apps/viewer/Main.qml apps/viewer/SessionWindow.qml apps/Theme.js)
+    add_test(NAME m1-viewer COMMAND m1-viewer-tests -o -,txt)
+    set_tests_properties(m1-viewer PROPERTIES TIMEOUT 60 RESOURCE_LOCK lan_discovery
+        ENVIRONMENT "QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1")
+    if(APPLE)
+        set_property(TEST m1-viewer APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
     target_link_libraries(pairing-tests PRIVATE remote-session Qt6::Test)
     add_test(NAME pairing COMMAND pairing-tests -o -,txt -o pairing.junit.xml,junitxml)
     set_tests_properties(pairing PROPERTIES RESOURCE_LOCK lan_discovery)
