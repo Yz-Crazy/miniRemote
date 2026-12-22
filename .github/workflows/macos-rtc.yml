@@ -11,9 +11,9 @@ on:
       - third_party/webrtc-m0/**
       - third_party/versions.lock
       - scripts/build-webrtc-m0.py
-      - apps/viewer/**
-      - apps/PreviewItem.*
-      - src/rtc/**
+      - scripts/package-macos.py
+      - apps/**
+      - src/**
       - tests/M1VideoTest.cpp
       - tests/M1ViewerTest.cpp
       - tests/PairingTest.cpp
@@ -83,6 +83,13 @@ jobs:
         with:
           name: miniRemote-macos-x64-rtc
           path: out/rtc-mac
+          if-no-files-found: error
+      - name: Package and smoke-test standalone macOS apps
+        run: python3 scripts/package-macos.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: out/miniRemote-macos-x64-apps.zip
+          archive: false
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()

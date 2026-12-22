@@ -20,7 +20,9 @@ macOS 被控端加 `--test-picture` 时共享带帧号的动态测试图。默�
 
 ### macOS 主控接收 Windows WebRTC 视频
 
-Intel Mac 从同一提交的 Actions「macOS WebRTC」下载 `miniRemote-macos-x64-rtc`，将压缩包中的动态库和版本文件解压到仓库的 `out/rtc-mac/`。这是原生库，仍需本机的 Qt、OpenSSL 和 CMake。也可按[实验手册](docs/lab.md)在本机编译依赖。
+Intel Mac 从同一提交的 Actions「macOS WebRTC」下载 **`miniRemote-macos-x64-apps.zip`**，用访达解压，将 `remote-viewer.app` 拖到“应用程序”后打开。包内的 `remote-host.app` 可单独安装，用于测试图联测。两端各自内置 Qt、QML、OpenSSL 和 WebRTC，无需安装开发工具。当前使用临时签名，未经 Apple 公证，首次打开可能受到 macOS 安全策略限制。
+
+如需从源码构建，可下载同一提交的 `miniRemote-macos-x64-rtc`，将动态库和版本文件解压到仓库的 `out/rtc-mac/`，也可按[实验手册](docs/lab.md)编译依赖。准备好上文的开发环境后运行以下命令。
 
 ```sh
 cmake --preset macos-rtc
@@ -28,6 +30,8 @@ cmake --build --preset macos-rtc --parallel 4
 ctest --preset macos-rtc --output-on-failure
 open out/build/macos-rtc/remote-viewer.app
 ```
+
+在 Intel Mac 上复现 Actions 打包时，使用同一套 Qt 6.8.2 的 `qmake`、`macdeployqt` 和 Python 3.9 或以上版本运行 `python3 scripts/package-macos.py`。脚本解压后检查两个应用的签名、依赖和离屏启动，通过后输出 `out/miniRemote-macos-x64-apps.zip`。
 
 在 Windows `full` 包运行 `bin\remote-host.exe --test-picture`，选择与 Mac 同子网的 IPv4 地址并打开远程协助。Mac 用设备 ID 和验证码连接，确认状态为“WebRTC 视频已连接”、帧号持续变化，结束会话后画面清空。再去掉 `--test-picture` 重启 Windows 被控端测试主屏幕。两端允许本地网络通信，视频使用 UDP。协议不匹配时连接会结束，不会自动切换到 JPEG。
 
