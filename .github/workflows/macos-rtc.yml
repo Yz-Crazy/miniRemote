@@ -13,6 +13,7 @@ on:
       - scripts/build-webrtc-m0.py
       - src/rtc/**
       - tests/M1VideoTest.cpp
+      - tests/PairingTest.cpp
 
 permissions:
   contents: read

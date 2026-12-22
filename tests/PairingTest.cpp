@@ -12,7 +12,6 @@
 #include <QNetworkProxy>
 #include <QSignalSpy>
 #include <QSslConfiguration>
-#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <QWebSocket>
@@ -172,14 +171,16 @@ void PairingTest::lanCredentialsResolveOnSelectedInterface()
     const auto endpoint = host.endpoint();
     QVERIFY(endpoint.startsWith(addresses[1] + ':'));
 
-    QTcpSocket loopbackProbe;
-    loopbackProbe.setProxy(QNetworkProxy::NoProxy);
-    QSignalSpy connections(&loopbackProbe, &QTcpSocket::connected);
-    QSignalSpy errors(&loopbackProbe, &QTcpSocket::errorOccurred);
-    loopbackProbe.connectToHost(QHostAddress::LocalHost, endpoint.section(u':', 1).toUShort());
-    QTRY_VERIFY(!connections.isEmpty() || !errors.isEmpty());
-    QVERIFY(connections.isEmpty());
-    QCOMPARE(loopbackProbe.error(), QAbstractSocket::ConnectionRefusedError);
+    // Another service can listen on the same port on loopback. Check the host's own listener.
+    const auto verifyListener = [&host](const QString &address) {
+        auto servers = host.findChildren<QWebSocketServer *>(Qt::FindDirectChildrenOnly);
+        servers.removeIf([](const auto *server) { return !server->isListening(); });
+        QCOMPARE(servers.size(), 1);
+        const auto *server = servers.constFirst();
+        QCOMPARE(server->serverAddress(), QHostAddress(address));
+        QCOMPARE(server->serverPort(), host.endpoint().section(u':', 1).toUShort());
+    };
+    verifyListener(addresses[1]);
 
     const auto id = host.deviceId();
     viewer.connectTo(id, host.temporaryPassword());
@@ -189,6 +190,7 @@ void PairingTest::lanCredentialsResolveOnSelectedInterface()
     host.stopListening();
     QTRY_COMPARE(viewer.state(), Session::Idle);
     QVERIFY2(host.startListening(0), qPrintable(host.status()));
+    verifyListener("127.0.0.1");
     QCOMPARE(host.deviceId(), id);
     viewer.connectTo(id, host.temporaryPassword());
     QTRY_COMPARE(viewer.state(), Session::Connected);
