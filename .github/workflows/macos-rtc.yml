@@ -6,6 +6,8 @@ on:
     branches: [m1/webrtc-video]
     paths:
       - .github/workflows/macos-rtc.yml
+      - CMakeLists.txt
+      - CMakePresets.json
       - third_party/webrtc-m0/**
       - third_party/versions.lock
       - scripts/build-webrtc-m0.py
@@ -25,7 +27,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         id: rtc
         with:
           path: out/rtc-mac
@@ -49,6 +51,12 @@ jobs:
           python3 scripts/build-webrtc-m0.py "$checkout/src"
           output="$checkout/src/out/miniremote-m1-mac"
           cp "$output/libminiremote_m0_rtc.dylib" "$output/miniremote-webrtc-revision.txt" out/rtc-mac/
+      - name: Save pinned WebRTC video library
+        if: steps.rtc.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: out/rtc-mac
+          key: ${{ steps.rtc.outputs.cache-primary-key }}
       - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06
         with:
           version: '6.8.2'
