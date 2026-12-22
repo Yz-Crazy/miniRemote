@@ -10,9 +10,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Qt6 6.8.2 EXACT REQUIRED COMPONENTS Gui Quick QuickControls2 WebSockets)
-if(APPLE AND TARGET WrapOpenGL::WrapOpenGL AND NOT WrapOpenGL_AGL)
+if(APPLE AND TARGET WrapOpenGL::WrapOpenGL)
+    # Qt 6.8.2 can find AGL on the host even when the selected SDK cannot link it.
+    # Remove both forms of this unused dependency while keeping OpenGL.
     get_target_property(qt_opengl_links WrapOpenGL::WrapOpenGL INTERFACE_LINK_LIBRARIES)
-    list(REMOVE_ITEM qt_opengl_links "-framework AGL")
+    list(REMOVE_ITEM qt_opengl_links "-framework AGL" "${WrapOpenGL_AGL}")
     set_property(TARGET WrapOpenGL::WrapOpenGL PROPERTY INTERFACE_LINK_LIBRARIES "${qt_opengl_links}")
 endif()
 find_package(OpenSSL 3.6.0 REQUIRED COMPONENTS Crypto)
