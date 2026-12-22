@@ -79,13 +79,30 @@ private slots:
             QTRY_VERIFY(sessionWindow->isExposed());
             sessionWindow->resize(640, 540);
             QTRY_COMPARE(sessionWindow->size(), QSize(640, 540));
+            QTRY_COMPARE(preview->width(), 640.0);
             QTRY_VERIFY(preview->height() > 400);
+            QSignalSpy swaps(sessionWindow, &QQuickWindow::frameSwapped);
+            sessionWindow->update();
+            QTRY_VERIFY(!swaps.isEmpty());
             const auto rendered = sessionWindow->grabWindow();
             QVERIFY(!rendered.isNull());
+            QCOMPARE(rendered.size(), sessionWindow->size() * sessionWindow->devicePixelRatio());
+            // The window includes the toolbar. Sample both bars in the preview's scene coordinates.
+            const auto dpr = sessionWindow->devicePixelRatio();
+            const auto area = preview->mapRectToScene(preview->boundingRect());
             const auto center = rendered.pixelColor(rendered.rect().center());
             QVERIFY((blue ? center.blue() : center.red()) > 200);
-            const auto bottom = rendered.pixelColor(rendered.width() / 2, rendered.height() - 10);
-            QVERIFY(bottom.red() < 50 && bottom.blue() < 50);
+            const int x = rendered.width() / 2;
+            const int topY = qRound(area.top() * dpr) + 10;
+            const int bottomY = qRound(area.bottom() * dpr) - 10;
+            QVERIFY(rendered.valid(x, topY) && rendered.valid(x, bottomY));
+            for (const int y : {bottomY, topY}) {
+                const auto pixel = rendered.pixelColor(x, y);
+                const auto details = QStringLiteral("attempt=%1 dpr=%2 image=%3x%4 previewY=%5 height=%6 pixel(%7,%8)=%9")
+                                         .arg(attempt).arg(dpr).arg(rendered.width()).arg(rendered.height())
+                                         .arg(area.top()).arg(area.height()).arg(x).arg(y).arg(pixel.name());
+                QVERIFY2(pixel.red() < 50 && pixel.green() < 50 && pixel.blue() < 50, qPrintable(details));
+            }
             if (attempt == 0)
                 QVERIFY(sessionWindow->close());
             else if (attempt == 1)

@@ -50,7 +50,7 @@ M0 的固定版本 WebRTC 构建入口、Qt 探针和验收步骤见 [实验手�
 
 ### M1 集显 Windows 视频联测
 
-从 Windows Release 下载本次代码构建的 `miniRemote-windows-x64-full`，两端解压同一包。工作流自动构建推送到 main 的代码，其他分支可从 Run workflow 选择分支手动运行。本地编译按实验手册传入重新构建的 `MINIREMOTE_M0_RTC_DIR`；旧版 DLL 不提供视频接口。
+推送到 `main` 或 `m1/webrtc-video` 会自动触发 Windows Release，分别构建 `clients` 和 `full`。其他分支可从 Run workflow 选择分支手动运行。Windows 双机联测时，从同一次构建下载 `miniRemote-windows-x64-full`，两端解压同一包。与 Mac 联测时，核对两个工作流的提交号是否一致。本地编译按实验手册传入重新构建的 `MINIREMOTE_M0_RTC_DIR`，旧版 DLL 不提供视频接口。
 
 在包根目录先运行 `.\bin\remote-host.exe --test-picture` 和 `.\bin\remote-viewer.exe`，按下节连接。确认显示“WebRTC 视频已连接”、测试图帧号持续变化，本地结束后清屏。退出被控端后去掉 `--test-picture` 再启动，验证主屏共享。双机联测时在可信的本地网络为两个应用允许 UDP 通信，记录两端构建号、环境、连接方式、画面和断开结果。
 

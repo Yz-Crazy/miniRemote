@@ -65,6 +65,7 @@ ApplicationWindow {
     PreviewItem {
         id: preview
         anchors.fill: parent
+        fillColor: remoteWindow.color
         visible: remoteWindow.session.hasPreviewFrame
         frame: remoteWindow.session.previewFrame
     }
