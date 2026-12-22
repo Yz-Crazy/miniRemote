@@ -1,3 +1,4 @@
+import argparse
 import os
 from pathlib import Path
 import re
@@ -49,7 +50,34 @@ def deploy(app, role, ssl_library, plugins):
         subprocess.run(["codesign", "--force", "--sign", "-", target], check=True)
 
 
-def verify(app):
+def check_deployment_target(app, target):
+    contents = app / "Contents"
+    frameworks = contents / "Frameworks"
+    binaries = [contents / "MacOS" / app.stem]
+    binaries.extend(path for path in contents.rglob("*.dylib") if not path.is_symlink())
+    binaries.extend(path / path.stem for path in frameworks.glob("*.framework"))
+    commands = output("otool", "-arch", "x86_64", "-l", *binaries)
+
+    def version_tuple(value):
+        return tuple(map(int, (value + ".0.0").split(".")[:3]))
+
+    checked = set()
+    for section in re.split(r"(?=^/)", commands, flags=re.M):
+        minimum = re.search(r"cmd LC_(?:BUILD_VERSION|VERSION_MIN_MACOSX)\s+cmdsize \d+\s+"
+                            r"(?:platform \S+\s+)?(?:minos|version) ([0-9.]+)", section)
+        if not minimum:
+            continue
+        binary = Path(section.partition("\n")[0].removesuffix(":").split(" (architecture ")[0])
+        if version_tuple(minimum[1]) > version_tuple(target):
+            raise RuntimeError(f"{binary} requires macOS {minimum[1]}, target is {target}")
+        checked.add(binary)
+    missing = set(binaries) - checked
+    if missing:
+        raise RuntimeError(f"Could not verify minimum macOS version for {missing}")
+    print(f"{app.name}: verified {len(checked)} x86_64 binaries for macOS {target}")
+
+
+def verify(app, target=None):
     print(f"Checking extracted {app.name}", flush=True)
     contents = app / "Contents"
     executable = contents / "MacOS" / app.stem
@@ -59,6 +87,8 @@ def verify(app):
         if not required.is_file() or not required.resolve().is_relative_to(contents):
             raise RuntimeError(f"Missing bundled dependency: {required}")
     subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+    if target:
+        check_deployment_target(app, target)
     env = {"HOME": os.environ["HOME"], "PATH": "/usr/bin:/bin", "LC_ALL": "en_US.UTF-8",
            "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software",
            "QT_FORCE_STDERR_LOGGING": "1", "DYLD_PRINT_LIBRARIES": "1"}
@@ -79,8 +109,18 @@ def verify(app):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check-deployment-target", action="store_true",
+                        help="Require every bundled x86_64 binary to support the CMake deployment target")
+    args = parser.parse_args()
     os.environ["LC_ALL"] = "en_US.UTF-8"
     cache = (BUILD / "CMakeCache.txt").read_text()
+    target = None
+    if args.check_deployment_target:
+        entry = re.search(r"^CMAKE_OSX_DEPLOYMENT_TARGET:[^=]+=([0-9.]+)$", cache, re.M)
+        if not entry:
+            raise RuntimeError("Missing CMake macOS deployment target")
+        target = entry[1]
     ssl_entry = re.search(r"^OPENSSL_SSL_LIBRARY:FILEPATH=(.+)$", cache, re.M)
     if not ssl_entry or not ssl_entry[1].endswith(".dylib"):
         raise RuntimeError("Configure macos-rtc with shared OpenSSL 3 libraries before packaging")
@@ -95,7 +135,7 @@ def main():
         subprocess.run(["ditto", "-c", "-k", "--norsrc", stage, archive], check=True)
         subprocess.run(["ditto", "-x", "-k", archive, extracted], check=True)
         for role in ROLES:
-            verify(extracted / f"remote-{role}.app")
+            verify(extracted / f"remote-{role}.app", target)
         archive.replace(ARCHIVE)
     print(ARCHIVE)
 

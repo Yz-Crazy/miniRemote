@@ -50,17 +50,13 @@ jobs:
           $kits = "${env:ProgramFiles(x86)}\Windows Kits\10"
           Get-Item "$kits\Include\10.0.28000.0\um\Windows.h", "$kits\Debuggers\x64\dbghelp.dll"
 
-      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
-        with:
-          arch: x64
-          vsversion: '2022'
-
       - name: Build pinned WebRTC and M0 probes
         if: matrix.variant == 'full' && steps.rtc.outputs.cache-hit != 'true'
         env:
           DEPOT_TOOLS_UPDATE: '0'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          . ./scripts/enter-msvc.ps1
           $lock = Get-Content third_party/versions.lock -Raw | ConvertFrom-StringData
           $revision = $lock.libwebrtc
           if ($revision -notmatch '^[0-9a-f]{40}$') { throw 'Missing WebRTC revision' }
@@ -104,6 +100,7 @@ jobs:
       - name: Configure, build and stage Release
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          . ./scripts/enter-msvc.ps1
           $options = @("-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR", "-DOPENSSL_ROOT_DIR=$env:OPENSSL_ROOT")
           if ('${{ matrix.variant }}' -eq 'full') {
             Get-Item out/rtc/remote-m0-h264-peer-probe.exe

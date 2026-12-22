@@ -291,10 +291,12 @@ if(BUILD_TESTING)
     qt_add_resources(m1-viewer-tests viewer_ui PREFIX "/viewer"
         FILES apps/viewer/Main.qml apps/viewer/SessionWindow.qml apps/Theme.js)
     add_test(NAME m1-viewer COMMAND m1-viewer-tests -o -,txt)
-    set_tests_properties(m1-viewer PROPERTIES TIMEOUT 60 RESOURCE_LOCK lan_discovery
+    add_test(NAME m1-viewer-scale-150 COMMAND m1-viewer-tests -o -,txt)
+    set_tests_properties(m1-viewer m1-viewer-scale-150 PROPERTIES TIMEOUT 60 RESOURCE_LOCK lan_discovery
         ENVIRONMENT "QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1")
+    set_property(TEST m1-viewer-scale-150 APPEND PROPERTY ENVIRONMENT "QT_SCALE_FACTOR=1.5")
     if(APPLE)
-        set_property(TEST m1-viewer APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        set_property(TEST m1-viewer m1-viewer-scale-150 APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
     target_link_libraries(pairing-tests PRIVATE remote-session Qt6::Test)
     add_test(NAME pairing COMMAND pairing-tests -o -,txt -o pairing.junit.xml,junitxml)
