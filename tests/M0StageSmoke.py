@@ -13,7 +13,8 @@ def check_stage(stage, variant):
         env.pop(key, None)
     env.update(QT_QPA_PLATFORM="windows", QT_QUICK_BACKEND="software", QT_FORCE_STDERR_LOGGING="1")
 
-    programs = [("remote-host", "--smoke-test"), ("remote-viewer", "--smoke-test")]
+    programs = [("remote-host", "--smoke-test"), ("remote-viewer", "--smoke-test"),
+                ("remote-m1-audio-probe", "--help")]
     if variant == "full":
         programs.extend([("remote-m0-h264-probe",), ("remote-m0-h264-rtp-probe", "--self-test")])
 

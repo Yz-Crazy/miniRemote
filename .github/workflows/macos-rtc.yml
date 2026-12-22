@@ -14,6 +14,7 @@ on:
       - scripts/package-macos.py
       - apps/**
       - src/**
+      - tests/M1Audio*
       - tests/M1VideoTest.cpp
       - tests/M1ViewerTest.cpp
       - tests/PairingTest.cpp

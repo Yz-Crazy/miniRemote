@@ -2,6 +2,33 @@
 
 验收以 [MVP 设计与验收](自建低延迟远程控制_MVP设计与验收.md) 第 9 节为准。每轮使用 `artifacts/<build-id>/<run-id>/` 保存命令、退出码、提交及工作区状态、系统、工具版本和原始输出。运行并达标记 `PASS`，执行后不达标记 `FAIL`，缺设备或必要证据记 `NOT_RUN`。
 
+## M1 Windows 系统声音采集
+
+从带有 `remote-m1-audio-probe.exe` 的 Windows `clients` 或 `full` 包根目录运行。在默认播放设备上持续播放测试音，再执行以下 PowerShell 命令。探针在本机通过 WASAPI 回环读取系统播放声，只输出汇总数据，不打开麦克风，不保存或上传音频。
+
+```powershell
+Get-Content .\bin\miniremote-revision.txt
+.\bin\remote-m1-audio-probe.exe --seconds 10 | Tee-Object -FilePath .\audio.json
+$LASTEXITCODE
+```
+
+采样时长可选 1–120 秒。记录版本、默认播放设备、退出码和 `audio.json`。探针按 48 kHz、双声道、16 位 PCM 统计完整的 10 ms 音频块。退出码 0 表示检测到非零信号。对照实际时长检查 `blocks_10ms`、峰值 `peak_pcm16` 和数据中断次数 `discontinuities`。退出码 1 时，`silence` 表示完整块均为静音，`no_complete_block` 表示没有收到完整块，设备调用失败则查看 `operation` 和 `hresult`。参数不合法返回 2。
+
+### 默认播放设备自测
+
+要同时验证 WASAPI 播放和回环采集，请先暂停其他声音，调低扬声器或耳机音量并保持默认播放设备未静音。在同一个包根目录执行以下命令。只有加上 `--test-tone` 才会主动播放声音。
+
+```powershell
+.\bin\remote-m1-audio-probe.exe --seconds 5 --test-tone | Tee-Object -FilePath .\audio-tone.json
+$LASTEXITCODE
+```
+
+每秒依次播放 400 ms 的 600 Hz 和 400 ms 的 1000 Hz 正弦波，每段后留 100 ms 静音。峰值为 1024（PCM16），两声道相同。回环检测要求每个频率连续出现至少 5 个 10 ms 块，单块混合为单声道后 RMS 至少为 16，目标频率能量占比至少为 80%。数据中断会清空尚未匹配的序列。
+
+5 秒示例应得到退出码 0、`generated_blocks_10ms=500`、`tone_pairs=5`、`tone_verified=true`。只检测到非零信号不足以通过。若出现 `tone_mismatch`，核对两个频率的块数、其他播放源和中断次数。超过请求时长 2 秒仍未完成播放会报告 `render_timeout`。设备错误查看 `stream`、`operation` 与 `hresult`。保留版本、设备、音量设置、退出码及 JSON。
+
+CI 使用合成样本验证分帧和测试音识别，Windows 另检查探针帮助入口。真机自测覆盖本地播放和采集。WebRTC 音频传输、远端播放和 A9 音画同步需要分别验证。
+
 ## M1 macOS WebRTC 主控
 
 优先使用同一提交、同一架构的原生库，按 README 的 `macos-rtc` 步骤运行。Intel Mac 的 Actions 工作流 `macOS WebRTC` 使用固定提交和 `third_party/webrtc-m0/args.mac.gn` 构建。若要在本机从源码构建，准备足够的独立磁盘空间、与固定提交兼容的 Xcode/SDK 和 PATH 中的 depot_tools。从仓库根目录执行，`checkout` 指向新建的空目录：
