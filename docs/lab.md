@@ -129,6 +129,8 @@ M1 分支将带原生 WebRTC 的 Windows 构建从 `m0-rtc` 更名为 `full`。�
 
 CTest 的 `m0-host-startup` 和 `m0-viewer-startup` 分别运行构建目录中的应用并传入 `--smoke-test`。使用临时身份目录和 Qt Quick 软件渲染，macOS 另用离屏平台。检查正常 QML 主窗口可见、会话就绪且空闲、未开启监听、合成图 JPEG 编解码和首次 Qt 换帧。Windows 还要求 OpenSSL 后端。被控端只配置测试图，不采集桌面。未换帧就退出或等待换帧超过 10 秒均失败。
 
+若启动用例达到 CTest 的 20 秒上限，从对应的 `tests-windows-x64-*` 产物查看 `LastTest.log`。仅在 `--smoke-test` 时输出 `startup role=… stage=… elapsed_ms=…`，时间从进入应用入口开始累计。对照 `main`、`gui_ready`、`creating_session`、`loading_qml`、`qml_loaded`、`waiting_for_frame`、`frame_swapped` 和 `event_loop_exited` 定位最后完成的步骤。出现 `frame_timeout` 表示等待首次换帧超时。已记录 `event_loop_exited` 但进程仍超时时，检查退出清理。
+
 Windows Actions 的两个任务还从暂存包重复启动检查。使用 Python 直接启动程序，避免 CMake `execute_process` 在 Windows 上请求隐藏首个窗口，导致无法观察 Qt 换帧。用下面命令复测 `full` 包；仅含客户端的包改用 `--variant clients`。
 
 ```powershell

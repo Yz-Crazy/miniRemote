@@ -7,6 +7,7 @@
 #include "media/windows/SystemAudio.h"
 #endif
 
+#include <QElapsedTimer>
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -17,10 +18,19 @@
 #include <QTemporaryDir>
 #include <QTimer>
 
+#include <algorithm>
 #include <optional>
+#include <string_view>
 #include <utility>
 
-static int checkStartup(QGuiApplication &app, QQuickWindow *window, const remote::Session &session)
+static void logStartup(const QElapsedTimer &clock, const char *stage)
+{
+    if (clock.isValid())
+        qInfo("startup role=%s stage=%s elapsed_ms=%lld", REMOTE_ROLE, stage, clock.elapsed());
+}
+
+static int checkStartup(QGuiApplication &app, QQuickWindow *window, const remote::Session &session,
+                        const QElapsedTimer &clock)
 {
     if (!window || !window->isVisible() || !session.ready() || session.listening()
         || session.state() != remote::Session::Idle) {
@@ -43,14 +53,25 @@ static int checkStartup(QGuiApplication &app, QQuickWindow *window, const remote
     bool swapped = false;
     QTimer timeout;
     timeout.setSingleShot(true);
-    QObject::connect(&timeout, &QTimer::timeout, &app, &QCoreApplication::quit);
+    timeout.setTimerType(Qt::PreciseTimer);
+    // End the smoke-test event loop on the GUI thread even if a window rejects a close request.
+    QObject::connect(&timeout, &QTimer::timeout, &app, [&] {
+        logStartup(clock, "frame_timeout");
+        app.exit(EXIT_FAILURE);
+    });
     QObject::connect(window, &QQuickWindow::frameSwapped, &timeout, [&] {
+        if (!timeout.isActive())
+            return;
+        timeout.stop();
         swapped = true;
-        app.quit();
+        logStartup(clock, "frame_swapped");
+        app.exit(EXIT_SUCCESS);
     }, Qt::QueuedConnection);
+    logStartup(clock, "waiting_for_frame");
     timeout.start(10000);
     window->update();
     const int result = app.exec();
+    logStartup(clock, "event_loop_exited");
     if (!swapped) {
         qCritical("No Qt Quick frame swap before exit.");
         return EXIT_FAILURE;
@@ -60,7 +81,16 @@ static int checkStartup(QGuiApplication &app, QQuickWindow *window, const remote
 
 int main(int argc, char *argv[])
 {
+    const bool smoke = std::any_of(argv + 1, argv + argc, [](const char *arg) {
+        return std::string_view(arg) == "--smoke-test";
+    });
+    QElapsedTimer startup;
+    if (smoke) {
+        startup.start();
+        logStartup(startup, "main");
+    }
     QGuiApplication app(argc, argv);
+    logStartup(startup, "gui_ready");
 #ifdef Q_OS_WIN
     if (!QSslSocket::setActiveBackend("openssl"))
         qWarning("The OpenSSL TLS backend could not be selected.");
@@ -79,12 +109,12 @@ int main(int argc, char *argv[])
                            : QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
 
     const auto mode = role == "host" ? remote::Session::Host : remote::Session::Viewer;
-    const bool smoke = app.arguments().contains("--smoke-test");
     std::optional<QTemporaryDir> profile;
     if (smoke && !profile.emplace().isValid()) {
         qCritical("Cannot create temporary startup test profile.");
         return EXIT_FAILURE;
     }
+    logStartup(startup, "creating_session");
     remote::Session session(mode, smoke ? profile->path()
                                         : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
 #ifdef MINIREMOTE_WEBRTC_VIDEO
@@ -107,10 +137,12 @@ int main(int argc, char *argv[])
     if (mode == remote::Session::Host)
         properties.insert("previewDescription", previewDescription);
     engine.setInitialProperties(properties);
+    logStartup(startup, "loading_qml");
     engine.loadFromModule(QStringLiteral(REMOTE_QML_MODULE), "Main");
+    logStartup(startup, "qml_loaded");
     if (engine.rootObjects().isEmpty())
         return EXIT_FAILURE;
     if (smoke)
-        return checkStartup(app, qobject_cast<QQuickWindow *>(engine.rootObjects().first()), session);
+        return checkStartup(app, qobject_cast<QQuickWindow *>(engine.rootObjects().first()), session, startup);
     return app.exec();
 }
