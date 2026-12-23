@@ -5,6 +5,8 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkDatagram>
 #include <QNetworkInterface>
@@ -27,6 +29,18 @@ constexpr int HandshakeMs = 8'000;
 constexpr int HeartbeatMs = 500;
 constexpr int HeartbeatTimeoutMs = 2'000;
 
+QString deviceIdFromFingerprint(const QByteArray &digest)
+{
+    return QString::number(100'000'000 + qFromBigEndian<quint64>(digest.constData()) % 900'000'000);
+}
+
+bool isSiteAddress(const QHostAddress &address)
+{
+    return address == QHostAddress::LocalHost ||
+           (address.protocol() == QAbstractSocket::IPv4Protocol && address.isPrivateUse() &&
+            (address.toIPv4Address() & 255) != 255);
+}
+
 } // namespace
 
 Session::Session(Role role, const QString &directory, QObject *parent, int refreshHourMs)
@@ -48,9 +62,12 @@ Session::Session(Role role, const QString &directory, QObject *parent, int refre
         status_ = tr("无法加载本地设备身份或 TLS 配置。");
         return;
     }
+    if (!loadSiteDirectory(QDir(directory).filePath("site-directory.json"))) {
+        status_ = tr("站点目录无效或设备登记冲突，请检查 site-directory.json 后重启。");
+        return;
+    }
     if (role_ == Host) {
-        const auto digest = fingerprint(identity_.publicKey);
-        deviceId_ = QString::number(100'000'000 + qFromBigEndian<quint64>(digest.constData()) % 900'000'000);
+        deviceId_ = deviceIdFromFingerprint(fingerprint(identity_.publicKey));
         if (!loadVerification() ||
             ((verification_.temporaryKey.isEmpty() || verification_.refreshAfterSession || refreshRemainingMs() == 0) &&
              !renewPassword())) {
@@ -128,6 +145,42 @@ Session::~Session()
     }
 }
 
+bool Session::loadSiteDirectory(const QString &path)
+{
+    const QFileInfo info(path);
+    if (info.isSymLink())
+        return false;
+    if (!info.exists())
+        return true;
+    QFile file(path);
+    if (!info.isFile() || !file.open(QIODevice::ReadOnly))
+        return false;
+    constexpr int maxBytes = 64 * 1024;
+    const auto bytes = file.read(maxBytes + 1);
+    if (bytes.size() > maxBytes || file.error() != QFileDevice::NoError)
+        return false;
+    const auto root = QJsonDocument::fromJson(bytes).object();
+    const auto entries = root.value(role_ == Viewer ? "hosts" : "viewers").toArray();
+    if (root.size() != 2 || root.value("version").toInt() != 1 || entries.isEmpty())
+        return false;
+    QHash<QString, SitePeer> peers;
+    for (const auto &entry : entries) {
+        const auto object = entry.toObject();
+        const auto address = parseIpv4Address(object.value("address").toString());
+        const auto hex = object.value("fingerprint").toString().toLatin1();
+        const auto digest = QByteArray::fromHex(hex);
+        if (!isSiteAddress(address) || digest.size() != PinBytes || digest.toHex() != hex.toLower())
+            return false;
+        const auto key = role_ == Viewer ? object.value("device_id").toString() : address.toString();
+        if (object.size() != (role_ == Viewer ? 3 : 2) || peers.contains(key) ||
+            (role_ == Viewer && key != deviceIdFromFingerprint(digest)))
+            return false;
+        peers.insert(key, SitePeer{address, digest});
+    }
+    sitePeers_.swap(peers);
+    return true;
+}
+
 QString Session::temporaryPassword() const
 {
     return verification_.temporaryKey.isEmpty() || refreshRemainingMs() == 0 ? QString{} : verification_.temporaryCode;
@@ -158,7 +211,7 @@ QStringList Session::listenAddresses() const
             if (ip.protocol() != QAbstractSocket::IPv4Protocol || ip.isLoopback())
                 continue;
             const auto address = ip.toString();
-            if (!parseIpv4Address(address).isNull())
+            if (!parseIpv4Address(address).isNull() && (!siteMode() || isSiteAddress(ip)))
                 addresses.append(address);
         }
     }
@@ -228,7 +281,8 @@ bool Session::startListening(const QString &address, int port)
                 break;
         }
     }
-    const QHostAddress discoveryAddress = listenAddress_.isLoopback() ? listenAddress_ : QHostAddress::AnyIPv4;
+    const QHostAddress discoveryAddress = (siteMode() || listenAddress_.isLoopback())
+                                              ? listenAddress_ : QHostAddress::AnyIPv4;
     if (!discovery_.bind(discoveryAddress, DiscoveryPort, QUdpSocket::DontShareAddress)) {
         server->close();
         server->deleteLater();
@@ -418,9 +472,13 @@ void Session::answerDiscovery()
             datagram.data().size() > MaxDiscoveryBytes || datagram.senderPort() <= 0 ||
             parseIpv4Address(source.toString()).isNull() || source.isLoopback() != listenAddress_.isLoopback())
             continue;
-        if (!listenAddress_.isLoopback() && source != listenAddress_ &&
-            (listenPrefix_ < 0 || !source.isInSubnet(listenAddress_, listenPrefix_)))
+        if (siteMode()) {
+            if (!sitePeers_.contains(source.toString()) || (!destination.isNull() && destination != listenAddress_))
+                continue;
+        } else if (!listenAddress_.isLoopback() && source != listenAddress_ &&
+                   (listenPrefix_ < 0 || !source.isInSubnet(listenAddress_, listenPrefix_))) {
             continue;
+        }
         if ((!destination.isNull() && destination != listenAddress_ && destination != listenBroadcast_) ||
             (source != listenAddress_ && datagram.interfaceIndex() && listenInterface_ &&
              datagram.interfaceIndex() != uint(listenInterface_)))
@@ -448,7 +506,8 @@ void Session::acceptConnections()
 {
     while (server_ && server_->hasPendingConnections()) {
         auto *socket = server_->nextPendingConnection();
-        if (socket_ || activeVerificationKeys().isEmpty()) {
+        if (socket_ || activeVerificationKeys().isEmpty() ||
+            (siteMode() && !sitePeers_.contains(socket->peerAddress().toString()))) {
             socket->abort();
             socket->deleteLater();
             continue;
@@ -477,6 +536,10 @@ void Session::connectTo(const QString &deviceId, const QString &password)
     if (!ready_ || role_ != Viewer || state_ != Idle)
         return;
     const auto id = deviceId.trimmed();
+    if (siteMode() && !sitePeers_.contains(id)) {
+        transition(Idle, tr("站点目录未登记此设备 ID。"));
+        return;
+    }
     const auto secret = verificationKey(id, password.trimmed());
     if (secret.isEmpty()) {
         transition(Idle, tr("请输入被控端的 9 位设备 ID 和有效验证码。"));
@@ -487,18 +550,22 @@ void Session::connectTo(const QString &deviceId, const QString &password)
         transition(Idle, tr("无法启动局域网设备发现。"));
         return;
     }
-    discoveryTargets_ = {QHostAddress::LocalHost};
-    for (const auto &interface : QNetworkInterface::allInterfaces()) {
-        if (!interface.flags().testFlag(QNetworkInterface::IsUp) ||
-            interface.flags().testFlag(QNetworkInterface::IsLoopBack))
-            continue;
-        for (const auto &entry : interface.addressEntries()) {
-            if (parseIpv4Address(entry.ip().toString()).isNull() || entry.ip().isLoopback())
+    if (siteMode()) {
+        discoveryTargets_ = {sitePeers_.value(id).address};
+    } else {
+        discoveryTargets_ = {QHostAddress::LocalHost};
+        for (const auto &interface : QNetworkInterface::allInterfaces()) {
+            if (!interface.flags().testFlag(QNetworkInterface::IsUp) ||
+                interface.flags().testFlag(QNetworkInterface::IsLoopBack))
                 continue;
-            if (!discoveryTargets_.contains(entry.ip()))
-                discoveryTargets_.append(entry.ip());
-            if (!entry.broadcast().isNull() && !discoveryTargets_.contains(entry.broadcast()))
-                discoveryTargets_.append(entry.broadcast());
+            for (const auto &entry : interface.addressEntries()) {
+                if (parseIpv4Address(entry.ip().toString()).isNull() || entry.ip().isLoopback())
+                    continue;
+                if (!discoveryTargets_.contains(entry.ip()))
+                    discoveryTargets_.append(entry.ip());
+                if (!entry.broadcast().isNull() && !discoveryTargets_.contains(entry.broadcast()))
+                    discoveryTargets_.append(entry.broadcast());
+            }
         }
     }
     targetId_ = id;
@@ -524,7 +591,8 @@ void Session::receiveDiscovery()
 {
     while (!discoveryNonce_.isEmpty() && phaseTimer_.remainingTime() > 0 && discovery_.hasPendingDatagrams()) {
         const auto datagram = discovery_.receiveDatagram(MaxDiscoveryBytes + 1);
-        if (datagram.data().size() > MaxDiscoveryBytes || datagram.senderPort() != DiscoveryPort)
+        if (datagram.data().size() > MaxDiscoveryBytes || datagram.senderPort() != DiscoveryPort ||
+            (siteMode() && datagram.senderAddress() != sitePeers_.value(targetId_).address))
             continue;
         const auto offer = readMessage(QString::fromUtf8(datagram.data()));
         const auto address = offer.value("endpoint").toString();
@@ -537,6 +605,10 @@ void Session::receiveDiscovery()
             !sameSecret(field(offer, "proof", PinBytes, PinBytes),
                         discoveryProof(viewerVerificationKey_, targetId_, discoveryNonce_, address, pin, hostId)))
             continue;
+        if (siteMode() && hostId != sitePeers_.value(targetId_).fingerprint) {
+            finish(tr("被控设备指纹与站点目录冲突。"));
+            return;
+        }
         discoveryTimer_.stop();
         discovery_.close();
         discoveryNonce_.clear();
@@ -885,6 +957,7 @@ void Session::receiveRequest(const QJsonObject &message)
     for (const auto &key : activeVerificationKeys())
         validProof |= sameSecret(proof, transcript_.passwordProof(key));
     if (!validProof || transcript_.viewerNonce.isEmpty() ||
+        (siteMode() && fingerprint(transcript_.viewerKey) != sitePeers_.value(socket_->peerAddress().toString()).fingerprint) ||
         !Identity::verify(transcript_.viewerKey, transcript_.bytes("request"), signature)) {
         finish(tr("主控身份或验证码验证失败。"), "denied");
         return;

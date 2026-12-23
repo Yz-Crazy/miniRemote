@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkDatagram>
 #include <QNetworkProxy>
@@ -28,6 +29,8 @@ private slots:
     void invalidEndpointsAndWildcardListenerAreRejected();
     void invalidPortSettingsAndWriteFailureKeepAssistanceOff();
     void lanCredentialsResolveOnSelectedInterface();
+    void siteDirectoryRequiresRegisteredPeers();
+    void invalidSiteDirectoryDisablesConnection();
     void validPasswordConnectsAutomaticallyAndCannotBeReused();
     void rotatingCodeRejectsAnInFlightProof();
     void verificationModeSelectsWhichCodesAreAccepted();
@@ -234,6 +237,139 @@ void PairingTest::lanCredentialsResolveOnSelectedInterface()
     QVERIFY(viewer.endpoint().startsWith("127.0.0.1:"));
     host.disconnectPeer();
     QTRY_COMPARE(viewer.state(), Session::Idle);
+}
+
+void PairingTest::siteDirectoryRequiresRegisteredPeers()
+{
+    QTemporaryDir data;
+    QVERIFY(data.isValid());
+    const auto hostPath = data.filePath("host");
+    const auto viewerPath = data.filePath("viewer");
+    const auto viewerFile = data.filePath("viewer/site-directory.json");
+    QString id;
+    QString hostFingerprint;
+    QString viewerFingerprint;
+    {
+        Session host(Session::Host, hostPath);
+        Session viewer(Session::Viewer, viewerPath);
+        QVERIFY(host.ready() && viewer.ready());
+        QVERIFY(!host.siteMode() && !viewer.siteMode());
+        id = host.deviceId();
+        hostFingerprint = host.localId();
+        viewerFingerprint = viewer.localId();
+    }
+    const auto hostConfig = QJsonDocument(QJsonObject{{"version", 1}, {"viewers", QJsonArray{
+        QJsonObject{{"address", "127.0.0.1"}, {"fingerprint", viewerFingerprint}}}}}).toJson();
+    QVERIFY(savePrivateFile(data.filePath("host/site-directory.json"), hostConfig));
+    const auto configureViewer = [&](const QString &digest) {
+        const QJsonObject entry{{"device_id", id}, {"address", "127.0.0.1"}, {"fingerprint", digest}};
+        return savePrivateFile(viewerFile, QJsonDocument(QJsonObject{{"version", 1}, {"hosts", QJsonArray{entry}}}).toJson());
+    };
+    Session host(Session::Host, hostPath);
+    QVERIFY(host.ready() && host.siteMode());
+    QVERIFY(host.startListening(0));
+    const auto password = host.temporaryPassword();
+    {
+        auto conflicting = hostFingerprint;
+        conflicting.back() = conflicting.back() == u'a' ? u'b' : u'a';
+        QVERIFY(configureViewer(conflicting));
+        Session viewer(Session::Viewer, viewerPath);
+        QVERIFY(viewer.ready() && viewer.siteMode());
+        viewer.connectTo(id, password);
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(viewer.status().contains("指纹"));
+        QCOMPARE(host.state(), Session::Idle);
+    }
+    {
+        Session other(Session::Viewer, data.filePath("other"));
+        other.connectTo(id, password);
+        QTRY_COMPARE(other.state(), Session::Idle);
+        QVERIFY(other.status().contains("拒绝") || other.status().contains("验证"));
+        QCOMPARE(host.state(), Session::Idle);
+        QVERIFY(!host.previewRequested());
+    }
+    QVERIFY(configureViewer(hostFingerprint));
+    {
+        QFile config(viewerFile);
+        QVERIFY(config.open(QIODevice::ReadOnly));
+        auto root = QJsonDocument::fromJson(config.readAll()).object();
+        config.close();
+        auto entries = root.value("hosts").toArray();
+        entries.append(entries.first().toObject());
+        root.insert("hosts", entries);
+        QVERIFY(savePrivateFile(viewerFile, QJsonDocument(root).toJson()));
+        Session conflict(Session::Viewer, viewerPath);
+        QVERIFY(!conflict.ready());
+    }
+    QVERIFY(configureViewer(hostFingerprint));
+    Session viewer(Session::Viewer, viewerPath);
+    QVERIFY(viewer.ready() && viewer.siteMode());
+    viewer.connectTo(id == "123456789" ? "987654321" : "123456789", password);
+    QCOMPARE(viewer.state(), Session::Idle);
+    QVERIFY(viewer.status().contains("未登记"));
+    viewer.connectTo(id, password);
+    QTRY_COMPARE(viewer.state(), Session::Connected);
+    QCOMPARE(viewer.endpoint(), host.endpoint());
+    QCOMPARE(viewer.peerId(), hostFingerprint);
+    QCOMPARE(host.peerId(), viewerFingerprint);
+    viewer.disconnectPeer();
+    QTRY_COMPARE(host.state(), Session::Idle);
+    viewer.connectTo(id, host.temporaryPassword());
+    QTRY_COMPARE(viewer.state(), Session::Connected);
+    host.stopListening();
+    QTRY_COMPARE(viewer.state(), Session::Idle);
+}
+
+void PairingTest::invalidSiteDirectoryDisablesConnection()
+{
+    QTemporaryDir data;
+    QVERIFY(data.isValid());
+    const auto path = data.filePath("site-directory.json");
+    const auto entry = QJsonObject{{"address", "192.168.20.15"}, {"fingerprint", QString(64, u'a')}};
+    const auto config = [](const QJsonArray &entries) {
+        return QJsonDocument(QJsonObject{{"version", 1}, {"viewers", entries}}).toJson(QJsonDocument::Compact);
+    };
+    const auto valid = config({entry});
+    const QList<QByteArray> badFiles{
+        "not json", config({}), config({entry, entry}), QByteArray(65537, ' ') + valid,
+        QByteArray(valid).replace("192.168.20.15", "203.0.113.1"),
+        QByteArray(valid).replace("192.168.20.15", "localhost"),
+        QByteArray(valid).replace("192.168.20.15", "0.0.0.0"),
+        QByteArray(valid).replace(QByteArray(64, 'a'), "abcd"),
+        QByteArray(valid).replace("\"version\":1", "\"version\":2")
+    };
+    for (const auto &bytes : badFiles) {
+        QVERIFY(savePrivateFile(path, bytes));
+        Session host(Session::Host, data.path());
+        QVERIFY(!host.ready());
+        QVERIFY(!host.startListening(0));
+        QVERIFY(host.status().contains("站点目录"));
+    }
+    QVERIFY(savePrivateFile(path, valid));
+    {
+        Session viewer(Session::Viewer, data.path());
+        QVERIFY(!viewer.ready());
+    }
+    Session host(Session::Host, data.path());
+    QVERIFY(host.ready() && host.siteMode());
+    const auto addresses = host.listenAddresses();
+    if (addresses.size() > 1) {
+        QVERIFY(host.startListening(addresses[1], 0));
+        QUdpSocket loopback;
+        loopback.setProxy(QNetworkProxy::NoProxy);
+        QVERIFY(loopback.bind(QHostAddress::LocalHost, DiscoveryPort, QUdpSocket::DontShareAddress));
+        QUdpSocket selected;
+        selected.setProxy(QNetworkProxy::NoProxy);
+        QVERIFY(!selected.bind(QHostAddress(addresses[1]), DiscoveryPort, QUdpSocket::DontShareAddress));
+        host.stopListening();
+        QVERIFY(selected.bind(QHostAddress(addresses[1]), DiscoveryPort, QUdpSocket::DontShareAddress));
+    }
+    QVERIFY(host.startListening(0));
+    Session viewer(Session::Viewer, data.filePath("unlisted"));
+    viewer.connectTo(host.deviceId(), host.temporaryPassword());
+    QTRY_COMPARE(viewer.state(), Session::Idle);
+    QVERIFY(viewer.status().contains("未找到"));
+    QCOMPARE(host.state(), Session::Idle);
 }
 
 void PairingTest::validPasswordConnectsAutomaticallyAndCannotBeReused()

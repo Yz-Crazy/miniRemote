@@ -5,6 +5,7 @@
 #include "signaling/Protocol.h"
 
 #include <QDeadlineTimer>
+#include <QHash>
 #include <QImage>
 #include <QLockFile>
 #include <QObject>
@@ -35,6 +36,7 @@ class Session : public QObject {
     Q_PROPERTY(QString localId READ localId CONSTANT)
     Q_PROPERTY(bool listening READ listening NOTIFY changed)
     Q_PROPERTY(bool ready READ ready CONSTANT)
+    Q_PROPERTY(bool siteMode READ siteMode CONSTANT)
     Q_PROPERTY(bool previewAvailable READ previewAvailable NOTIFY changed)
     Q_PROPERTY(bool previewRequested READ previewRequested NOTIFY changed)
     Q_PROPERTY(bool audioSupported READ audioSupported NOTIFY changed)
@@ -67,6 +69,7 @@ public:
     QString localId() const;
     bool listening() const { return server_ != nullptr; }
     bool ready() const { return ready_; }
+    bool siteMode() const { return !sitePeers_.isEmpty(); }
     bool previewAvailable() const { return previewAvailable_; }
     QImage previewFrame() const { return previewFrame_; }
     bool hasPreviewFrame() const { return !previewFrame_.isNull(); }
@@ -113,6 +116,12 @@ private:
         bool refreshAfterSession = false;
     };
 
+    struct SitePeer {
+        QHostAddress address;
+        QByteArray fingerprint;
+    };
+
+    bool loadSiteDirectory(const QString &path);
     bool loadVerification();
     bool saveVerification(VerificationSettings settings);
     bool renewPassword();
@@ -180,6 +189,7 @@ private:
     QByteArray viewerVerificationKey_;
     const int refreshHourMs_;
     QString targetId_;
+    QHash<QString, SitePeer> sitePeers_;
     QByteArray discoveryNonce_;
     QList<QHostAddress> discoveryTargets_;
     QHostAddress listenAddress_;

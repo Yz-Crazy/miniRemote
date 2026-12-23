@@ -57,6 +57,16 @@ private slots:
             auto *toggle = window->findChild<QQuickItem *>("assistanceSwitch");
             auto *audio = window->findChild<QQuickItem *>("shareSystemAudio");
             QVERIFY(field && toggle && audio);
+            auto *fingerprintButton = window->findChild<QQuickItem *>("fingerprintButton");
+            auto *dialog = window->findChild<QObject *>("fingerprintDialog");
+            auto *fingerprint = window->findChild<QQuickItem *>("hostFingerprint");
+            QVERIFY(fingerprintButton && dialog && fingerprint);
+            QVERIFY(QMetaObject::invokeMethod(fingerprintButton, "click"));
+            QTRY_VERIFY(fingerprint->isVisible());
+            QCOMPARE(fingerprint->property("text").toString(), host.localId());
+            QVERIFY(fingerprint->property("readOnly").toBool());
+            QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+            QTRY_VERIFY(!fingerprint->isVisible());
             QCOMPARE(audio->isVisible(), launch == 0);
             QVERIFY(!audio->property("checked").toBool());
             QVERIFY(!host.listening());
@@ -127,6 +137,9 @@ private slots:
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *mainWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         QVERIFY(mainWindow && mainWindow->isVisible());
+        auto *fingerprint = mainWindow->findChild<QQuickItem *>("viewerFingerprint");
+        QVERIFY(fingerprint && fingerprint->property("readOnly").toBool());
+        QCOMPARE(fingerprint->property("text").toString(), viewer.localId());
         auto *sessionWindow = mainWindow->findChild<QQuickWindow *>("sessionWindow");
         QVERIFY(sessionWindow && !sessionWindow->isVisible());
         QVERIFY(!sessionWindow->transientParent());

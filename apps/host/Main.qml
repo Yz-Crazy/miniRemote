@@ -28,6 +28,24 @@ ApplicationWindow {
     readonly property bool canEditVerification: session.ready && session.state === Session.Idle
 
     Dialog {
+        id: fingerprintDialog
+        objectName: "fingerprintDialog"
+        anchors.centerIn: parent
+        width: Math.min(window.width - 48, 440)
+        title: qsTr("本机设备指纹")
+        modal: true
+        standardButtons: Dialog.Close
+        TextArea {
+            objectName: "hostFingerprint"
+            text: window.session.localId
+            readOnly: true
+            selectByMouse: true
+            wrapMode: TextEdit.WrapAnywhere
+            font.family: window.monospaceFamily
+        }
+    }
+
+    Dialog {
         id: customCodeDialog
         anchors.centerIn: parent
         width: Math.min(window.width - 48, 380)
@@ -86,11 +104,22 @@ ApplicationWindow {
 
         ColumnLayout {
             spacing: 5
-            Label {
-                text: qsTr("被控端")
-                color: Theme.text
-                font.pixelSize: 30
-                font.weight: Font.DemiBold
+            Layout.fillWidth: true
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    Layout.fillWidth: true
+                    text: window.session.siteMode ? qsTr("被控端 · 站点目录") : qsTr("被控端")
+                    color: Theme.text
+                    font.pixelSize: 30
+                    font.weight: Font.DemiBold
+                }
+                Button {
+                    objectName: "fingerprintButton"
+                    text: qsTr("本机指纹")
+                    enabled: window.session.ready
+                    onClicked: fingerprintDialog.open()
+                }
             }
             Label {
                 text: window.previewDescription.length === 0 ? qsTr("局域网连接开发版")

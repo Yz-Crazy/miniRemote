@@ -56,7 +56,7 @@ ApplicationWindow {
                     font.weight: Font.DemiBold
                 }
                 Label {
-                    text: qsTr("局域网 · 只读预览")
+                    text: window.session.siteMode ? qsTr("站点目录 · 只读预览") : qsTr("局域网 · 只读预览")
                     color: Theme.muted
                 }
             }
@@ -178,12 +178,15 @@ ApplicationWindow {
                 text: qsTr("本机设备指纹")
                 color: Theme.muted
             }
-            Label {
+            TextEdit {
+                objectName: "viewerFingerprint"
                 Layout.fillWidth: true
                 text: window.session.localId
+                readOnly: true
+                selectByMouse: true
                 color: Theme.text
                 font.family: window.monospaceFamily
-                wrapMode: Text.WrapAnywhere
+                wrapMode: TextEdit.WrapAnywhere
             }
         }
     }
