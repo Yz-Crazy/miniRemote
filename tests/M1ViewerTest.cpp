@@ -6,6 +6,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSslSocket>
+#include <QTcpServer>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -15,11 +16,80 @@ class ViewerTest : public QObject {
     Q_OBJECT
 
 private slots:
-    void sessionWindowLifecycle()
+    void initTestCase()
     {
 #ifdef Q_OS_WIN
         QVERIFY(QSslSocket::setActiveBackend("openssl"));
 #endif
+        qmlRegisterUncreatableType<Session>("MiniRemote.Session", 1, 0, "Session", "Owned by the application");
+        qmlRegisterType<PreviewItem>("MiniRemote.Session", 1, 0, "PreviewItem");
+        QQuickStyle::setStyle("Basic");
+    }
+
+    void hostPortSurvivesRestartAndDiscovery()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        QTcpServer occupied;
+        QVERIFY(occupied.listen(QHostAddress::LocalHost));
+        const auto port = QString::number(occupied.serverPort());
+        const auto endpoint = "127.0.0.1:" + port;
+        QString deviceId;
+        for (int launch = 0; launch < 2; ++launch) {
+            Session host(Session::Host, data.filePath("host"));
+            QVERIFY2(host.ready(), qPrintable(host.status()));
+            QQmlApplicationEngine engine;
+            engine.setInitialProperties({{"session", QVariant::fromValue(&host)}, {"monospaceFamily", "Monospace"},
+                                         {"previewDescription", QString{}}});
+            engine.load(QUrl("qrc:/host/Main.qml"));
+            QVERIFY(!engine.rootObjects().isEmpty());
+            auto *window = engine.rootObjects().first();
+            auto *field = window->findChild<QQuickItem *>("listenPortField");
+            auto *toggle = window->findChild<QQuickItem *>("assistanceSwitch");
+            QVERIFY(field && toggle);
+            QVERIFY(!host.listening());
+            QVERIFY(!toggle->property("checked").toBool());
+            if (launch == 0) {
+                deviceId = host.deviceId();
+                QCOMPARE(field->property("text").toString(), QString("47821"));
+                QVERIFY(field->setProperty("text", "0"));
+                QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+                QVERIFY(!toggle->property("checked").toBool());
+                QVERIFY(!host.listening());
+                QVERIFY(host.status().contains("65535"));
+                QVERIFY(field->setProperty("text", port));
+                QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+                QVERIFY(!toggle->property("checked").toBool());
+                QVERIFY(!host.listening());
+                QVERIFY(host.status().contains(endpoint));
+                QCOMPARE(host.listenPort(), QString("47821"));
+                occupied.close();
+            } else {
+                QCOMPARE(host.deviceId(), deviceId);
+                QCOMPARE(field->property("text").toString(), port);
+            }
+            QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+            QVERIFY2(host.listening(), qPrintable(host.status()));
+            QVERIFY(toggle->property("checked").toBool());
+            QVERIFY(!field->isVisible());
+            QCOMPARE(host.endpoint(), endpoint);
+            if (launch == 0) {
+                QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+                QVERIFY(!host.listening());
+                QVERIFY(field->isVisible());
+            } else {
+                Session viewer(Session::Viewer, data.filePath("viewer"));
+                viewer.connectTo(deviceId, host.temporaryPassword());
+                QTRY_COMPARE(viewer.state(), Session::Connected);
+                QCOMPARE(viewer.endpoint(), endpoint);
+                QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+                QTRY_COMPARE(viewer.state(), Session::Idle);
+            }
+        }
+    }
+
+    void sessionWindowLifecycle()
+    {
         QTemporaryDir data;
         QVERIFY(data.isValid());
         Session host(Session::Host, data.filePath("host"));
@@ -35,9 +105,6 @@ private slots:
             return picture;
         });
         QVERIFY2(host.startListening(0), qPrintable(host.status()));
-        qmlRegisterUncreatableType<Session>("MiniRemote.Session", 1, 0, "Session", "Owned by the application");
-        qmlRegisterType<PreviewItem>("MiniRemote.Session", 1, 0, "PreviewItem");
-        QQuickStyle::setStyle("Basic");
         QQmlApplicationEngine engine;
         engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)}, {"monospaceFamily", "Monospace"}});
         engine.load(QUrl("qrc:/viewer/Main.qml"));

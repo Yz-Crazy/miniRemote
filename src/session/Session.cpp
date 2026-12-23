@@ -31,6 +31,7 @@ constexpr int HeartbeatTimeoutMs = 2'000;
 Session::Session(Role role, const QString &directory, QObject *parent, int refreshHourMs)
     : QObject(parent), role_(role),
       lock_(QDir(directory).filePath("instance.lock")),
+      listenPortPath_(QDir(directory).filePath("listen-port")),
       verificationPath_(QDir(directory).filePath("verification.json")), refreshHourMs_(refreshHourMs)
 {
     const auto permissions = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
@@ -58,6 +59,14 @@ Session::Session(Role role, const QString &directory, QObject *parent, int refre
     }
     ready_ = true;
     status_ = role_ == Host ? tr("远程协助已关闭。") : tr("等待连接。");
+    if (role_ == Host && QFile::exists(listenPortPath_)) {
+        QFile file(listenPortPath_);
+        listenPort_ = file.open(QIODevice::ReadOnly) ? QString::fromLatin1(file.read(6)) : QString{};
+        if (!parsePort(listenPort_)) {
+            listenPort_.clear();
+            status_ = tr("无法读取有效的监听端口，请重新输入。");
+        }
+    }
 
     discovery_.setProxy(QNetworkProxy::NoProxy);
     if (role_ == Host)
@@ -162,6 +171,17 @@ bool Session::startListening(int port)
     return startListening("127.0.0.1", port);
 }
 
+bool Session::startListening(const QString &address, const QString &portText)
+{
+    const auto port = parsePort(portText);
+    if (!port) {
+        if (ready_ && role_ == Host && !listening())
+            transition(Idle, tr("监听端口须为 1–65535 的整数，不能带前导零。"));
+        return false;
+    }
+    return startListening(address, port);
+}
+
 bool Session::startListening(const QString &address, int port)
 {
     if (!ready_ || role_ != Host || listening() || port < 0 || port > 65535)
@@ -213,9 +233,22 @@ bool Session::startListening(const QString &address, int port)
         transition(Idle, tr("无法开启设备发现（UDP %1）。%2").arg(DiscoveryPort).arg(discovery_.errorString()));
         return false;
     }
+    const auto portText = QString::number(port);
+    const bool portChanged = port != 0 && portText != listenPort_;
+    if (portChanged && !savePrivateFile(listenPortPath_, portText.toLatin1())) {
+        discovery_.close();
+        server->close();
+        server->deleteLater();
+        transition(Idle, tr("无法保存监听端口，远程协助未开启。请检查设置目录权限。"));
+        return false;
+    }
     server_ = server;
     endpoint_ = QString("%1:%2").arg(address).arg(server_->serverPort());
     connect(server_, &QWebSocketServer::newConnection, this, &Session::acceptConnections);
+    if (portChanged) {
+        listenPort_ = portText;
+        emit listenPortChanged();
+    }
     transition(Idle, tr("已允许远程协助。"));
     return true;
 }

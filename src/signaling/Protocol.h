@@ -47,6 +47,7 @@ struct Transcript {
 };
 
 QHostAddress parseIpv4Address(const QString &text);
+quint16 parsePort(const QString &text);
 bool isIpv4Endpoint(const QString &endpoint);
 
 } // namespace remote

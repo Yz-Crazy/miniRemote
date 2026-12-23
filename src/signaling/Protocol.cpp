@@ -135,16 +135,20 @@ QHostAddress parseIpv4Address(const QString &text)
     return firstOctet > 0 && firstOctet < 224 ? address : QHostAddress{};
 }
 
+quint16 parsePort(const QString &text)
+{
+    if (text.isEmpty() || text.size() > 5)
+        return 0;
+    const auto port = text.toUShort();
+    return QString::number(port) == text ? port : 0;
+}
+
 bool isIpv4Endpoint(const QString &endpoint)
 {
     if (endpoint.size() > 21)
         return false;
     const auto parts = endpoint.split(u':');
-    if (parts.size() != 2 || parseIpv4Address(parts[0]).isNull())
-        return false;
-    bool ok = false;
-    const int port = parts[1].toInt(&ok);
-    return ok && port > 0 && port <= 65535 && QString::number(port) == parts[1];
+    return parts.size() == 2 && !parseIpv4Address(parts[0]).isNull() && parsePort(parts[1]) != 0;
 }
 
 } // namespace remote

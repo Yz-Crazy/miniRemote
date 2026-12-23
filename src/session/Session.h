@@ -22,6 +22,7 @@ class Session : public QObject {
     Q_PROPERTY(State state READ state NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(QString endpoint READ endpoint NOTIFY changed)
+    Q_PROPERTY(QString listenPort READ listenPort NOTIFY listenPortChanged)
     Q_PROPERTY(QString deviceId READ deviceId CONSTANT)
     Q_PROPERTY(QString temporaryPassword READ temporaryPassword NOTIFY changed)
     Q_PROPERTY(VerificationMode verificationMode READ verificationMode NOTIFY changed)
@@ -51,6 +52,7 @@ public:
     State state() const { return state_; }
     QString status() const { return status_; }
     QString endpoint() const { return endpoint_; }
+    QString listenPort() const { return listenPort_; }
     QString deviceId() const { return deviceId_; }
     QString temporaryPassword() const;
     VerificationMode verificationMode() const { return verification_.mode; }
@@ -73,8 +75,8 @@ public:
     void captureFailed(const QString &reason);
 
     bool startListening(int port);
-    Q_INVOKABLE void startListening() { startListening(47821); }
-    Q_INVOKABLE bool startListening(const QString &address, int port = 47821);
+    bool startListening(const QString &address, int port);
+    Q_INVOKABLE bool startListening(const QString &address, const QString &portText);
     Q_INVOKABLE QStringList listenAddresses() const;
     Q_INVOKABLE void stopListening();
     Q_INVOKABLE void refreshPassword();
@@ -86,6 +88,7 @@ public:
 
 signals:
     void stopCapture();
+    void listenPortChanged();
     void changed();
     void previewFrameChanged();
 
@@ -152,6 +155,8 @@ private:
     TlsIdentity tls_;
     Transcript transcript_;
     QString deviceId_;
+    const QString listenPortPath_;
+    QString listenPort_ = QStringLiteral("47821");
     const QString verificationPath_;
     VerificationSettings verification_;
     QByteArray viewerVerificationKey_;

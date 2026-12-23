@@ -12,6 +12,7 @@
 #include <QNetworkProxy>
 #include <QSignalSpy>
 #include <QSslConfiguration>
+#include <QTcpServer>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <QWebSocket>
@@ -25,6 +26,7 @@ class PairingTest : public QObject {
 private slots:
     void initTestCase();
     void invalidEndpointsAndWildcardListenerAreRejected();
+    void invalidPortSettingsAndWriteFailureKeepAssistanceOff();
     void lanCredentialsResolveOnSelectedInterface();
     void validPasswordConnectsAutomaticallyAndCannotBeReused();
     void rotatingCodeRejectsAnInFlightProof();
@@ -156,6 +158,41 @@ void PairingTest::invalidEndpointsAndWildcardListenerAreRejected()
     }
     QVERIFY(isIpv4Endpoint("127.0.0.1:1"));
     QVERIFY(isIpv4Endpoint("192.168.1.2:65535"));
+}
+
+void PairingTest::invalidPortSettingsAndWriteFailureKeepAssistanceOff()
+{
+    QTemporaryDir data;
+    QVERIFY(data.isValid());
+    const auto path = data.filePath("listen-port");
+    QVERIFY(savePrivateFile(path, "478210"));
+    Session host(Session::Host, data.path());
+    QVERIFY(host.ready());
+    QVERIFY(host.listenPort().isEmpty());
+    QVERIFY(host.status().contains("监听端口"));
+    const QString address = "127.0.0.1";
+    for (const QString &port : QStringList{"", "0", "-1", "+1", "00001", "65536", "123  ", "12.5", "abc"}) {
+        QVERIFY(!host.startListening(address, port));
+        QVERIFY(!host.listening());
+    }
+    QCOMPARE(parsePort("1"), 1);
+    QCOMPARE(parsePort("65535"), 65535);
+    QVERIFY(QFile::remove(path));
+    QVERIFY(QDir().mkdir(path));
+    QTcpServer probe;
+    QVERIFY(probe.listen(QHostAddress::LocalHost));
+    const auto port = QString::number(probe.serverPort());
+    probe.close();
+    QVERIFY(!host.startListening(address, port));
+    QVERIFY(host.status().contains("无法保存监听端口"));
+    QVERIFY(!host.listening());
+    QVERIFY(host.endpoint().isEmpty());
+    QVERIFY(host.listenPort().isEmpty());
+    QVERIFY(QDir().rmdir(path));
+    QVERIFY2(host.startListening(address, port), qPrintable(host.status()));
+    QCOMPARE(host.listenPort(), port);
+    QVERIFY(!host.startListening(address, QString("12345")));
+    QCOMPARE(host.endpoint(), address + ":" + port);
 }
 
 void PairingTest::lanCredentialsResolveOnSelectedInterface()

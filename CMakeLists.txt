@@ -290,6 +290,8 @@ if(BUILD_TESTING)
     target_link_libraries(m1-viewer-tests PRIVATE remote-session Qt6::Quick Qt6::QuickControls2 Qt6::Test)
     qt_add_resources(m1-viewer-tests viewer_ui PREFIX "/viewer"
         FILES apps/viewer/Main.qml apps/viewer/SessionWindow.qml apps/Theme.js)
+    qt_add_resources(m1-viewer-tests host_ui PREFIX "/host"
+        FILES apps/host/Main.qml apps/Theme.js)
     add_test(NAME m1-viewer COMMAND m1-viewer-tests -o -,txt)
     add_test(NAME m1-viewer-scale-150 COMMAND m1-viewer-tests -o -,txt)
     set_tests_properties(m1-viewer m1-viewer-scale-150 PROPERTIES TIMEOUT 60 RESOURCE_LOCK lan_discovery

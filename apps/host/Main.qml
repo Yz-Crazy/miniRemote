@@ -117,13 +117,14 @@ ApplicationWindow {
 
                 Switch {
                     id: assistanceSwitch
+                    objectName: "assistanceSwitch"
                     Layout.alignment: Qt.AlignRight
                     text: qsTr("允许他人远程协助")
                     enabled: window.session.ready
                     checked: window.session.listening
                     onToggled: {
                         if (checked) {
-                            if (!window.session.startListening(bindAddress.currentText, 47821))
+                            if (!window.session.startListening(bindAddress.currentText, listenPort.text))
                                 checked = Qt.binding(() => window.session.listening)
                         } else {
                             window.session.stopListening()
@@ -151,23 +152,41 @@ ApplicationWindow {
                         text: qsTr("监听地址")
                         color: Theme.text
                     }
-                    ComboBox {
-                        id: bindAddress
+                    RowLayout {
                         Layout.fillWidth: true
-                        Accessible.name: qsTr("监听 IPv4 地址")
                         visible: !window.session.listening
                         enabled: window.session.ready
-                        model: window.session.listenAddresses()
-                        Connections {
-                            target: bindAddress.popup
-                            function onAboutToShow() {
-                                const addresses = window.session.listenAddresses()
-                                if (addresses.join(",") !== bindAddress.model.join(",")) {
-                                    const selected = bindAddress.currentText
-                                    bindAddress.model = addresses
-                                    bindAddress.currentIndex = Math.max(0, bindAddress.find(selected))
+                        ComboBox {
+                            id: bindAddress
+                            Layout.fillWidth: true
+                            Accessible.name: qsTr("监听 IPv4 地址")
+                            model: window.session.listenAddresses()
+                            Connections {
+                                target: bindAddress.popup
+                                function onAboutToShow() {
+                                    const addresses = window.session.listenAddresses()
+                                    if (addresses.join(",") !== bindAddress.model.join(",")) {
+                                        const selected = bindAddress.currentText
+                                        bindAddress.model = addresses
+                                        bindAddress.currentIndex = Math.max(0, bindAddress.find(selected))
+                                    }
                                 }
                             }
+                        }
+                        Label {
+                            text: qsTr("端口")
+                            color: Theme.text
+                        }
+                        TextField {
+                            id: listenPort
+                            objectName: "listenPortField"
+                            Layout.preferredWidth: 84
+                            Accessible.name: qsTr("监听 TCP 端口")
+                            text: window.session.listenPort
+                            placeholderText: "1–65535"
+                            inputMethodHints: Qt.ImhDigitsOnly
+                            selectByMouse: true
+                            font.family: window.monospaceFamily
                         }
                     }
                     Label {
