@@ -113,6 +113,7 @@ ApplicationWindow {
                         highlighted: true
                         onClicked: {
                             if (window.session.state === Session.Idle) {
+                                sessionWindow.beginAttempt()
                                 window.session.connectTo(deviceIdField.text, passwordField.text)
                                 passwordField.clear()
                             } else {

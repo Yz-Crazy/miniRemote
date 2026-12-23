@@ -11,6 +11,7 @@ ApplicationWindow {
     required property string deviceId
     transientParent: null
     title: qsTr("miniRemote · 远程会话 · %1").arg(deviceId)
+           + (preview.clickToFirstSwapMs >= 0 ? qsTr(" · 点击至首帧 %1 ms").arg(preview.clickToFirstSwapMs) : "")
     minimumWidth: 480
     minimumHeight: 300
     color: "#090c10"
@@ -19,6 +20,18 @@ ApplicationWindow {
     Component.onCompleted: {
         width = Math.min(1280, Screen.desktopAvailableWidth * 0.85)
         height = Math.min(width * 9 / 16 + toolbar.height, Screen.desktopAvailableHeight * 0.85)
+    }
+
+    function beginAttempt() {
+        preview.beginAttempt()
+    }
+
+    Connections {
+        target: remoteWindow.session
+        function onChanged() {
+            if (remoteWindow.session.state === Session.Idle)
+                preview.resetAttempt()
+        }
     }
 
     function bringToFront() {

@@ -139,10 +139,14 @@ private slots:
         auto wrong = host.temporaryPassword();
         QVERIFY(!wrong.isEmpty());
         wrong[0] = wrong[0] == u'A' ? u'B' : u'A';
-        viewer.connectTo(host.deviceId(), wrong);
+        QSignalSpy firstSwaps(preview, &PreviewItem::firstSwapChanged);
+        QVERIFY(password->setProperty("text", wrong));
+        QVERIFY(QMetaObject::invokeMethod(request, "click"));
         QCOMPARE(viewer.state(), Session::Verifying);
         QTRY_COMPARE(viewer.state(), Session::Idle);
         QVERIFY(visibility.isEmpty());
+        QVERIFY(firstSwaps.isEmpty());
+        QCOMPARE(preview->clickToFirstSwapMs(), -1);
         for (int attempt = 0; attempt < 3; ++attempt) {
             blue = attempt == 1;
             QVERIFY(password->setProperty("text", host.temporaryPassword()));
@@ -157,6 +161,10 @@ private slots:
             const auto color = preview->frame().pixelColor(50, 50);
             QVERIFY((blue ? color.blue() : color.red()) > 200);
             QTRY_VERIFY(sessionWindow->isExposed());
+            QTRY_VERIFY(preview->clickToFirstSwapMs() >= 0);
+            const auto firstSwap = preview->clickToFirstSwapMs();
+            QCOMPARE(firstSwaps.count(), 1);
+            QTRY_VERIFY(sessionWindow->title().contains(QString::number(firstSwap) + " ms"));
             // At 150% this fits the Windows runner's 749 px client height and leaves bars around 16:9 video.
             constexpr QSize windowSize(640, 480);
             sessionWindow->resize(windowSize);
@@ -185,6 +193,8 @@ private slots:
                                          .arg(area.top()).arg(area.height()).arg(x).arg(y).arg(pixel.name());
                 QVERIFY2(pixel.red() < 50 && pixel.green() < 50 && pixel.blue() < 50, qPrintable(details));
             }
+            QCOMPARE(preview->clickToFirstSwapMs(), firstSwap);
+            QCOMPARE(firstSwaps.count(), 1);
             if (attempt == 0)
                 QVERIFY(sessionWindow->close());
             else if (attempt == 1)
@@ -195,6 +205,10 @@ private slots:
             QTRY_COMPARE(host.state(), Session::Idle);
             QVERIFY(!sessionWindow->isVisible());
             QVERIFY(preview->frame().isNull());
+            QCOMPARE(preview->clickToFirstSwapMs(), -1);
+            QCOMPARE(firstSwaps.count(), 2);
+            firstSwaps.clear();
+            QVERIFY(!sessionWindow->title().contains(" ms"));
             QVERIFY(mainWindow->isVisible());
             QVERIFY(password->isEnabled());
         }
