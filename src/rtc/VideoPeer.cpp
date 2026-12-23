@@ -48,17 +48,27 @@ public:
         return frame;
     }
 
+    bool sendAudio(const AudioFrames::Block &block) override
+    {
+        return remoteAudioSend(peer_, block.data(), int(block.size()));
+    }
+
+    bool readAudio(AudioFrames::Block &block) override
+    {
+        return remoteAudioRead(peer_, block.data(), int(block.size()));
+    }
+
 private:
     RemoteVideo *peer_;
 };
 
 }
 
-std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &local, const QHostAddress &remote)
+std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &local, const QHostAddress &remote, bool audio)
 {
     if (local.protocol() != QAbstractSocket::IPv4Protocol || remote.protocol() != QAbstractSocket::IPv4Protocol)
         return {};
-    auto *peer = remoteVideoCreate(sending, local.toIPv4Address(), remote.toIPv4Address());
+    auto *peer = remoteVideoCreateV2(sending, local.toIPv4Address(), remote.toIPv4Address(), audio);
     if (!peer)
         return {};
     return std::make_unique<NativeVideoPeer>(peer);

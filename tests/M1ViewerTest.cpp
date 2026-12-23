@@ -38,6 +38,12 @@ private slots:
         for (int launch = 0; launch < 2; ++launch) {
             Session host(Session::Host, data.filePath("host"));
             QVERIFY2(host.ready(), qPrintable(host.status()));
+            if (launch == 0) {
+                host.setVideoFactory([](bool, const QHostAddress &, const QHostAddress &, bool) {
+                    return std::unique_ptr<VideoPeer>{};
+                });
+                host.setAudioDriver([](VideoPeer &, const QHostAddress &, const auto &) { return QString{}; });
+            }
             QQmlApplicationEngine engine;
             engine.setInitialProperties({{"session", QVariant::fromValue(&host)}, {"monospaceFamily", "Monospace"},
                                          {"previewDescription", QString{}}});
@@ -46,10 +52,15 @@ private slots:
             auto *window = engine.rootObjects().first();
             auto *field = window->findChild<QQuickItem *>("listenPortField");
             auto *toggle = window->findChild<QQuickItem *>("assistanceSwitch");
-            QVERIFY(field && toggle);
+            auto *audio = window->findChild<QQuickItem *>("shareSystemAudio");
+            QVERIFY(field && toggle && audio);
+            QCOMPARE(audio->isVisible(), launch == 0);
+            QVERIFY(!audio->property("checked").toBool());
             QVERIFY(!host.listening());
             QVERIFY(!toggle->property("checked").toBool());
             if (launch == 0) {
+                QVERIFY(QMetaObject::invokeMethod(audio, "click"));
+                QVERIFY(host.shareSystemAudio());
                 deviceId = host.deviceId();
                 QCOMPARE(field->property("text").toString(), QString("47821"));
                 QVERIFY(field->setProperty("text", "0"));
@@ -74,7 +85,9 @@ private slots:
             QVERIFY(!field->isVisible());
             QCOMPARE(host.endpoint(), endpoint);
             if (launch == 0) {
+                QVERIFY(!audio->isEnabled());
                 QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+                QVERIFY(audio->isEnabled());
                 QVERIFY(!host.listening());
                 QVERIFY(field->isVisible());
             } else {

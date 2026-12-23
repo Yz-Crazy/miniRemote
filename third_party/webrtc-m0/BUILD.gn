@@ -67,9 +67,8 @@ rtc_shared_library("miniremote_m0_rtc") {
     "//api:rtp_receiver_interface",
     "//api:rtp_sender_interface",
     "//api:rtp_transceiver_interface",
-    "//api/audio:create_audio_device_module",
-    "//api/audio_codecs:builtin_audio_decoder_factory",
-    "//api/audio_codecs:builtin_audio_encoder_factory",
+    "//api/audio_codecs:opus_audio_decoder_factory",
+    "//api/audio_codecs:opus_audio_encoder_factory",
     "//api/environment:environment_factory",
     "//api/video:video_broadcaster",
     "//api/video:video_frame",
@@ -77,6 +76,7 @@ rtc_shared_library("miniremote_m0_rtc") {
     "//api/video_codecs:video_decoder_factory_template_libvpx_vp8_adapter",
     "//api/video_codecs:video_encoder_factory_template",
     "//api/video_codecs:video_encoder_factory_template_libvpx_vp8_adapter",
+    "//modules/audio_device:audio_device_default",
     "//pc:session_description",
     "//pc:video_track_source",
     "//rtc_base:ip_address",
@@ -88,6 +88,7 @@ rtc_shared_library("miniremote_m0_rtc") {
   ]
   defines = [ "MINIREMOTE_M0_RTC_EXPORTS" ]
   sources = [
+    "SystemAudio.h",
     "VideoBridge.cpp",
     "VideoBridge.h",
     "VideoSource.h",

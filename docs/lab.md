@@ -38,6 +38,15 @@ $LASTEXITCODE
 
 CI 使用合成样本验证分帧和测试音识别，Windows 另检查探针帮助入口。真机自测覆盖本地播放和采集。WebRTC 音频传输、远端播放和 A9 音画同步需要分别验证。
 
+### M1 Windows 双机 WebRTC 音频
+
+两台不同的 Windows 真机使用同一提交的新版 `full`。关闭其他音源和通知，调低两端音量，主控端优先用耳机。仅共享授权的测试内容，保存版本、播放设备、连接状态、测试结果和退出码，不录制桌面声音。
+
+1. 被控端运行 `bin\remote-host.exe --test-picture`，选择局域网 IPv4 地址，确认「共享系统声音」默认未选。开启协助并用主控端连接。在被控端运行上面的 `--seconds 5 --test-tone`，确认主控画面更新、没有远端测试音。
+2. 被控端关闭协助，勾选「共享系统声音」后重新开启。主控端使用当前验证码重连，确认显示 VP8 + Opus。主控端先运行 `.\bin\remote-m1-audio-probe.exe --seconds 10 | Tee-Object -FilePath .\received.json`，随即在被控端再运行 5 秒双频自测。核对两端退出码、主控端非零信号和听到的双频顺序。仅有非零信号不能证明收到指定音源。
+3. 再次播放测试音，分别验证主控窗口关闭、被控端关闭协助后远端播放停止，重连时不重放旧声音。取消勾选后重连，确认只接收视频。与 macOS 主控联测时，开启声音应被拒绝，关闭后应能连接。
+4. CTest `m1-video` 中的 `authenticatedSystemAudioAndStop` 要求同时收到画面和至少一组有序的 600/1000 Hz 合成音，检查设备失败结束会话、关闭声音复连不再传输音频。RTC 构建使用原生音轨，非 RTC 构建仅验证替身。真机播放和合成回环都不能替代 A9 音画差测量。
+
 ## M1 macOS WebRTC 主控
 
 优先使用同一提交、同一架构的原生库，按 README 的 `macos-rtc` 步骤运行。Intel Mac 的 Actions 工作流 `macOS WebRTC` 使用固定提交和 `third_party/webrtc-m0/args.mac.gn` 构建。若要在本机从源码构建，准备足够的独立磁盘空间、与固定提交兼容的 Xcode/SDK 和 PATH 中的 depot_tools。从仓库根目录执行，`checkout` 指向新建的空目录：

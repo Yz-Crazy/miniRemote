@@ -14,7 +14,9 @@ struct RemoteVideo;
 using VideoPixels = uint8_t *(*)(void *context, int width, int height);
 
 extern "C" {
-MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreate(bool sending, uint32_t localIp, uint32_t peerIp);
+MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateV2(bool sending, uint32_t localIp, uint32_t peerIp, bool audio);
+MINIREMOTE_VIDEO_API bool remoteAudioSend(RemoteVideo *video, const int16_t *samples, int count);
+MINIREMOTE_VIDEO_API bool remoteAudioRead(RemoteVideo *video, int16_t *samples, int count);
 MINIREMOTE_VIDEO_API void remoteVideoDestroy(RemoteVideo *video);
 MINIREMOTE_VIDEO_API int remoteVideoPoll(RemoteVideo *video, const char **description);
 MINIREMOTE_VIDEO_API bool remoteVideoDescribe(RemoteVideo *video, const char *sdp);

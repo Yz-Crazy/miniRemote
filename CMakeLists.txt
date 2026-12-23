@@ -207,9 +207,13 @@ if(WIN32 AND MINIREMOTE_M0_RTC_DIR)
         src/media/windows/DxgiCapture.cpp
         src/media/windows/DxgiDesktop.cpp
         src/media/windows/DxgiDesktop.h
+        src/media/windows/SystemAudio.cpp
+        src/media/windows/SystemAudio.h
+        src/media/windows/WasapiLoopback.cpp
+        src/media/windows/WasapiLoopback.h
     )
     target_compile_definitions(remote-session PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(remote-session PRIVATE d3d11 dxgi user32)
+    target_link_libraries(remote-session PRIVATE d3d11 dxgi user32 ole32)
     qt_add_executable(remote-m0-h264-probe tests/M0H264Probe.cpp)
     target_link_libraries(remote-m0-h264-probe PRIVATE miniremote-m0-rtc Qt6::Core)
     qt_add_executable(remote-m0-h264-rtp-probe tests/M0H264RtpProbe.cpp)

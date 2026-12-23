@@ -115,20 +115,31 @@ ApplicationWindow {
                 anchors.margins: 18
                 spacing: 12
 
-                Switch {
-                    id: assistanceSwitch
-                    objectName: "assistanceSwitch"
-                    Layout.alignment: Qt.AlignRight
-                    text: qsTr("允许他人远程协助")
-                    enabled: window.session.ready
-                    checked: window.session.listening
-                    onToggled: {
-                        if (checked) {
-                            if (!window.session.startListening(bindAddress.currentText, listenPort.text))
-                                checked = Qt.binding(() => window.session.listening)
-                        } else {
-                            window.session.stopListening()
-                            revealCode.checked = false
+                RowLayout {
+                    Layout.fillWidth: true
+                    CheckBox {
+                        objectName: "shareSystemAudio"
+                        text: qsTr("共享系统声音")
+                        visible: window.session.audioSupported
+                        enabled: window.session.ready && !window.session.listening
+                        checked: window.session.shareSystemAudio
+                        onToggled: window.session.shareSystemAudio = checked
+                    }
+                    Item { Layout.fillWidth: true }
+                    Switch {
+                        id: assistanceSwitch
+                        objectName: "assistanceSwitch"
+                        text: qsTr("允许他人远程协助")
+                        enabled: window.session.ready
+                        checked: window.session.listening
+                        onToggled: {
+                            if (checked) {
+                                if (!window.session.startListening(bindAddress.currentText, listenPort.text))
+                                    checked = Qt.binding(() => window.session.listening)
+                            } else {
+                                window.session.stopListening()
+                                revealCode.checked = false
+                            }
                         }
                     }
                 }

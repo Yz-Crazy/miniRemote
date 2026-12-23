@@ -11,6 +11,7 @@
 #include <QNetworkProxy>
 #include <QSslConfiguration>
 #include <QSslError>
+#include <QThread>
 #include <QUrl>
 #include <QWebSocket>
 #include <QWebSocketServer>
@@ -119,6 +120,7 @@ Session::Session(Role role, const QString &directory, QObject *parent, int refre
 
 Session::~Session()
 {
+    stopAudio();
     emit stopCapture();
     if (socket_) {
         QObject::disconnect(socket_, nullptr, this, nullptr);
@@ -700,11 +702,48 @@ void Session::setVideoFactory(VideoPeer::Factory factory)
         videoFactory_ = factory;
 }
 
+void Session::setAudioDriver(AudioDriver driver)
+{
+    if (state_ != Idle || listening())
+        return;
+    audioDriver_ = std::move(driver);
+    shareSystemAudio_ = false;
+    emit changed();
+}
+
+void Session::setShareSystemAudio(bool enabled)
+{
+    if (role_ != Host || !ready_ || !audioSupported() || state_ != Idle || listening())
+        return;
+    shareSystemAudio_ = enabled;
+    emit changed();
+}
+
+void Session::startAudio()
+{
+    audioThread_.reset(QThread::create([this, address = socket_->peerAddress()] {
+        audioError_ = audioDriver_(*video_, address, [this] {
+            return QDeadlineTimer::current(Qt::PreciseTimer).deadline() < audioDeadline_.load();
+        });
+    }));
+    audioThread_->start();
+}
+
+void Session::stopAudio()
+{
+    audioDeadline_ = 0;
+    if (audioThread_) {
+        audioThread_->wait();
+        audioThread_.reset();
+    }
+    audioNegotiated_ = false;
+}
+
 void Session::startVideo()
 {
     if (!socket_ || state_ != Connected)
         return;
-    video_ = videoFactory_(role_ == Host, socket_->localAddress(), socket_->peerAddress());
+    video_ = videoFactory_(role_ == Host, socket_->localAddress(), socket_->peerAddress(), audioNegotiated_);
     if (!video_) {
         finish(tr("无法初始化 WebRTC 视频。"), "close");
         return;
@@ -725,7 +764,7 @@ bool Session::receiveVideoDescription(const QJsonObject &message)
     const auto sdp = field(message, "sdp", 1, MaxSdpBytes);
     const auto signature = field(message, "signature", 1, MaxSignatureBytes);
     const auto &key = role_ == Viewer ? transcript_.hostKey : transcript_.viewerKey;
-    if (sdp.isEmpty() || !Identity::verify(key, transcript_.videoBytes(message.value("type").toString(), sequence, sdp),
+    if (sdp.isEmpty() || !Identity::verify(key, transcript_.videoBytes(message.value("type").toString(), sequence, sdp, audioNegotiated_),
                                           signature) || !video_->setRemoteDescription(sdp))
         return false;
     remoteDescriptionSet_ = true;
@@ -736,6 +775,11 @@ void Session::pollVideo()
 {
     if (!video_ || state_ != Connected || heartbeatDeadline_.hasExpired())
         return;
+    if (audioThread_ && audioThread_->isFinished()) {
+        audioThread_->wait();
+        finish(audioError_.isEmpty() ? tr("系统声音已中断。") : audioError_, "close");
+        return;
+    }
     if (!videoReady_ && videoDeadline_.hasExpired()) {
         finish(tr("WebRTC 视频连接超时。"), "close");
         return;
@@ -750,7 +794,7 @@ void Session::pollVideo()
         const QString type = role_ == Host ? "offer" : "answer";
         const int sequence = role_ == Host ? 1 : 2;
         auto message = transcript_.message(type);
-        const auto signature = identity_.sign(transcript_.videoBytes(type, sequence, sdp));
+        const auto signature = identity_.sign(transcript_.videoBytes(type, sequence, sdp, audioNegotiated_));
         message.insert("seq", sequence);
         message.insert("sdp", encode(sdp));
         message.insert("signature", encode(signature));
@@ -766,7 +810,10 @@ void Session::pollVideo()
     if (!videoReady_) {
         videoReady_ = true;
         previewRequested_ = role_ == Host;
-        transition(Connected, tr("WebRTC 视频已连接（VP8 软件编解码）。"));
+        if (audioNegotiated_)
+            startAudio();
+        transition(Connected, audioNegotiated_ ? tr("WebRTC 视频已连接（VP8 + Opus 系统声音）。")
+                                               : tr("WebRTC 视频已连接（VP8 软件编解码）。"));
         return;
     }
     if (role_ == Viewer) {
@@ -851,11 +898,17 @@ void Session::receiveRequest(const QJsonObject &message)
         }
     }
     auto authorization = transcript_.message("approve");
-    if (previewEnabled_ && usesVideo())
-        authorization.insert("video", "rtc-vp8-v1");
-    else if (previewEnabled_)
+    QByteArray purpose = "approve";
+    if (previewEnabled_ && usesVideo()) {
+        audioNegotiated_ = shareSystemAudio_ && audioSupported();
+        const auto profile = audioNegotiated_ ? AudioVideoProfile : VideoProfile;
+        authorization.insert("video", profile);
+        purpose += '/';
+        purpose += profile;
+    } else if (previewEnabled_) {
         authorization.insert("preview", PreviewVersion);
-    if (!sendSigned(authorization, previewEnabled_ && usesVideo() ? "approve/rtc-vp8-v1" : "approve")) {
+    }
+    if (!sendSigned(authorization, purpose)) {
         finish(tr("无法签署会话授权消息。"));
         return;
     }
@@ -866,16 +919,24 @@ void Session::receiveRequest(const QJsonObject &message)
 
 void Session::receiveAuthorization(const QJsonObject &message)
 {
-    const bool rtc = message.value("video") == "rtc-vp8-v1";
+    const auto profile = message.value("video").toString();
+    const bool audio = profile == AudioVideoProfile;
+    const bool rtc = profile == VideoProfile || audio;
     if ((message.contains("video") && (!rtc || !usesVideo())) || (usesVideo() && message.contains("preview"))) {
         finish(tr("两端视频版本不匹配，请使用同一版本的客户端。"), "close");
         return;
     }
     const auto signature = field(message, "signature", 1, MaxSignatureBytes);
-    if (!Identity::verify(transcript_.hostKey, transcript_.bytes(rtc ? "approve/rtc-vp8-v1" : "approve"), signature)) {
+    const auto purpose = rtc ? "approve/" + profile.toLatin1() : QByteArray("approve");
+    if (!Identity::verify(transcript_.hostKey, transcript_.bytes(purpose), signature)) {
         finish(tr("被控端授权签名无效。"), "close");
         return;
     }
+    if (audio && !audioSupported()) {
+        finish(tr("此主控端不支持系统声音，请在被控端关闭声音共享后重试。"), "close");
+        return;
+    }
+    audioNegotiated_ = audio;
     if (rtc) {
         previewAvailable_ = true;
     } else if (message.value("preview").toInt() == PreviewVersion) {
@@ -934,6 +995,7 @@ void Session::connected()
 void Session::refreshHeartbeat()
 {
     heartbeatDeadline_.setRemainingTime(HeartbeatTimeoutMs, Qt::PreciseTimer);
+    audioDeadline_ = heartbeatDeadline_.deadline();
     watchdog_.start(HeartbeatTimeoutMs);
 }
 
@@ -951,6 +1013,7 @@ void Session::finish(const QString &status, const QString &peerMessage)
     }
     heartbeat_.stop();
     watchdog_.stop();
+    stopAudio();
     const bool hadPreviewInFlight = previewInFlight_;
     previewInFlight_ = false;
     previewRequested_ = false;

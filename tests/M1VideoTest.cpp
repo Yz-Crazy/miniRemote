@@ -1,8 +1,12 @@
 #include "media/PreviewSource.h"
 #include "session/Session.h"
+#include "M1AudioTone.h"
 
 #include <QTemporaryDir>
+#include <QThread>
 #include <QtTest>
+#include <atomic>
+#include <mutex>
 #include <utility>
 
 using namespace remote;
@@ -39,17 +43,44 @@ public:
 
     QImage takeFrame() override { return std::exchange(latest, QImage{}); }
 
-    static std::unique_ptr<VideoPeer> create(bool sending, const QHostAddress &local, const QHostAddress &peer)
+    bool sendAudio(const AudioFrames::Block &block) override
+    {
+        const std::lock_guard lock(audioMutex);
+        if (!sending || !audioEnabled)
+            return false;
+        latestAudio = block;
+        return true;
+    }
+
+    bool readAudio(AudioFrames::Block &block) override
+    {
+        const std::lock_guard lock(audioMutex);
+        if (sending || !audioEnabled)
+            return false;
+        block = latestAudio;
+        return true;
+    }
+
+    static std::unique_ptr<VideoPeer> create(bool sending, const QHostAddress &local, const QHostAddress &peer, bool audio)
     {
         if (!local.isLoopback() || !peer.isLoopback())
             return {};
-        return std::make_unique<TestPeer>(sending);
+        auto result = std::make_unique<TestPeer>(sending);
+        result->audioEnabled = audio;
+        if (sending) {
+            const std::lock_guard lock(audioMutex);
+            latestAudio = {};
+        }
+        return result;
     }
 
     inline static QImage latest;
 
 private:
     const bool sending;
+    bool audioEnabled = false;
+    inline static std::mutex audioMutex;
+    inline static AudioFrames::Block latestAudio{};
     bool received = false;
     bool sent = false;
 };
@@ -118,6 +149,100 @@ private slots:
         QVERIFY(!viewer.previewAvailable());
         QTRY_COMPARE(host.state(), Session::Idle);
         QVERIFY(!host.previewRequested());
+    }
+
+    void authenticatedSystemAudioAndStop()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        std::atomic_int sent{0};
+        std::atomic_int received{0};
+        std::atomic_int pairs{0};
+        std::atomic_bool fail{false};
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+#ifdef MINIREMOTE_WEBRTC_VIDEO
+        host.setVideoFactory(createVideoPeer);
+        viewer.setVideoFactory(createVideoPeer);
+#else
+        host.setVideoFactory(TestPeer::create);
+        viewer.setVideoFactory(TestPeer::create);
+#endif
+        PreviewSource source(host, [] {
+            QImage frame(320, 180, QImage::Format_RGB32);
+            frame.fill(Qt::blue);
+            return frame;
+        });
+        host.setAudioDriver([&](VideoPeer &peer, const QHostAddress &, const auto &active) -> QString {
+            while (active()) {
+                if (fail || !peer.sendAudio(test::AudioTone::generate(sent++)))
+                    return "capture_failed";
+                QThread::msleep(10);
+            }
+            return {};
+        });
+        viewer.setAudioDriver([&](VideoPeer &peer, const QHostAddress &, const auto &active) -> QString {
+            test::AudioTone tone;
+            while (active()) {
+                AudioFrames::Block block{};
+                if (!peer.readAudio(block))
+                    return "playback_failed";
+                ++received;
+                tone.observe(block);
+                pairs = tone.pairs;
+                QThread::msleep(10);
+            }
+            return {};
+        });
+        QVERIFY(!host.shareSystemAudio());
+        host.setShareSystemAudio(true);
+        QVERIFY(host.startListening(0));
+        host.setShareSystemAudio(false);
+        QVERIFY(host.shareSystemAudio());
+        QCOMPARE(sent.load(), 0);
+        QCOMPARE(received.load(), 0);
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY_WITH_TIMEOUT((viewer.hasPreviewFrame() && pairs.load() > 0) || viewer.state() == Session::Idle, 15000);
+        QVERIFY2(viewer.hasPreviewFrame() && pairs.load() > 0, qPrintable(host.status() + " / " + viewer.status()));
+        QVERIFY(sent.load() > 0 && received.load() > 0);
+        fail = true;
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QCOMPARE(host.status(), QStringLiteral("capture_failed"));
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        const int stoppedSend = sent.load();
+        const int stoppedReceive = received.load();
+        host.stopListening();
+        host.setShareSystemAudio(false);
+        QVERIFY(host.startListening(0));
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY_WITH_TIMEOUT(viewer.hasPreviewFrame(), 15000);
+        QCOMPARE(sent.load(), stoppedSend);
+        QCOMPARE(received.load(), stoppedReceive);
+        viewer.disconnectPeer();
+        QTRY_COMPARE(host.state(), Session::Idle);
+    }
+
+    void unsupportedAudioDoesNotCapture()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        std::atomic_bool opened{false};
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(TestPeer::create);
+        viewer.setVideoFactory(TestPeer::create);
+        host.enablePreview();
+        host.setAudioDriver([&](VideoPeer &, const QHostAddress &, const auto &) {
+            opened = true;
+            return QString{};
+        });
+        host.setShareSystemAudio(true);
+        QVERIFY(host.startListening(0));
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(viewer.status().contains(QStringLiteral("不支持系统声音")));
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QVERIFY(!opened.load());
     }
 
     void captureFailureReleasesSourceBeforeReconnect()
@@ -216,6 +341,7 @@ private slots:
             return Identity::verify(identity.publicKey, transcript.videoBytes(type, sequence, description), signature);
         };
         QVERIFY(valid("offer", 1, sdp));
+        QVERIFY(!Identity::verify(identity.publicKey, transcript.videoBytes("offer", 1, sdp, true), signature));
         QVERIFY(!valid("answer", 1, sdp));
         QVERIFY(!valid("offer", 2, sdp));
         QVERIFY(!valid("offer", 1, sdp + " "));

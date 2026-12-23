@@ -11,7 +11,10 @@
 #include <QStringList>
 #include <QTimer>
 #include <QUdpSocket>
+#include <atomic>
+#include <functional>
 
+class QThread;
 class QWebSocket;
 class QWebSocketServer;
 
@@ -34,6 +37,8 @@ class Session : public QObject {
     Q_PROPERTY(bool ready READ ready CONSTANT)
     Q_PROPERTY(bool previewAvailable READ previewAvailable NOTIFY changed)
     Q_PROPERTY(bool previewRequested READ previewRequested NOTIFY changed)
+    Q_PROPERTY(bool audioSupported READ audioSupported NOTIFY changed)
+    Q_PROPERTY(bool shareSystemAudio READ shareSystemAudio WRITE setShareSystemAudio NOTIFY changed)
     Q_PROPERTY(QImage previewFrame READ previewFrame NOTIFY previewFrameChanged)
     Q_PROPERTY(bool hasPreviewFrame READ hasPreviewFrame NOTIFY previewFrameChanged)
 
@@ -70,6 +75,11 @@ public:
     bool canSendPreview() const;
     void sendPreview(const QByteArray &jpeg);
     void setVideoFactory(VideoPeer::Factory factory);
+    using AudioDriver = std::function<QString(VideoPeer &, const QHostAddress &, const std::function<bool()> &)>;
+    void setAudioDriver(AudioDriver driver);
+    bool audioSupported() const { return usesVideo() && bool(audioDriver_); }
+    bool shareSystemAudio() const { return shareSystemAudio_; }
+    void setShareSystemAudio(bool enabled);
     bool usesVideo() const { return videoFactory_ != nullptr; }
     void submitVideo(const QImage &image);
     void captureFailed(const QString &reason);
@@ -118,6 +128,8 @@ private:
     void receive(const QString &text);
     void receivePreview(const QByteArray &jpeg);
     void startVideo();
+    void startAudio();
+    void stopAudio();
     void pollVideo();
     bool receiveVideoDescription(const QJsonObject &message);
     void clearPreviewFrame();
@@ -143,6 +155,12 @@ private:
     QTimer previewFrameTimer_;
     VideoPeer::Factory videoFactory_ = nullptr;
     std::unique_ptr<VideoPeer> video_;
+    AudioDriver audioDriver_;
+    bool shareSystemAudio_ = false;
+    bool audioNegotiated_ = false;
+    std::unique_ptr<QThread> audioThread_;
+    std::atomic<qint64> audioDeadline_{0};
+    QString audioError_;
     QTimer videoTimer_;
     QDeadlineTimer videoDeadline_;
     bool localDescriptionSent_ = false;

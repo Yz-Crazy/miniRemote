@@ -1,5 +1,7 @@
 #pragma once
 
+#include "media/AudioFrames.h"
+
 #include <QHostAddress>
 #include <QImage>
 #include <memory>
@@ -10,15 +12,17 @@ class VideoPeer {
 public:
     enum class State { Negotiating, Ready, Failed };
     using Factory = std::unique_ptr<VideoPeer> (*)(bool sending, const QHostAddress &local,
-                                                   const QHostAddress &remote);
+                                                   const QHostAddress &remote, bool audio);
 
     virtual ~VideoPeer() = default;
     virtual State poll(QByteArray &localDescription) = 0;
     virtual bool setRemoteDescription(const QByteArray &description) = 0;
     virtual bool submit(const QImage &image) = 0;
     virtual QImage takeFrame() = 0;
+    virtual bool sendAudio(const AudioFrames::Block &block) = 0;
+    virtual bool readAudio(AudioFrames::Block &block) = 0;
 };
 
-std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &local, const QHostAddress &remote);
+std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &local, const QHostAddress &remote, bool audio);
 
 }

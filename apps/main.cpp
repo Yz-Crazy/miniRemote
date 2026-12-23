@@ -3,6 +3,10 @@
 #include "media/PreviewSource.h"
 #include "session/Session.h"
 
+#if defined(Q_OS_WIN) && defined(MINIREMOTE_WEBRTC_VIDEO)
+#include "media/windows/SystemAudio.h"
+#endif
+
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -85,6 +89,9 @@ int main(int argc, char *argv[])
                                         : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
 #ifdef MINIREMOTE_WEBRTC_VIDEO
     session.setVideoFactory(remote::createVideoPeer);
+#ifdef Q_OS_WIN
+    session.setAudioDriver(mode == remote::Session::Host ? remote::captureSystemAudio : remote::playSystemAudio);
+#endif
 #endif
     remote::PreviewSource::OpenStream capture;
     QString previewDescription;
