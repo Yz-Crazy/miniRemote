@@ -77,9 +77,11 @@ private slots:
             const auto color = preview->frame().pixelColor(50, 50);
             QVERIFY((blue ? color.blue() : color.red()) > 200);
             QTRY_VERIFY(sessionWindow->isExposed());
-            sessionWindow->resize(640, 540);
-            QTRY_COMPARE(sessionWindow->size(), QSize(640, 540));
-            QTRY_COMPARE(preview->width(), 640.0);
+            // At 150% this fits the Windows runner's 749 px client height and leaves bars around 16:9 video.
+            constexpr QSize windowSize(640, 480);
+            sessionWindow->resize(windowSize);
+            QTRY_COMPARE(sessionWindow->size(), windowSize);
+            QTRY_COMPARE(preview->width(), qreal(windowSize.width()));
             QTRY_VERIFY(preview->height() > 400);
             QSignalSpy swaps(sessionWindow, &QQuickWindow::frameSwapped);
             sessionWindow->update();
