@@ -57,8 +57,9 @@ endfunction()
 
 set_source_files_properties(apps/Theme.js PROPERTIES QT_RESOURCE_ALIAS Theme.js)
 set_source_files_properties(apps/viewer/SessionWindow.qml PROPERTIES QT_RESOURCE_ALIAS SessionWindow.qml)
+set_source_files_properties(apps/viewer/FirstSwapDialog.qml PROPERTIES QT_RESOURCE_ALIAS FirstSwapDialog.qml)
 add_remote_app(host MiniRemote.Host)
-add_remote_app(viewer MiniRemote.Viewer apps/viewer/SessionWindow.qml)
+add_remote_app(viewer MiniRemote.Viewer apps/viewer/SessionWindow.qml apps/viewer/FirstSwapDialog.qml)
 
 if(WIN32)
     if(OPENSSL_ROOT_DIR)
@@ -293,7 +294,7 @@ if(BUILD_TESTING)
     target_include_directories(m1-viewer-tests PRIVATE apps)
     target_link_libraries(m1-viewer-tests PRIVATE remote-session Qt6::Quick Qt6::QuickControls2 Qt6::Test)
     qt_add_resources(m1-viewer-tests viewer_ui PREFIX "/viewer"
-        FILES apps/viewer/Main.qml apps/viewer/SessionWindow.qml apps/Theme.js)
+        FILES apps/viewer/Main.qml apps/viewer/SessionWindow.qml apps/viewer/FirstSwapDialog.qml apps/Theme.js)
     qt_add_resources(m1-viewer-tests host_ui PREFIX "/host"
         FILES apps/host/Main.qml apps/Theme.js)
     add_test(NAME m1-viewer COMMAND m1-viewer-tests -o -,txt)

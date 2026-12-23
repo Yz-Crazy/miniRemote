@@ -2,6 +2,9 @@
 #include "media/PreviewSource.h"
 #include "session/Session.h"
 
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -133,6 +136,14 @@ private slots:
         auto *password = mainWindow->findChild<QQuickItem *>("passwordField");
         auto *request = mainWindow->findChild<QQuickItem *>("connectButton");
         auto *stop = sessionWindow->findChild<QQuickItem *>("endSessionButton");
+        auto *historyButton = mainWindow->findChild<QQuickItem *>("firstSwapHistoryButton");
+        auto *history = mainWindow->findChild<QObject *>("firstSwapHistory");
+        QVERIFY(history && historyButton && !historyButton->isEnabled());
+        auto *details = mainWindow->findChild<QQuickItem *>("firstSwapReport");
+        QVERIFY(details);
+        auto report = [details] {
+            return QJsonDocument::fromJson(details->property("text").toString().toUtf8()).object();
+        };
         QVERIFY(device && password && request && stop);
         QVERIFY(device->setProperty("text", host.deviceId()));
         QSignalSpy visibility(sessionWindow, &QWindow::visibleChanged);
@@ -147,6 +158,10 @@ private slots:
         QVERIFY(visibility.isEmpty());
         QVERIFY(firstSwaps.isEmpty());
         QCOMPARE(preview->clickToFirstSwapMs(), -1);
+        QVERIFY(historyButton->isEnabled());
+        QCOMPARE(report().value("no_frame_count").toInt(), 1);
+        QVERIFY(report().value("p95_ms").isNull());
+        QJsonArray expected{QJsonValue::Null};
         for (int attempt = 0; attempt < 3; ++attempt) {
             blue = attempt == 1;
             QVERIFY(password->setProperty("text", host.temporaryPassword()));
@@ -163,6 +178,8 @@ private slots:
             QTRY_VERIFY(sessionWindow->isExposed());
             QTRY_VERIFY(preview->clickToFirstSwapMs() >= 0);
             const auto firstSwap = preview->clickToFirstSwapMs();
+            expected.append(firstSwap);
+            QCOMPARE(report().value("click_to_first_swap_ms").toArray(), expected);
             QCOMPARE(firstSwaps.count(), 1);
             QTRY_VERIFY(sessionWindow->title().contains(QString::number(firstSwap) + " ms"));
             // At 150% this fits the Windows runner's 749 px client height and leaves bars around 16:9 video.
@@ -211,7 +228,26 @@ private slots:
             QVERIFY(!sessionWindow->title().contains(" ms"));
             QVERIFY(mainWindow->isVisible());
             QVERIFY(password->isEnabled());
+            QCOMPARE(report().value("click_to_first_swap_ms").toArray(), expected);
         }
+        QVERIFY(QMetaObject::invokeMethod(historyButton, "click"));
+        QTRY_VERIFY(history->property("visible").toBool());
+        auto *clear = mainWindow->findChild<QQuickItem *>("clearFirstSwapHistory");
+        QVERIFY(clear && clear->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(clear, "click"));
+        QTRY_VERIFY(!history->property("visible").toBool());
+        QVERIFY(!historyButton->isEnabled());
+        QVERIFY(report().value("click_to_first_swap_ms").toArray().isEmpty());
+
+        for (double elapsed : {4500., 10., 0., 20., 100., -1., 6., 11., 40., 7., 1.})
+            QVERIFY(QMetaObject::invokeMethod(history, "record", Q_ARG(double, elapsed)));
+        const auto recent = report();
+        QCOMPARE(recent.size(), 4);
+        const QJsonArray samples{10, 0, 20, 100, QJsonValue::Null, 6, 11, 40, 7, 1};
+        QCOMPARE(recent.value("click_to_first_swap_ms").toArray(), samples);
+        QCOMPARE(recent.value("no_frame_count").toInt(), 1);
+        QCOMPARE(recent.value("p50_ms").toInt(), 10);
+        QCOMPARE(recent.value("p95_ms").toInt(), 100);
     }
 };
 

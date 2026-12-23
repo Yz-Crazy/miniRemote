@@ -9,6 +9,8 @@ ApplicationWindow {
     objectName: "sessionWindow"
     required property Session session
     required property string deviceId
+    property bool waitingForSwap: false
+    signal attemptFinished(real milliseconds)
     transientParent: null
     title: qsTr("miniRemote · 远程会话 · %1").arg(deviceId)
            + (preview.clickToFirstSwapMs >= 0 ? qsTr(" · 点击至首帧 %1 ms").arg(preview.clickToFirstSwapMs) : "")
@@ -24,13 +26,23 @@ ApplicationWindow {
 
     function beginAttempt() {
         preview.beginAttempt()
+        waitingForSwap = true
+    }
+
+    function finishAttempt(milliseconds: real) {
+        if (!waitingForSwap)
+            return
+        waitingForSwap = false
+        attemptFinished(milliseconds)
     }
 
     Connections {
         target: remoteWindow.session
         function onChanged() {
-            if (remoteWindow.session.state === Session.Idle)
+            if (remoteWindow.session.state === Session.Idle) {
+                remoteWindow.finishAttempt(-1)
                 preview.resetAttempt()
+            }
         }
     }
 
@@ -81,6 +93,10 @@ ApplicationWindow {
         fillColor: remoteWindow.color
         visible: remoteWindow.session.hasPreviewFrame
         frame: remoteWindow.session.previewFrame
+        onFirstSwapChanged: {
+            if (clickToFirstSwapMs >= 0)
+                remoteWindow.finishAttempt(clickToFirstSwapMs)
+        }
     }
     Label {
         anchors.centerIn: parent

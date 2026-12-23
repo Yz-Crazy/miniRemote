@@ -30,6 +30,13 @@ ApplicationWindow {
         session: window.session
         deviceId: deviceIdField.text
         palette: window.palette
+        onAttemptFinished: milliseconds => historyDialog.record(milliseconds)
+    }
+
+    FirstSwapDialog {
+        id: historyDialog
+        anchors.centerIn: parent
+        width: Math.min(window.width - 48, 420)
     }
 
     ColumnLayout {
@@ -37,17 +44,27 @@ ApplicationWindow {
         anchors.margins: 28
         spacing: 20
 
-        ColumnLayout {
-            spacing: 5
-            Label {
-                text: qsTr("主控端")
-                color: Theme.text
-                font.pixelSize: 30
-                font.weight: Font.DemiBold
+        RowLayout {
+            Layout.fillWidth: true
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 5
+                Label {
+                    text: qsTr("主控端")
+                    color: Theme.text
+                    font.pixelSize: 30
+                    font.weight: Font.DemiBold
+                }
+                Label {
+                    text: qsTr("局域网 · 只读预览")
+                    color: Theme.muted
+                }
             }
-            Label {
-                text: qsTr("局域网 · 只读预览")
-                color: Theme.muted
+            Button {
+                objectName: "firstSwapHistoryButton"
+                text: qsTr("首帧记录")
+                enabled: historyDialog.samples.length > 0
+                onClicked: historyDialog.open()
             }
         }
 
