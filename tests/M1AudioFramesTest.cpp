@@ -10,6 +10,38 @@ class AudioFramesTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void passiveMeasurementCountsExactPairsIncludingLateExtras()
+    {
+        remote::test::AudioMeasurement measurement;
+        for (int index = 0; index < 200; ++index)
+            measurement.observe({}, index == 0, true);
+        QVERIFY(!measurement.matchesExpectedPairs(5));
+        for (int index = 0; index < 500; ++index) {
+            auto block = AudioTone::generate(index);
+            for (auto &sample : block)
+                sample /= 8;
+            measurement.observe(block, false, true);
+        }
+        QVERIFY(measurement.matchesExpectedPairs(5));
+        QCOMPARE(measurement.firstGapBlock, 1);
+        for (int index = 0; index < 100; ++index)
+            measurement.observe(AudioTone::generate(index), index == 0, true);
+        QCOMPARE(measurement.firstGapBlock, 1);
+        QVERIFY(!measurement.matchesExpectedPairs(5));
+        QCOMPARE(measurement.tone.pairs, 6);
+    }
+
+    void passiveMeasurementRejectsPairSplitByGap()
+    {
+        remote::test::AudioMeasurement measurement;
+        for (int index = 0; index < 100; ++index)
+            measurement.observe(AudioTone::generate(index), index == 50, true);
+        QCOMPARE(measurement.firstGapBlock, 51);
+        QVERIFY(measurement.peak > 0);
+        QVERIFY(!measurement.matchesExpectedPairs(1));
+        QVERIFY(measurement.matchesExpectedPairs(0));
+    }
+
     void detectsTonePairsAcrossMisalignedPackets()
     {
         AudioFrames frames;

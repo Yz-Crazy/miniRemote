@@ -2,6 +2,7 @@
 
 #include "media/AudioFrames.h"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 
@@ -86,6 +87,32 @@ private:
     int firstRun_ = 0;
     int secondRun_ = 0;
     bool waitingForSecond_ = false;
+};
+
+struct AudioMeasurement {
+    AudioTone tone;
+    int blocks = 0;
+    int peak = 0;
+    int firstGapBlock = 0;
+
+    void observe(const AudioFrames::Block &block, bool discontinuity, bool checkTone)
+    {
+        ++blocks;
+        if (discontinuity) {
+            if (!firstGapBlock)
+                firstGapBlock = blocks;
+            tone.resetSequence();
+        }
+        if (checkTone)
+            tone.observe(block);
+        for (const auto sample : block)
+            peak = std::max(peak, std::abs(int(sample)));
+    }
+
+    bool matchesExpectedPairs(int expected) const
+    {
+        return expected == 0 || tone.pairs == expected;
+    }
 };
 
 }

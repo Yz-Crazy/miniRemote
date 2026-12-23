@@ -23,6 +23,8 @@ $LASTEXITCODE
 
 采样时长可选 1–120 秒。记录版本、默认播放设备、退出码和 `audio.json`。探针按 48 kHz、双声道、16 位 PCM 统计完整的 10 ms 音频块。退出码 0 表示检测到非零信号。对照实际时长检查 `blocks_10ms`、峰值 `peak_pcm16` 和数据中断次数 `discontinuities`。退出码 1 时，`silence` 表示完整块均为静音，`no_complete_block` 表示没有收到完整块，设备调用失败则查看 `operation` 和 `hresult`。参数不合法返回 2。
 
+若某个完整音频块收到中断标记，报告中的 `first_discontinuity_block` 记录第一个带标记的块号（从 1 起）。1 表示首个完整块就有标记，不代表一定是设备初始化导致。`discontinuities` 仍统计所有中断包；若中断后没有形成完整块，可能有计数而没有块号。
+
 ### 默认播放设备自测
 
 要同时验证 WASAPI 播放和回环采集，请先暂停其他声音，调低扬声器或耳机音量并保持默认播放设备未静音。在同一个包根目录执行以下命令。只有加上 `--test-tone` 才会主动播放声音。
@@ -43,9 +45,25 @@ CI 使用合成样本验证分帧和测试音识别，Windows 另检查探针帮
 两台不同的 Windows 真机使用同一提交的新版 `full`。关闭其他音源和通知，调低两端音量，主控端优先用耳机。仅共享授权的测试内容，保存版本、播放设备、连接状态、测试结果和退出码，不录制桌面声音。
 
 1. 被控端运行 `bin\remote-host.exe --test-picture`，选择局域网 IPv4 地址，确认「共享系统声音」默认未选。开启协助并用主控端连接。在被控端运行上面的 `--seconds 5 --test-tone`，确认主控画面更新、没有远端测试音。
-2. 被控端关闭协助，勾选「共享系统声音」后重新开启。主控端使用当前验证码重连，确认显示 VP8 + Opus。主控端先运行 `.\bin\remote-m1-audio-probe.exe --seconds 10 | Tee-Object -FilePath .\received.json`，随即在被控端再运行 5 秒双频自测。核对两端退出码、主控端非零信号和听到的双频顺序。仅有非零信号不能证明收到指定音源。
+2. 被控端关闭协助，勾选「共享系统声音」后重新开启。主控端使用当前验证码重连，确认显示 VP8 + Opus。先在主控端启动下面的接收检测，再在 5 秒内启动被控端的 5 秒双频自测。核对两端退出码和主控端实际听到的双频顺序。
 3. 再次播放测试音，分别验证主控窗口关闭、被控端关闭协助后远端播放停止，重连时不重放旧声音。取消勾选后重连，确认只接收视频。与 macOS 主控联测时，开启声音应被拒绝，关闭后应能连接。
 4. CTest `m1-video` 中的 `authenticatedSystemAudioAndStop` 要求同时收到画面和至少一组有序的 600/1000 Hz 合成音，检查设备失败结束会话、关闭声音复连不再传输音频。RTC 构建使用原生音轨，非 RTC 构建仅验证替身。真机播放和合成回环都不能替代 A9 音画差测量。
+
+主控端（只监听默认播放设备，不播放测试音）：
+
+```powershell
+.\bin\remote-m1-audio-probe.exe --seconds 10 --expect-tone-pairs 5 | Tee-Object -FilePath .\received.json
+$LASTEXITCODE
+```
+
+被控端（播放并验证本机回环）：
+
+```powershell
+.\bin\remote-m1-audio-probe.exe --seconds 5 --test-tone | Tee-Object -FilePath .\sent.json
+$LASTEXITCODE
+```
+
+两端均应退出 0、`tone_pairs=5`、`tone_verified=true`。主控端报告 `case=m1_audio_receive`，在完整监听时段内恰好识别到指定对数才通过，多收、少收或只有其他声音均失败。`--expect-tone-pairs` 取值为 1 至监听秒数，与 `--test-tone` 互斥，参数错误返回 2。探针检查的是设备混音，无法区分同样的本地音源，须保留关闭共享的对照结果。
 
 ## M1 macOS WebRTC 主控
 
