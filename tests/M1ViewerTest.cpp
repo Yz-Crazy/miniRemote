@@ -46,6 +46,7 @@ private slots:
                     return std::unique_ptr<VideoPeer>{};
                 });
                 host.setAudioDriver([](VideoPeer &, const QHostAddress &, const auto &) { return QString{}; });
+                host.enablePreview();
             }
             QQmlApplicationEngine engine;
             engine.setInitialProperties({{"session", QVariant::fromValue(&host)}, {"monospaceFamily", "Monospace"},
@@ -56,7 +57,11 @@ private slots:
             auto *field = window->findChild<QQuickItem *>("listenPortField");
             auto *toggle = window->findChild<QQuickItem *>("assistanceSwitch");
             auto *audio = window->findChild<QQuickItem *>("shareSystemAudio");
-            QVERIFY(field && toggle && audio);
+            auto *permission = window->findChild<QQuickItem *>("controlPermissionButton");
+            auto *controlStatus = window->findChild<QQuickItem *>("hostControlStatus");
+            QVERIFY(field && toggle && audio && permission && controlStatus);
+            QCOMPARE(permission->isVisible(), launch == 0);
+            QVERIFY(!host.controlAllowed());
             auto *fingerprintButton = window->findChild<QQuickItem *>("fingerprintButton");
             auto *dialog = window->findChild<QObject *>("fingerprintDialog");
             auto *fingerprint = window->findChild<QQuickItem *>("hostFingerprint");
@@ -91,6 +96,13 @@ private slots:
             } else {
                 QCOMPARE(host.deviceId(), deviceId);
                 QCOMPARE(field->property("text").toString(), port);
+                host.setControlAllowed(true);
+                QVERIFY(!host.controlAllowed());
+            }
+            if (launch == 0) {
+                QVERIFY(QMetaObject::invokeMethod(permission, "click"));
+                QVERIFY(host.controlAllowed());
+                QCOMPARE(permission->property("text").toString(), QStringLiteral("撤销授权"));
             }
             QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
             QVERIFY2(host.listening(), qPrintable(host.status()));
@@ -99,8 +111,16 @@ private slots:
             QCOMPARE(host.endpoint(), endpoint);
             if (launch == 0) {
                 QVERIFY(!audio->isEnabled());
+                QVERIFY(permission->isEnabled());
+                QVERIFY(QMetaObject::invokeMethod(permission, "click"));
+                QVERIFY(!host.controlAllowed());
+                QVERIFY(!permission->isEnabled());
+                QVERIFY(controlStatus->property("text").toString().contains(QStringLiteral("只读")));
+                host.setControlAllowed(true);
+                QVERIFY(!host.controlAllowed());
                 QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
                 QVERIFY(audio->isEnabled());
+                QVERIFY(permission->isEnabled());
                 QVERIFY(!host.listening());
                 QVERIFY(field->isVisible());
             } else {
@@ -149,6 +169,8 @@ private slots:
         auto *password = mainWindow->findChild<QQuickItem *>("passwordField");
         auto *request = mainWindow->findChild<QQuickItem *>("connectButton");
         auto *stop = sessionWindow->findChild<QQuickItem *>("endSessionButton");
+        auto *controlStatus = sessionWindow->findChild<QQuickItem *>("controlStatus");
+        QVERIFY(controlStatus);
         auto *historyButton = mainWindow->findChild<QQuickItem *>("firstSwapHistoryButton");
         auto *history = mainWindow->findChild<QObject *>("firstSwapHistory");
         QVERIFY(history && historyButton && !historyButton->isEnabled());
@@ -177,6 +199,12 @@ private slots:
         QJsonArray expected{QJsonValue::Null};
         for (int attempt = 0; attempt < 3; ++attempt) {
             blue = attempt == 1;
+            const bool grant = blue && host.controlSupported();
+            if (grant) {
+                host.stopListening();
+                host.setControlAllowed(true);
+                QVERIFY(host.startListening(0));
+            }
             QVERIFY(password->setProperty("text", host.temporaryPassword()));
             QVERIFY(request->isEnabled());
             QVERIFY(QMetaObject::invokeMethod(request, "click"));
@@ -185,6 +213,14 @@ private slots:
             QCOMPARE(viewer.state(), Session::Connected);
             QVERIFY(mainWindow->isVisible());
             QTRY_VERIFY_WITH_TIMEOUT(!preview->frame().isNull(), 15000);
+            QCOMPARE(viewer.controlAllowed(), grant);
+            if (grant) {
+                QCOMPARE(controlStatus->property("text").toString(), QStringLiteral("控制通道已授权"));
+                host.setControlAllowed(false);
+                QTRY_VERIFY(!viewer.controlAllowed());
+                QCOMPARE(viewer.state(), Session::Connected);
+            }
+            QCOMPARE(controlStatus->property("text").toString(), QStringLiteral("只读预览"));
             QCOMPARE(preview->frameSize(), QSize(640, 360));
             const auto color = preview->frame().pixelColor(50, 50);
             QVERIFY((blue ? color.blue() : color.red()) > 200);

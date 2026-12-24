@@ -56,7 +56,8 @@ ApplicationWindow {
                     font.weight: Font.DemiBold
                 }
                 Label {
-                    text: window.session.siteMode ? qsTr("站点目录 · 只读预览") : qsTr("局域网 · 只读预览")
+                    text: (window.session.siteMode ? qsTr("站点目录") : qsTr("局域网"))
+                          + (window.session.controlAllowed ? qsTr(" · 控制通道已授权") : qsTr(" · 只读预览"))
                     color: Theme.muted
                 }
             }

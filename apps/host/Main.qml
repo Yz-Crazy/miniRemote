@@ -10,9 +10,9 @@ ApplicationWindow {
     required property string monospaceFamily
     required property string previewDescription
     width: 610
-    height: 570
+    height: minimumHeight
     minimumWidth: 490
-    minimumHeight: 570
+    minimumHeight: session.controlSupported ? 620 : 570
     visible: true
     title: qsTr("miniRemote · 被控端")
     color: Theme.background
@@ -176,6 +176,31 @@ ApplicationWindow {
                 GridLayout {
                     Layout.fillWidth: true
                     columns: 2
+                    Label {
+                        visible: window.session.controlSupported
+                        text: qsTr("控制通道")
+                        color: Theme.text
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: window.session.controlSupported
+                        Button {
+                            objectName: "controlPermissionButton"
+                            text: window.session.controlAllowed ? qsTr("撤销授权") : qsTr("授权下次连接")
+                            enabled: window.session.controlAllowed ||
+                                     (window.canEditVerification && !window.session.listening)
+                            onClicked: window.session.controlAllowed = !window.session.controlAllowed
+                        }
+                        Label {
+                            objectName: "hostControlStatus"
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            color: window.session.controlAllowed ? Theme.accent : Theme.muted
+                            text: window.session.controlAllowed ? qsTr("仅限一次，不执行键鼠")
+                                  : window.session.listening ? qsTr("只读，关闭协助后可授权")
+                                  : qsTr("只读预览")
+                        }
+                    }
                     Label {
                         text: qsTr("设备 ID")
                         color: Theme.text

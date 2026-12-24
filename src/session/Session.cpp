@@ -716,6 +716,15 @@ void Session::receive(const QString &text)
         finish(tr("被控端拒绝连接，请检查验证码后重试。"));
     } else if (state_ == Connected && type == "heartbeat" && !heartbeatDeadline_.hasExpired()) {
         refreshHeartbeat();
+    } else if (role_ == Viewer && state_ == Connected && inputNegotiated_ && controlAllowed_ &&
+               type == "input_revoked" && !heartbeatDeadline_.hasExpired()) {
+        const auto signature = field(message, "signature", 1, MaxSignatureBytes);
+        if (!Identity::verify(transcript_.hostKey, transcript_.bytes("input_revoked"), signature)) {
+            finish(tr("撤销控制权限的签名无效。"), "close");
+            return;
+        }
+        stopInput();
+        emit changed();
     } else if (video_ && state_ == Connected && !heartbeatDeadline_.hasExpired() &&
                type == (role_ == Viewer ? "offer" : "answer")) {
         if (!receiveVideoDescription(message))
@@ -784,9 +793,28 @@ bool Session::setInputReceiver(InputReceiver receiver)
     return true;
 }
 
+void Session::setControlAllowed(bool allowed)
+{
+    if (role_ != Host || allowed == controlAllowed_)
+        return;
+    if (allowed) {
+        if (!ready_ || !controlSupported() || state_ != Idle || listening())
+            return;
+        controlAllowed_ = true;
+    } else {
+        const bool notifyPeer = inputNegotiated_ && state_ == Connected;
+        stopInput();
+        if (notifyPeer && !sendSigned(transcript_.message("input_revoked"), "input_revoked")) {
+            finish(tr("无法通知对端撤销控制权限，已结束会话。"), "close");
+            return;
+        }
+    }
+    emit changed();
+}
+
 bool Session::sendInput(const InputEvent &event)
 {
-    if (role_ != Viewer || state_ != Connected || !inputNegotiated_ || !videoReady_ ||
+    if (role_ != Viewer || state_ != Connected || !controlAllowed_ || !inputNegotiated_ || !videoReady_ ||
         !video_ || heartbeatDeadline_.hasExpired())
         return false;
     const auto packet = inputStream_.encode(transcript_, event);
@@ -801,12 +829,13 @@ bool Session::sendInput(const InputEvent &event)
 
 void Session::stopInput()
 {
-    auto receiver = std::exchange(inputReceiver_, {});
-    const bool release = inputNegotiated_ && videoReady_ && receiver;
-    inputNegotiated_ = false;
+    const bool release = controlAllowed_ && inputNegotiated_ && videoReady_ && inputReceiver_;
+    controlAllowed_ = false;
     inputStream_ = {};
-    if (release)
+    if (release) {
+        const auto receiver = inputReceiver_;
         receiver({InputEvent::ReleaseAll});
+    }
 }
 
 void Session::setAudioDriver(AudioDriver driver)
@@ -927,9 +956,11 @@ void Session::pollVideo()
     }
     if (role_ == Host && inputNegotiated_) {
         InputPacket packet;
-        for (int remaining = 64; remaining > 0 && inputReceiver_ && !heartbeatDeadline_.hasExpired(); --remaining) {
+        for (int remaining = 64; remaining > 0 && video_ && !heartbeatDeadline_.hasExpired(); --remaining) {
             if (!video_->readInput(packet))
                 break;
+            if (!controlAllowed_ || !inputReceiver_)
+                continue;
             const auto event = inputStream_.decode(transcript_, packet);
             if (event && !heartbeatDeadline_.hasExpired()) {
                 const auto receiver = inputReceiver_;
@@ -1022,7 +1053,7 @@ void Session::receiveRequest(const QJsonObject &message)
     QByteArray purpose = "approve";
     if (previewEnabled_ && usesVideo()) {
         audioNegotiated_ = shareSystemAudio_ && audioSupported();
-        inputNegotiated_ = bool(inputReceiver_);
+        inputNegotiated_ = controlAllowed_;
         const auto profile = videoProfile(audioNegotiated_, inputNegotiated_);
         authorization.insert("video", profile);
         purpose += '/';
@@ -1061,6 +1092,7 @@ void Session::receiveAuthorization(const QJsonObject &message)
     }
     audioNegotiated_ = audio;
     inputNegotiated_ = input;
+    controlAllowed_ = input;
     if (rtc) {
         previewAvailable_ = true;
     } else if (message.value("preview").toInt() == PreviewVersion) {
@@ -1126,6 +1158,8 @@ void Session::refreshHeartbeat()
 void Session::finish(const QString &status, const QString &peerMessage)
 {
     stopInput();
+    inputReceiver_ = {};
+    inputNegotiated_ = false;
     phaseTimer_.stop();
     if (role_ == Viewer) {
         discoveryTimer_.stop();

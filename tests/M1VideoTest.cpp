@@ -170,8 +170,16 @@ private slots:
         QVERIFY(sender.encode(session, {InputEvent::Wheel, 0}).bytes.isEmpty());
     }
 
+    void authenticatedInputAndStop_data()
+    {
+        QTest::addColumn<bool>("revoke");
+        QTest::newRow("disconnect") << false;
+        QTest::newRow("revoke-while-streaming") << true;
+    }
+
     void authenticatedInputAndStop()
     {
+        QFETCH(bool, revoke);
         QTemporaryDir data;
         QVERIFY(data.isValid());
         QList<InputEvent> received;
@@ -184,9 +192,10 @@ private slots:
         host.setVideoFactory(TestPeer::create);
         viewer.setVideoFactory(TestPeer::create);
 #endif
-        PreviewSource source(host, [] {
+        bool blue = true;
+        PreviewSource source(host, [&] {
             QImage image(320, 180, QImage::Format_RGB32);
-            image.fill(Qt::blue);
+            image.fill(blue ? Qt::blue : Qt::red);
             return image;
         });
         const InputEvent move{InputEvent::Move, 0, 65535, 321};
@@ -194,6 +203,11 @@ private slots:
         const auto record = [&](const InputEvent &event) { received.append(event); };
         QVERIFY(!viewer.setInputReceiver(record));
         QVERIFY(host.setInputReceiver(record));
+        QVERIFY(!host.controlAllowed());
+        viewer.setControlAllowed(true);
+        QVERIFY(!viewer.controlAllowed());
+        host.setControlAllowed(true);
+        QVERIFY(host.controlAllowed());
         QVERIFY(host.startListening(0));
         QVERIFY(!host.setInputReceiver({}));
         QVERIFY(!viewer.sendInput(move));
@@ -201,6 +215,7 @@ private slots:
         QVERIFY(!viewer.sendInput(down));
         QTRY_VERIFY_WITH_TIMEOUT(viewer.hasPreviewFrame() || viewer.state() == Session::Idle, 15000);
         QVERIFY2(viewer.hasPreviewFrame(), qPrintable(host.status() + " / " + viewer.status()));
+        QVERIFY(viewer.controlAllowed());
         QVERIFY(!host.sendInput(move));
         QVERIFY(viewer.sendInput(move));
         QTRY_COMPARE(received.size(), 1);
@@ -213,14 +228,32 @@ private slots:
             QVERIFY(viewer.sendInput(event));
         QTRY_COMPARE(received.size(), events.size() + 1);
         QVERIFY(received.sliced(1) == events);
+        if (revoke) {
+            QVERIFY(viewer.sendInput(move));
+            host.setControlAllowed(false);
+            QVERIFY(!host.controlAllowed());
+            QCOMPARE(received.size(), events.size() + 2);
+            QCOMPARE(received.last().type, InputEvent::ReleaseAll);
+            host.setControlAllowed(true);
+            QVERIFY(!host.controlAllowed());
+            QTRY_VERIFY(!viewer.controlAllowed());
+            QCOMPARE(viewer.state(), Session::Connected);
+            QVERIFY(!viewer.sendInput(down));
+            blue = false;
+            QTRY_VERIFY(viewer.hasPreviewFrame() && viewer.previewFrame().pixelColor(0, 0).red() > 200);
+            QCOMPARE(received.size(), events.size() + 2);
+        }
         viewer.disconnectPeer();
         QVERIFY(!viewer.sendInput(move));
         QTRY_COMPARE(host.state(), Session::Idle);
+        QVERIFY(!host.controlAllowed());
+        QVERIFY(!viewer.controlAllowed());
         QCOMPARE(received.size(), events.size() + 2);
         QCOMPARE(received.last().type, InputEvent::ReleaseAll);
 
         viewer.connectTo(host.deviceId(), host.temporaryPassword());
         QTRY_VERIFY_WITH_TIMEOUT(viewer.hasPreviewFrame(), 15000);
+        QVERIFY(!viewer.controlAllowed());
         QVERIFY(!viewer.sendInput(down));
         host.stopListening();
         QTRY_COMPARE(viewer.state(), Session::Idle);
@@ -238,6 +271,7 @@ private slots:
         viewer.setVideoFactory(TestPeer::create);
         host.enablePreview();
         QVERIFY(host.setInputReceiver([&](const InputEvent &event) { received.append(event); }));
+        host.setControlAllowed(true);
         QVERIFY(host.startListening(0));
         viewer.connectTo(host.deviceId(), host.temporaryPassword());
         QTRY_VERIFY(host.previewRequested());
@@ -360,8 +394,8 @@ private slots:
         });
         QVERIFY(!host.shareSystemAudio());
         host.setShareSystemAudio(true);
-        if (input)
-            QVERIFY(host.setInputReceiver([&](const InputEvent &event) { events.append(event); }));
+        QVERIFY(host.setInputReceiver([&](const InputEvent &event) { events.append(event); }));
+        host.setControlAllowed(input);
         QVERIFY(host.startListening(0));
         host.setShareSystemAudio(false);
         QVERIFY(host.shareSystemAudio());
@@ -379,6 +413,8 @@ private slots:
         if (input) {
             QCOMPARE(events.size(), 2);
             QCOMPARE(events.last().type, InputEvent::ReleaseAll);
+        } else {
+            QVERIFY(events.isEmpty());
         }
         QCOMPARE(host.status(), QStringLiteral("capture_failed"));
         QTRY_COMPARE(viewer.state(), Session::Idle);

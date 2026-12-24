@@ -64,7 +64,8 @@ ApplicationWindow {
             anchors.rightMargin: 16
             spacing: 16
             Label {
-                text: qsTr("只读预览")
+                objectName: "controlStatus"
+                text: remoteWindow.session.controlAllowed ? qsTr("控制通道已授权") : qsTr("只读预览")
                 color: Theme.accent
                 font.weight: Font.DemiBold
             }

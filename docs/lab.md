@@ -48,9 +48,12 @@ CTest 的 `m1-viewer` 和 `m1-viewer-scale-150` 使用 Qt 界面和本机回环�
 
 在同一提交构建后执行 `ctest --preset windows-release -R '^m1-video$' --output-on-failure --no-tests=error`。macOS 使用 `macos-rtc` 或 `macos-dev` 预设。Windows `full` 与 `macos-rtc` 的认证回环使用原生 WebRTC，Windows `clients` 与 `macos-dev` 使用传输替身。两种路径都只向测试记录器交付事件，不触发系统输入，不计作 A8 真机通过。
 
-- 只读会话保持原有视频配置。仅在被控端监听前注册本次测试接收器，才使用签名绑定的 `rtc-vp8-input-v1` 或 `rtc-vp8-opus-input-v1`。控制与媒体共用已认证的连接和同一组离线 ICE 候选。通道 0 可靠有序，传按键、按钮、滚轮及全部释放；通道 1 无序且不重传，只传绝对位置。
+- 只读会话保持原有视频配置。仅在被控端监听前显式授权，才使用签名绑定的 `rtc-vp8-input-v1` 或 `rtc-vp8-opus-input-v1`。注册测试接收器不等于授权。控制与媒体共用已认证的连接和同一组离线 ICE 候选。通道 0 可靠有序，传按键、按钮、滚轮及全部释放；通道 1 无序且不重传，只传绝对位置。
+- 会话中撤销时先在被控端停止交付、释放输入，再通过 WSS 发送绑定当前会话和尝试的签名消息 `input_revoked`。主控验证后停止发送。已协商的媒体配置不变，不接受会话内重新授权；断开时清除权限。
 - 每包固定 48 字节，按大端序依次为会话 ID 和尝试 ID（各 16 字节）、版本 1 和事件类型（各 1 字节）、从 1 递增的 64 位序号、16 位有符号事件值、水平和垂直归一化坐标（各 16 位）。两通道共用发送序号，分别拒收旧序号。点击、滚轮和全部释放还会淘汰更早的移动。可靠队列溢出或可靠发送失败则结束会话并释放。
-- 检查 `inputPacketValidation` 拒收跨会话、跨尝试、错通道、重复及非法包；`authenticatedInputAndStop` 验证授权、双通道传递、断开释放和只读重连；`authenticatedSystemAudioAndStop` 同时覆盖只读和带控制的音视频。故障用例 `reliableInputFailureStopsSession` 总是使用替身模拟发送失败。保留 CTest JUnit，记录所用构建和传输路径。
+- 检查 `inputPacketValidation` 拒收跨会话、跨尝试、错通道、重复及非法包；`authenticatedInputAndStop` 验证授权、双通道传递、撤销后丢弃在途事件且画面继续更新、断开释放和只读重连；`authenticatedSystemAudioAndStop` 同时覆盖只读和带控制的音视频。故障用例 `reliableInputFailureStopsSession` 总是使用替身模拟发送失败。保留 CTest JUnit，记录所用构建和传输路径。
+
+手动复核：同版本 Windows `full` 双端在本机回环，使用动态测试图、关闭共享声音。先按默认配置连接，确认主控显示「只读预览」。关闭协助，点击「授权下次连接」，重新开启并连接，确认主控显示「控制通道已授权」。被控端点击「撤销授权」，主控应回到只读且画面帧号继续增加。断开后用当前验证码重连，仍应只读。此步骤不验证键鼠操作。
 
 ## M1 Windows 系统声音采集
 

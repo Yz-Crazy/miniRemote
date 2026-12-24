@@ -39,6 +39,8 @@ class Session : public QObject {
     Q_PROPERTY(bool siteMode READ siteMode CONSTANT)
     Q_PROPERTY(bool previewAvailable READ previewAvailable NOTIFY changed)
     Q_PROPERTY(bool previewRequested READ previewRequested NOTIFY changed)
+    Q_PROPERTY(bool controlSupported READ controlSupported NOTIFY changed)
+    Q_PROPERTY(bool controlAllowed READ controlAllowed WRITE setControlAllowed NOTIFY changed)
     Q_PROPERTY(bool audioSupported READ audioSupported NOTIFY changed)
     Q_PROPERTY(bool shareSystemAudio READ shareSystemAudio WRITE setShareSystemAudio NOTIFY changed)
     Q_PROPERTY(QImage previewFrame READ previewFrame NOTIFY previewFrameChanged)
@@ -80,6 +82,9 @@ public:
     void setVideoFactory(VideoPeer::Factory factory);
     using InputReceiver = std::function<void(const InputEvent &)>;
     bool setInputReceiver(InputReceiver receiver);
+    bool controlSupported() const { return role_ == Host && usesVideo() && previewEnabled_; }
+    bool controlAllowed() const { return controlAllowed_; }
+    void setControlAllowed(bool allowed);
     bool sendInput(const InputEvent &event);
     using AudioDriver = std::function<QString(VideoPeer &, const QHostAddress &, const std::function<bool()> &)>;
     void setAudioDriver(AudioDriver driver);
@@ -170,6 +175,7 @@ private:
     std::unique_ptr<VideoPeer> video_;
     InputReceiver inputReceiver_;
     InputStream inputStream_;
+    bool controlAllowed_ = false;
     bool inputNegotiated_ = false;
     AudioDriver audioDriver_;
     bool shareSystemAudio_ = false;
