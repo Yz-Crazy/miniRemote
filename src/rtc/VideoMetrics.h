@@ -27,6 +27,8 @@ inline QVariantMap videoMetrics(const RemoteVideoStats &previous, const RemoteVi
         metrics.insert("upMbps", 8.0 * (current.bytesSent - previous.bytesSent) / intervalUs);
     if (previous.videoSsrc < 0 || previous.videoSsrc != current.videoSsrc)
         return metrics;
+    if (previous.videoPayloadBytes >= 0 && current.videoPayloadBytes >= previous.videoPayloadBytes)
+        metrics.insert("videoMbps", 8.0 * (current.videoPayloadBytes - previous.videoPayloadBytes) / intervalUs);
     if (previous.framesDecoded >= 0 && current.framesDecoded > previous.framesDecoded &&
         previous.processingMs >= 0 && current.processingMs >= previous.processingMs)
         metrics.insert("frameMs", (current.processingMs - previous.processingMs) /

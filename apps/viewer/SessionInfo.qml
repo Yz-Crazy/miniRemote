@@ -8,6 +8,9 @@ Popup {
     id: panel
     objectName: "sessionInfoPanel"
     required property Session session
+    required property size frameSize
+    required property string qualityName
+    property real presentationFps: -1
     readonly property var info: session.sessionInfo
     readonly property var stats: session.liveStats
     readonly property bool rtc: info.rtc === true
@@ -111,6 +114,15 @@ Popup {
                 }
                 Detail { name: qsTr("接收帧率"); value: panel.metric(panel.stats.fps, 1, " fps") }
                 Detail {
+                    name: qsTr("呈现帧率 · Qt 换帧")
+                    value: panel.presentationFps < 0 ? "—" : panel.metric(panel.presentationFps, 1, " fps")
+                }
+                Detail {
+                    visible: panel.rtc
+                    name: qsTr("视频编码码率 · 估算")
+                    value: panel.bandwidth(panel.stats.videoMbps)
+                }
+                Detail {
                     name: panel.rtc ? qsTr("下行带宽") : qsTr("JPEG 下行带宽")
                     value: panel.bandwidth(panel.stats.downMbps)
                 }
@@ -118,6 +130,12 @@ Popup {
                 Detail { name: qsTr("视频丢包率"); value: panel.metric(panel.stats.lossPercent, 2, " %") }
                 Section { text: qsTr("连接与媒体") }
                 Detail { name: qsTr("加密通道"); value: panel.channel }
+                Detail { visible: panel.info.qualitySupported === true; name: qsTr("目标上限"); value: panel.qualityName }
+                Detail {
+                    name: qsTr("实际分辨率")
+                    value: panel.session.hasPreviewFrame
+                           ? qsTr("%1 × %2").arg(panel.frameSize.width).arg(panel.frameSize.height) : "—"
+                }
                 Detail {
                     name: qsTr("编解码器")
                     value: !panel.session.previewAvailable ? "—" : !panel.rtc ? "JPEG"

@@ -12,6 +12,7 @@
 #include "api/make_ref_counted.h"
 #include "api/media_stream_interface.h"
 #include "api/peer_connection_interface.h"
+#include "api/rtp_parameters.h"
 #include "api/rtp_receiver_interface.h"
 #include "api/rtp_sender_interface.h"
 #include "api/rtp_transceiver_interface.h"
@@ -145,6 +146,14 @@ struct StatsCollector : webrtc::RTCStatsCollectorCallback {
                          local->protocol == "udp" && remote->protocol == "udp")
                     sample.route = RemoteVideoStats::DirectUdp;
             }
+            break;
+        }
+        for (const auto *stream : report->GetStatsOfType<webrtc::RTCOutboundRtpStreamStats>()) {
+            if (stream->kind != "video" || !stream->ssrc || !stream->bytes_sent ||
+                !stream->retransmitted_bytes_sent || *stream->retransmitted_bytes_sent > *stream->bytes_sent)
+                continue;
+            sample.videoSsrc = *stream->ssrc;
+            sample.videoPayloadBytes = static_cast<int64_t>(*stream->bytes_sent - *stream->retransmitted_bytes_sent);
             break;
         }
         for (const auto *stream : report->GetStatsOfType<webrtc::RTCInboundRtpStreamStats>()) {
@@ -423,9 +432,36 @@ int remoteVideoPoll(RemoteVideo *video, const char **description)
     return video->signaling->BlockingCall([&] { return video->poll(description); });
 }
 
-bool remoteVideoStats(RemoteVideo *video, RemoteVideoStats *stats)
+bool remoteVideoSetQuality(RemoteVideo *video, int fps, int maxBitrate)
 {
-    return stats && !video->sending && video->ready && video->signaling->BlockingCall([&] {
+    if (!video->sending || !video->ready || (fps != 30 && fps != 60) || maxBitrate <= 0 || maxBitrate > 8'000'000)
+        return false;
+    return video->signaling->BlockingCall([&] {
+        const auto tracks = video->peer->GetTransceivers();
+        if (tracks.empty() || tracks.front()->media_type() != webrtc::MediaType::VIDEO)
+            return false;
+        const auto sender = tracks.front()->sender();
+        auto parameters = sender->GetParameters();
+        if (parameters.encodings.size() != 1)
+            return false;
+        parameters.degradation_preference = webrtc::DegradationPreference::MAINTAIN_FRAMERATE_AND_RESOLUTION;
+        auto &encoding = parameters.encodings.front();
+        encoding.max_framerate = fps;
+        encoding.max_bitrate_bps = maxBitrate;
+        encoding.scale_resolution_down_by = 1.0;
+        if (!sender->SetParameters(parameters).ok())
+            return false;
+        const auto applied = sender->GetParameters();
+        return applied.encodings.size() == 1 && applied.encodings.front().max_framerate == fps &&
+               applied.encodings.front().max_bitrate_bps == maxBitrate &&
+               applied.encodings.front().scale_resolution_down_by == 1.0 &&
+               applied.degradation_preference == parameters.degradation_preference;
+    });
+}
+
+bool remoteVideoStatsV2(RemoteVideo *video, RemoteVideoStats *stats)
+{
+    return stats && video->ready && video->signaling->BlockingCall([&] {
         auto &collector = *video->stats;
         const auto sample = std::exchange(collector.latest, std::nullopt);
         if (!collector.pending) {
@@ -445,7 +481,7 @@ bool remoteVideoDescribe(RemoteVideo *video, const char *sdp)
 
 bool remoteVideoSend(RemoteVideo *video, const uint8_t *pixels, int width, int height, int stride)
 {
-    if (!video->sending || !video->ready || !pixels || width <= 0 || width > 1280 || height <= 0 || height > 720
+    if (!video->sending || !video->ready || !pixels || width <= 0 || width > 1920 || height <= 0 || height > 1080
         || stride < width * 4)
         return false;
     const auto buffer = webrtc::I420Buffer::Create(width, height);
@@ -460,7 +496,7 @@ bool remoteVideoSend(RemoteVideo *video, const uint8_t *pixels, int width, int h
 void remoteVideoRead(RemoteVideo *video, VideoPixels allocate, void *context)
 {
     const auto frame = video->sink.take();
-    if (!frame || frame->width() <= 0 || frame->width() > 1280 || frame->height() <= 0 || frame->height() > 720)
+    if (!frame || frame->width() <= 0 || frame->width() > 1920 || frame->height() <= 0 || frame->height() > 1080)
         return;
     const auto buffer = frame->ToI420();
     if (!buffer)

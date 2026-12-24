@@ -73,17 +73,19 @@ PreviewSource::OpenStream PreviewSource::forHost(Session &session, bool testPict
             if (session.controlAllowed() && !session.listening())
                 session.setInputReceiver([pointer](const InputEvent &event) { pointer->receive(event); });
         });
-        auto picture = [pointer, frameNumber = 0u](QString &) mutable {
+        auto picture = [pointer, rtc = session.usesVideo(), frameNumber = 0u](QString &, const VideoQuality &quality) mutable {
             ++frameNumber;
-            QImage image(640, 360, QImage::Format_RGB32);
+            const QRect canvas(0, 0, 640, 360);
+            QImage image(rtc ? quality.limit : canvas.size(), QImage::Format_RGB32);
             image.fill(QColor("#15202b"));
             QPainter painter(&image);
+            painter.scale(double(image.width()) / canvas.width(), double(image.height()) / canvas.height());
             painter.fillRect(int(frameNumber % 35) * 16, 148, 80, 80, QColor("#40d8ad"));
             painter.setPen(Qt::white);
             painter.setFont(QFont(QFont().family(), 20));
-            painter.drawText(image.rect().adjusted(32, 32, -32, -32), Qt::AlignTop,
+            painter.drawText(canvas.adjusted(32, 32, -32, -32), Qt::AlignTop,
                              QString("miniRemote test picture: %1").arg(frameNumber));
-            pointer->draw(painter, image.rect());
+            pointer->draw(painter, canvas);
             return image;
         };
         return [picture] { return picture; };
@@ -95,7 +97,7 @@ PreviewSource::OpenStream PreviewSource::forHost(Session &session, bool testPict
 #elif defined(Q_OS_WIN)
     session.setCaptureMethod("qscreen");
     description = QCoreApplication::translate("PreviewSource", "主屏幕");
-    auto desktop = [](QString &) {
+    auto desktop = [](QString &, const VideoQuality &) {
         auto *const screen = QGuiApplication::primaryScreen();
         return screen ? screen->grabWindow(0).toImage() : QImage{};
     };
@@ -108,7 +110,7 @@ PreviewSource::OpenStream PreviewSource::forHost(Session &session, bool testPict
 
 PreviewSource::PreviewSource(Session &session, Capture capture)
     : PreviewSource(session, capture ? OpenStream([capture = std::move(capture)] {
-          return [capture](QString &) { return capture(); };
+          return [capture](QString &, const VideoQuality &) { return capture(); };
       }) : OpenStream{})
 {
 }
@@ -118,14 +120,18 @@ PreviewSource::PreviewSource(Session &session, OpenStream open)
     if (!open)
         return;
     session.enablePreview();
-    timer_.setInterval(session.usesVideo() ? 34 : PreviewIntervalMs);
+    timer_.setInterval(std::chrono::milliseconds(PreviewIntervalMs));
     timer_.setTimerType(Qt::PreciseTimer);
     QObject::connect(&session, &Session::stopCapture, &timer_, [this] {
         timer_.stop();
         stream_ = {};
     });
     QObject::connect(&session, &Session::changed, &timer_, [this, &session, open = std::move(open)] {
-        if (session.previewRequested() && !timer_.isActive()) {
+        if (!session.previewRequested())
+            return;
+        if (session.usesVideo() && timer_.interval() != session.videoQuality().interval())
+            timer_.setInterval(session.videoQuality().interval());
+        if (!timer_.isActive()) {
             stream_ = open();
             if (!stream_) {
                 session.captureFailed(QCoreApplication::translate("PreviewSource", "无法打开画面来源。"));
@@ -134,11 +140,11 @@ PreviewSource::PreviewSource(Session &session, OpenStream open)
             timer_.start();
         }
     });
-    QObject::connect(&timer_, &QTimer::timeout, &session, [this, &session] {
+    QObject::connect(&timer_, &QChronoTimer::timeout, &session, [this, &session] {
         if (!session.canSendPreview())
             return;
         QString error;
-        const auto frame = stream_(error);
+        const auto frame = stream_(error, session.videoQuality());
         if (!error.isEmpty())
             session.captureFailed(error);
         else if (session.usesVideo())

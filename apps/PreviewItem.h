@@ -23,6 +23,7 @@ public:
     qint64 clickToFirstSwapMs() const { return firstSwapMs_; }
     Q_INVOKABLE void beginAttempt();
     Q_INVOKABLE void resetAttempt();
+    Q_INVOKABLE double samplePresentationFps();
     void setFrame(const QImage &frame);
     remote::Session *mouseSession() const { return mouseSession_; }
     void setMouseSession(remote::Session *session);
@@ -60,6 +61,9 @@ private:
     bool forwardedMouse_ = false;
     QImage frame_;
     QElapsedTimer clickTimer_;
+    QElapsedTimer presentationClock_;
+    qint64 lastPaintedKey_ = 0;
+    int presentedFrames_ = 0;
     quint64 attempt_ = 0;
     qint64 firstSwapMs_ = -1;
 };

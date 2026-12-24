@@ -28,13 +28,14 @@ public:
         return !description.contains('\0') && remoteVideoDescribe(peer_, description.constData());
     }
 
+    bool configure(const VideoQuality &quality) override
+    {
+        return remoteVideoSetQuality(peer_, quality.fps, quality.maxBitrate);
+    }
+
     bool submit(const QImage &image) override
     {
-        constexpr QSize limit(1280, 720);
-        auto frame = image;
-        if (frame.width() > limit.width() || frame.height() > limit.height())
-            frame = image.scaled(limit, Qt::KeepAspectRatio, Qt::FastTransformation);
-        frame = frame.convertToFormat(QImage::Format_RGB32);
+        const auto frame = image.convertToFormat(QImage::Format_RGB32);
         return !frame.isNull() && remoteVideoSend(peer_, frame.constBits(), frame.width(), frame.height(),
                                                   int(frame.bytesPerLine()));
     }
@@ -53,7 +54,7 @@ public:
     std::optional<RemoteVideoStats> sampleStats() override
     {
         RemoteVideoStats sample;
-        if (!remoteVideoStats(peer_, &sample))
+        if (!remoteVideoStatsV2(peer_, &sample))
             return {};
         return sample;
     }

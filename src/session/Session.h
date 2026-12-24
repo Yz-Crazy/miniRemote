@@ -109,6 +109,8 @@ public:
     bool shareSystemAudio() const { return shareSystemAudio_; }
     void setShareSystemAudio(bool enabled);
     bool usesVideo() const { return videoFactory_ != nullptr; }
+    const VideoQuality &videoQuality() const { return VideoQualities[qualityIndex_]; }
+    Q_INVOKABLE bool requestQuality(int index);
     void submitVideo(const QImage &image);
     void captureFailed(const QString &reason);
 
@@ -169,6 +171,8 @@ private:
     void stopAudio();
     void pollVideo();
     bool receiveVideoDescription(const QJsonObject &message);
+    bool sendQuality(const QString &type, int index);
+    bool receiveQuality(const QJsonObject &message);
     void clearPreviewFrame();
     void receiveHello(const QJsonObject &message);
     void receiveRequest(const QJsonObject &message);
@@ -223,6 +227,12 @@ private:
     bool localDescriptionSent_ = false;
     bool remoteDescriptionSet_ = false;
     bool videoReady_ = false;
+    int qualityIndex_ = 0;
+    int pendingQuality_ = -1;
+    int qualitySequence_ = 0;
+    bool qualityRejected_ = false;
+    QDeadlineTimer qualityDeadline_;
+    int videoKbps_ = -1;
     QString status_;
     QString endpoint_;
     QLockFile lock_;

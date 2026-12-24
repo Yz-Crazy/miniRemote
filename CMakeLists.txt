@@ -31,6 +31,7 @@ add_library(remote-session STATIC
     src/media/PreviewCodec.h
     src/media/PreviewSource.cpp
     src/media/PreviewSource.h
+    src/media/VideoQuality.h
     src/rtc/VideoPeer.h
     src/rtc/VideoMetrics.h
     src/session/Identity.cpp

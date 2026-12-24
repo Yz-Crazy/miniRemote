@@ -21,9 +21,10 @@ using namespace std::chrono_literals;
 
 class Desktop final {
 public:
-    QImage take(QString &error)
+    QImage take(QString &error, const VideoQuality &quality)
     {
         const std::lock_guard lock(mutex_);
+        quality_ = quality;
         error = error_;
         return std::exchange(latest_, QImage{});
     }
@@ -38,7 +39,7 @@ private:
                      .arg(quint32(result.code), 8, 16, QLatin1Char('0'));
     }
 
-    DxgiCapture::Result readTexture(ID3D11Texture2D &texture, QImage &image)
+    DxgiCapture::Result copyTexture(ID3D11Texture2D &texture)
     {
         D3D11_TEXTURE2D_DESC desc{};
         texture.GetDesc(&desc);
@@ -63,6 +64,13 @@ private:
         if (target.Width != desc.Width || target.Height != desc.Height)
             return {DXGI_ERROR_ACCESS_LOST, "desktop_size"};
         context_->CopyResource(staging_.Get(), &texture);
+        return {S_OK, nullptr};
+    }
+
+    DxgiCapture::Result readTexture(QImage &image, QSize limit)
+    {
+        D3D11_TEXTURE2D_DESC desc{};
+        staging_->GetDesc(&desc);
         D3D11_MAPPED_SUBRESOURCE mapped{};
         const auto result = context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped);
         if (FAILED(result))
@@ -70,7 +78,8 @@ private:
         {
             const QImage view(static_cast<const uchar *>(mapped.pData), int(desc.Width), int(desc.Height),
                               mapped.RowPitch, QImage::Format_RGB32);
-            const QSize limit = rotation_ == 90 || rotation_ == 270 ? QSize(720, 1280) : QSize(1280, 720);
+            if (rotation_ == 90 || rotation_ == 270)
+                limit.transpose();
             image = view.width() > limit.width() || view.height() > limit.height()
                 ? view.scaled(limit, Qt::KeepAspectRatio, Qt::FastTransformation) : view.copy();
         }
@@ -97,21 +106,32 @@ private:
         default: break;
         }
         QImage desktop;
+        QSize lastLimit;
         const auto deadline = Clock::now() + 4s;
         auto lastFrame = Clock::now();
         while (!stop.stop_requested()) {
-            const auto next = Clock::now() + 34ms;
+            VideoQuality quality;
+            {
+                const std::lock_guard lock(mutex_);
+                quality = quality_;
+            }
+            const auto next = Clock::now() + quality.interval();
             bool updated = false;
             DxgiCapture::Result read{S_OK, nullptr};
             result = capture.withFrame(16, [&](ID3D11Texture2D &texture, const DXGI_OUTDUPL_FRAME_INFO &info) {
                 if (info.LastPresentTime.QuadPart != 0 || desktop.isNull()) {
-                    read = readTexture(texture, desktop);
+                    read = copyTexture(texture);
                     updated = true;
                 }
             });
             if (FAILED(result.code) && result.code != DXGI_ERROR_WAIT_TIMEOUT) {
                 fail(result);
                 return;
+            }
+            if (SUCCEEDED(read.code) && staging_ && (updated || lastLimit != quality.limit)) {
+                read = readTexture(desktop, quality.limit);
+                lastLimit = quality.limit;
+                updated = true;
             }
             if (FAILED(read.code)) {
                 fail(read);
@@ -132,6 +152,7 @@ private:
     }
 
     std::mutex mutex_;
+    VideoQuality quality_ = VideoQualities.front();
     QString error_;
     QImage latest_;
     ComPtr<ID3D11DeviceContext> context_;
@@ -145,7 +166,9 @@ private:
 PreviewSource::Stream openDxgiDesktop()
 {
     try {
-        return [desktop = std::make_shared<Desktop>()](QString &error) { return desktop->take(error); };
+        return [desktop = std::make_shared<Desktop>()](QString &error, const VideoQuality &quality) {
+            return desktop->take(error, quality);
+        };
     } catch (const std::system_error &) {
         return {};
     }

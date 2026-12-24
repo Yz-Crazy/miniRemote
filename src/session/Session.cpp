@@ -51,6 +51,16 @@ QByteArray hostInfoBytes(const Transcript &transcript, const QJsonObject &info)
     return transcript.bytes("host-info/v1/" + QJsonDocument(info).toJson(QJsonDocument::Compact));
 }
 
+QByteArray qualityPurpose(const QString &type, int sequence, int index)
+{
+    return type.toLatin1() + '/' + QByteArray::number(sequence) + '/' + QByteArray::number(index);
+}
+
+bool validQuality(int index)
+{
+    return index >= 0 && index < int(VideoQualities.size());
+}
+
 } // namespace
 
 Session::Session(Role role, const QString &directory, QObject *parent, int refreshHourMs)
@@ -128,9 +138,14 @@ Session::Session(Role role, const QString &directory, QObject *parent, int refre
     heartbeat_.setInterval(HeartbeatMs);
     heartbeat_.setTimerType(Qt::PreciseTimer);
     connect(&heartbeat_, &QTimer::timeout, this, [this] {
-        if (heartbeatDeadline_.hasExpired())
+        if (heartbeatDeadline_.hasExpired()) {
             finish(tr("连接心跳超时。"), "close");
-        else if (!send(transcript_.message("heartbeat")))
+            return;
+        }
+        auto message = transcript_.message("heartbeat");
+        if (role_ == Host && videoReady_ && videoKbps_ >= 0)
+            message.insert("video_kbps", videoKbps_);
+        if (!send(message))
             finish(tr("无法发送连接心跳。"));
     });
     watchdog_.setSingleShot(true);
@@ -728,6 +743,12 @@ void Session::receive(const QString &text)
         finish(tr("被控端拒绝连接，请检查验证码后重试。"));
     } else if (state_ == Connected && type == "heartbeat" && !heartbeatDeadline_.hasExpired()) {
         refreshHeartbeat();
+        if (role_ == Viewer && videoReady_)
+            videoKbps_ = message.value("video_kbps").toInt(-1);
+    } else if (videoReady_ && state_ == Connected && !heartbeatDeadline_.hasExpired() &&
+               type == (role_ == Host ? "video_quality" : "video_quality_ack")) {
+        if (!receiveQuality(message))
+            finish(tr("画质协商失败。"), "close");
     } else if (role_ == Viewer && state_ == Connected && inputNegotiated_ && controlAllowed_ &&
                type == "input_revoked" && !heartbeatDeadline_.hasExpired()) {
         const auto signature = field(message, "signature", 1, MaxSignatureBytes);
@@ -814,6 +835,9 @@ QVariantMap Session::sessionInfo() const
     info.insert("viewerSystem", QSysInfo::prettyProductName());
     info.insert("rtc", previewAvailable_ && usesVideo());
     info.insert("videoReady", videoReady_);
+    info.insert("qualityIndex", qualityIndex_);
+    info.insert("qualityPending", pendingQuality_ >= 0);
+    info.insert("qualityRejected", qualityRejected_);
     info.insert("audio", audioNegotiated_);
     return info;
 }
@@ -831,6 +855,13 @@ void Session::sampleStats()
         if (sample)
             metrics = videoMetrics(previousStats_, *sample);
         previousStats_ = sample.value_or(RemoteVideoStats{});
+        if (role_ == Host) {
+            const auto rate = metrics.value("videoMbps", -1).toDouble();
+            videoKbps_ = rate >= 0 && rate <= 1000 ? qRound(rate * 1000) : -1;
+            return;
+        }
+        if (videoKbps_ >= 0 && videoKbps_ <= 1'000'000)
+            metrics.insert("videoMbps", videoKbps_ / 1000.0);
     } else {
         if (pongMs_ >= 0)
             metrics.insert("rttMs", std::exchange(pongMs_, -1));
@@ -1029,10 +1060,73 @@ bool Session::receiveVideoDescription(const QJsonObject &message)
     return true;
 }
 
+bool Session::requestQuality(int index)
+{
+    if (role_ != Viewer || state_ != Connected || !videoReady_ || !hasPreviewFrame() ||
+        !hostInfo_.value("qualitySupported").toBool() || heartbeatDeadline_.hasExpired() ||
+        !validQuality(index) || index == qualityIndex_ || pendingQuality_ >= 0 ||
+        qualitySequence_ == std::numeric_limits<int>::max())
+        return false;
+    ++qualitySequence_;
+    if (!sendQuality("video_quality", index)) {
+        finish(tr("无法发送画质请求。"), "close");
+        return false;
+    }
+    pendingQuality_ = index;
+    qualityRejected_ = false;
+    qualityDeadline_.setRemainingTime(5'000, Qt::PreciseTimer);
+    emit changed();
+    return true;
+}
+
+bool Session::sendQuality(const QString &type, int index)
+{
+    auto message = transcript_.message(type);
+    message.insert("seq", qualitySequence_);
+    message.insert("tier", index);
+    return sendSigned(message, qualityPurpose(type, qualitySequence_, index));
+}
+
+bool Session::receiveQuality(const QJsonObject &message)
+{
+    const int index = message.value("tier").toInt(-1);
+    const int sequence = message.value("seq").toInt();
+    if (!validQuality(index) || sequence <= 0)
+        return false;
+    const auto purpose = qualityPurpose(message.value("type").toString(), sequence, index);
+    const auto &key = role_ == Host ? transcript_.viewerKey : transcript_.hostKey;
+    if (!Identity::verify(key, transcript_.bytes(purpose), field(message, "signature", 1, MaxSignatureBytes)))
+        return false;
+    if (role_ == Host) {
+        if (sequence - 1 != qualitySequence_ || index == qualityIndex_)
+            return false;
+        qualitySequence_ = sequence;
+        if (video_->configure(VideoQualities[index]))
+            qualityIndex_ = index;
+        else if (!video_->configure(videoQuality()))
+            return false;
+        if (!sendQuality("video_quality_ack", qualityIndex_))
+            return false;
+    } else {
+        if (pendingQuality_ < 0 || qualityDeadline_.hasExpired() || sequence != qualitySequence_ ||
+            (index != pendingQuality_ && index != qualityIndex_))
+            return false;
+        qualityRejected_ = index != pendingQuality_;
+        qualityIndex_ = index;
+        pendingQuality_ = -1;
+    }
+    emit changed();
+    return true;
+}
+
 void Session::pollVideo()
 {
     if (!video_ || state_ != Connected || heartbeatDeadline_.hasExpired())
         return;
+    if (pendingQuality_ >= 0 && qualityDeadline_.hasExpired()) {
+        finish(tr("画质协商超时。"), "close");
+        return;
+    }
     if (audioThread_ && audioThread_->isFinished()) {
         audioThread_->wait();
         finish(audioError_.isEmpty() ? tr("系统声音已中断。") : audioError_, "close");
@@ -1067,13 +1161,15 @@ void Session::pollVideo()
     if (state != VideoPeer::State::Ready || !remoteDescriptionSet_ || !localDescriptionSent_)
         return;
     if (!videoReady_) {
+        if (role_ == Host && !video_->configure(videoQuality())) {
+            finish(tr("无法设置 WebRTC 视频参数。"), "close");
+            return;
+        }
         videoReady_ = true;
         previewRequested_ = role_ == Host;
-        if (role_ == Viewer) {
-            video_->sampleStats();
-            statsClock_.start();
-            statsTimer_.start();
-        }
+        video_->sampleStats();
+        statsClock_.start();
+        statsTimer_.start();
         if (audioNegotiated_)
             startAudio();
         transition(Connected, audioNegotiated_ ? tr("WebRTC 视频已连接（VP8 + Opus 系统声音）。")
@@ -1124,7 +1220,10 @@ void Session::submitVideo(const QImage &image)
 {
     if (!video_ || !canSendPreview() || image.isNull())
         return;
-    if (!video_->submit(image))
+    const auto limit = videoQuality().limit;
+    const auto frame = image.width() > limit.width() || image.height() > limit.height()
+        ? image.scaled(limit, Qt::KeepAspectRatio, Qt::FastTransformation) : image;
+    if (frame.isNull() || !video_->submit(frame))
         finish(tr("无法提交视频画面。"), "close");
     else
         desktopFrameSent_ = true;
@@ -1213,6 +1312,7 @@ void Session::receiveRequest(const QJsonObject &message)
         authorization.insert("preview", PreviewVersion);
     }
     const QJsonObject info{{"system", QSysInfo::prettyProductName().left(96)},
+                           {"quality_version", previewEnabled_ && usesVideo() ? 1 : 0},
                            {"version", QCoreApplication::applicationVersion().left(32)},
                            {"capture", previewEnabled_ ? captureMethod_ : QString{}}};
     const auto infoSignature = identity_.sign(hostInfoBytes(transcript_, info));
@@ -1258,6 +1358,7 @@ void Session::receiveAuthorization(const QJsonObject &message)
         hostInfo_.insert("hostSystem", info.value("system").toString().left(96));
         hostInfo_.insert("hostVersion", info.value("version").toString().left(32));
         hostInfo_.insert("capture", info.value("capture").toString().left(16));
+        hostInfo_.insert("qualitySupported", rtc && info.value("quality_version").toInt() == 1);
     }
     audioNegotiated_ = audio;
     inputNegotiated_ = input;
@@ -1369,6 +1470,9 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     pongMs_ = -1;
     emit statsChanged();
     videoReady_ = false;
+    qualityIndex_ = qualitySequence_ = 0;
+    pendingQuality_ = videoKbps_ = -1;
+    qualityRejected_ = false;
     localDescriptionSent_ = false;
     remoteDescriptionSet_ = false;
     video_.reset();

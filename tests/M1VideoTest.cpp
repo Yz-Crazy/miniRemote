@@ -419,6 +419,7 @@ private slots:
         previous.timestampUs = 1'000'000;
         previous.route = RemoteVideoStats::DirectUdp;
         previous.videoSsrc = 12;
+        previous.videoPayloadBytes = 5000;
         previous.bytesReceived = 100;
         previous.bytesSent = 50;
         previous.packetsReceived = 100;
@@ -430,6 +431,7 @@ private slots:
         current.rttMs = 0;
         current.bytesReceived += 1'000'000;
         current.bytesSent += 250'000;
+        current.videoPayloadBytes += 125'000;
         current.packetsReceived += 98;
         current.packetsLost += 2;
         current.framesDecoded += 50;
@@ -440,6 +442,8 @@ private slots:
         QCOMPARE(metrics.value("rttMs").toDouble(), 0.0);
         QCOMPARE(metrics.value("downMbps").toDouble(), 4.0);
         QCOMPARE(metrics.value("upMbps").toDouble(), 1.0);
+        QCOMPARE(metrics.value("videoMbps").toDouble(), 0.5);
+        QVERIFY(!videoMetrics(current, previous).contains("videoMbps"));
         QCOMPARE(metrics.value("lossPercent").toDouble(), 2.0);
         QCOMPARE(metrics.value("frameMs").toDouble(), 4.0);
         QVERIFY(!videoMetrics({}, current).contains("downMbps"));
@@ -451,11 +455,65 @@ private slots:
         current.bytesReceived = 0;
         QVERIFY(!videoMetrics(previous, current).contains("downMbps"));
         ++current.videoSsrc;
+        QVERIFY(!videoMetrics(previous, current).contains("videoMbps"));
         QVERIFY(!videoMetrics(previous, current).contains("frameMs"));
         ++current.pairChanges;
         QVERIFY(!videoMetrics(previous, current).contains("upMbps"));
         current.route = RemoteVideoStats::Relay;
         QCOMPARE(videoMetrics(previous, current).value("route").toString(), QStringLiteral("relay"));
+    }
+
+    void qualitySwitchKeepsSessionAndRollsBackOnRejection()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(TestPeer::create);
+        viewer.setVideoFactory(TestPeer::create);
+        QImage desktop(2560, 1440, QImage::Format_RGB32);
+        desktop.fill(Qt::blue);
+        PreviewSource source(host, [&] { return desktop; });
+        QVERIFY(!viewer.requestQuality(1));
+        QVERIFY(host.startListening(0));
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_COMPARE(viewer.previewFrame().size(), QSize(1280, 720));
+        QVERIFY(!viewer.controlAllowed());
+        QVERIFY(!host.requestQuality(1));
+        QVERIFY(!viewer.requestQuality(-1));
+        QVERIFY(!viewer.requestQuality(3));
+        QVERIFY(!viewer.requestQuality(0));
+        QVERIFY(viewer.requestQuality(1));
+        QVERIFY(!viewer.requestQuality(2));
+        QTRY_COMPARE(viewer.sessionInfo().value("qualityIndex").toInt(), 1);
+        QTRY_COMPARE(viewer.previewFrame().size(), QSize(1920, 1080));
+        QCOMPARE(host.videoQuality().fps, 30);
+        {
+            QScopedValueRollback<bool> reject(TestPeer::rejectHighFps, true);
+            QVERIFY(viewer.requestQuality(2));
+            QTRY_VERIFY(viewer.sessionInfo().value("qualityRejected").toBool());
+            QCOMPARE(viewer.sessionInfo().value("qualityIndex").toInt(), 1);
+            QCOMPARE(host.videoQuality().fps, 30);
+        }
+        QVERIFY(viewer.requestQuality(2));
+        QTRY_COMPARE(viewer.sessionInfo().value("qualityIndex").toInt(), 2);
+        QVERIFY(!viewer.sessionInfo().value("qualityRejected").toBool());
+        QCOMPARE(host.videoQuality().fps, 60);
+        desktop = QImage(1600, 1200, QImage::Format_RGB32);
+        desktop.fill(Qt::red);
+        QTRY_COMPARE(viewer.previewFrame().size(), QSize(1440, 1080));
+        QVERIFY(viewer.requestQuality(0));
+        QTRY_COMPARE(viewer.previewFrame().size(), QSize(960, 720));
+        QVERIFY(!viewer.controlAllowed());
+        QVERIFY(viewer.requestQuality(2));
+        viewer.disconnectPeer();
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QVERIFY(viewer.sessionInfo().isEmpty());
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_COMPARE(viewer.previewFrame().size(), QSize(960, 720));
+        QCOMPARE(viewer.sessionInfo().value("qualityIndex").toInt(), 0);
+        QVERIFY(!viewer.sessionInfo().value("qualityPending").toBool());
+        QCOMPARE(host.videoQuality().fps, 30);
     }
 
     void authenticatedVideoAndStop()
@@ -473,9 +531,10 @@ private slots:
 #endif
         int captures = 0;
         bool blue = false;
+        QSize captureSize(640, 360);
         PreviewSource source(host, [&] {
             ++captures;
-            QImage image(640, 360, QImage::Format_RGB32);
+            QImage image(captureSize, QImage::Format_RGB32);
             image.fill(blue ? Qt::blue : Qt::red);
             return image;
         });
@@ -494,12 +553,24 @@ private slots:
         QTRY_COMPARE(viewer.liveStats().value("route").toString(), QStringLiteral("direct_udp"));
         QTRY_VERIFY(viewer.liveStats().value("downMbps").toDouble() > 0);
         QTRY_VERIFY(viewer.liveStats().contains("frameMs") && viewer.liveStats().contains("lossPercent"));
+        QTRY_VERIFY(viewer.liveStats().value("videoMbps").toDouble() > 0);
 #else
         QVERIFY(!viewer.liveStats().contains("route"));
         QVERIFY(!viewer.liveStats().contains("lossPercent"));
 #endif
         blue = true;
         QTRY_VERIFY_WITH_TIMEOUT(viewer.hasPreviewFrame() && viewer.previewFrame().pixelColor(50, 50).blue() > 200, 3000);
+        QVERIFY(viewer.requestQuality(1));
+        QTRY_COMPARE(viewer.sessionInfo().value("qualityIndex").toInt(), 1);
+        QCOMPARE(viewer.previewFrame().size(), captureSize);
+        captureSize = QSize(1920, 1080);
+        QTRY_COMPARE(viewer.previewFrame().size(), captureSize);
+        QVERIFY(viewer.requestQuality(2));
+        QTRY_COMPARE(viewer.sessionInfo().value("qualityIndex").toInt(), 2);
+        QCOMPARE(host.videoQuality().fps, 60);
+        QVERIFY(viewer.requestQuality(0));
+        QTRY_COMPARE(viewer.previewFrame().size(), QSize(1280, 720));
+        captureSize = QSize(640, 360);
         host.stopListening();
         const int stopped = captures;
         QTRY_COMPARE(viewer.state(), Session::Idle);
@@ -707,7 +778,7 @@ private slots:
         PreviewSource source(host, [&]() -> PreviewSource::Stream {
             auto generation = std::make_shared<int>(++opened);
             active = generation;
-            return [&, generation](QString &error) {
+            return [&, generation](QString &error, const VideoQuality &) {
                 ++reads;
                 if (fail) {
                     error = "capture_error";

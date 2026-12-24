@@ -32,6 +32,11 @@ public:
         return received;
     }
 
+    bool configure(const VideoQuality &quality) override
+    {
+        return sending && received && (!rejectHighFps || quality.fps == 30);
+    }
+
     bool submit(const QImage &frame) override
     {
         if (!sending || !received)
@@ -94,6 +99,7 @@ public:
 
     inline static QImage latest;
     inline static bool failInput = false;
+    inline static bool rejectHighFps = false;
 
 private:
     const bool sending;

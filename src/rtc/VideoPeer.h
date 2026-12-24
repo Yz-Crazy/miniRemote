@@ -2,6 +2,7 @@
 
 #include "input/InputStream.h"
 #include "media/AudioFrames.h"
+#include "media/VideoQuality.h"
 #include "webrtc-m0/VideoStats.h"
 
 #include <QHostAddress>
@@ -20,6 +21,7 @@ public:
     virtual ~VideoPeer() = default;
     virtual State poll(QByteArray &localDescription) = 0;
     virtual bool setRemoteDescription(const QByteArray &description) = 0;
+    virtual bool configure(const VideoQuality &quality) = 0;
     virtual bool submit(const QImage &image) = 0;
     virtual QImage takeFrame() = 0;
     virtual std::optional<RemoteVideoStats> sampleStats() { return {}; }

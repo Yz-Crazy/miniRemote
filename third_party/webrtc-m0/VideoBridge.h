@@ -28,7 +28,8 @@ MINIREMOTE_VIDEO_API bool remoteAudioSend(RemoteVideo *video, const int16_t *sam
 MINIREMOTE_VIDEO_API bool remoteAudioRead(RemoteVideo *video, int16_t *samples, int count);
 MINIREMOTE_VIDEO_API void remoteVideoDestroy(RemoteVideo *video);
 MINIREMOTE_VIDEO_API int remoteVideoPoll(RemoteVideo *video, const char **description);
-MINIREMOTE_VIDEO_API bool remoteVideoStats(RemoteVideo *video, RemoteVideoStats *stats);
+MINIREMOTE_VIDEO_API bool remoteVideoSetQuality(RemoteVideo *video, int fps, int maxBitrate);
+MINIREMOTE_VIDEO_API bool remoteVideoStatsV2(RemoteVideo *video, RemoteVideoStats *stats);
 MINIREMOTE_VIDEO_API bool remoteVideoDescribe(RemoteVideo *video, const char *sdp);
 MINIREMOTE_VIDEO_API bool remoteVideoSend(RemoteVideo *video, const uint8_t *pixels, int width, int height, int stride);
 MINIREMOTE_VIDEO_API void remoteVideoRead(RemoteVideo *video, VideoPixels allocate, void *context);

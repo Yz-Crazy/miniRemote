@@ -359,6 +359,26 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!panel->property("visible").toBool());
         QVERIFY(!toggle->property("checked").toBool() && !mouse->property("checked").toBool());
+        auto *quality = window->findChild<QQuickItem *>("qualityButton");
+        auto *menu = window->findChild<QObject *>("qualityMenu");
+        QVERIFY(quality && menu && quality->isEnabled());
+        click(toggle);
+        click(mouse);
+        QTRY_VERIFY(preview->keyboardSession() && preview->mouseSession());
+        click(quality);
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QVERIFY(!preview->keyboardSession() && !preview->mouseSession());
+        QCOMPARE(menu->property("count").toInt(), 3);
+        QQuickItem *standard = nullptr;
+        QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, standard), Q_ARG(int, 1)));
+        QVERIFY(standard && standard->objectName() == "qualityTier1");
+        QTRY_VERIFY(standard->isVisible() && standard->width() > 0);
+        click(standard);
+        QTRY_COMPARE(viewer.sessionInfo().value("qualityIndex").toInt(), 1);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QCOMPARE(host.videoQuality().limit, QSize(1920, 1080));
+        QCOMPARE(preview->frameSize(), QSize(320, 180));
+        QVERIFY(!toggle->property("checked").toBool() && !mouse->property("checked").toBool());
         events.clear();
         click(toggle);
         click(mouse);
@@ -435,7 +455,7 @@ private slots:
         auto *details = window->findChild<QQuickItem *>("inputReleaseReport");
         QVERIFY(button && details);
         QVERIFY(!button->isVisible());
-        const auto marker = [&] { return viewer.previewFrame().pixelColor(320, 90); };
+        const auto marker = [&] { return viewer.previewFrame().pixelColor(640, 180); };
         for (int attempt = 0; attempt < 2; ++attempt) {
             host.grantControl(attempt == 1);
             QTRY_VERIFY(!button->isVisible());
@@ -449,7 +469,7 @@ private slots:
             QVERIFY(viewer.sendInput({InputEvent::ButtonDown, 1, 32768, 16384}));
             QTRY_COMPARE(marker(), QColor(Qt::yellow));
             if (attempt == 1) {
-                const auto indicator = [&] { return viewer.previewFrame().pixelColor(40, 98); };
+                const auto indicator = [&] { return viewer.previewFrame().pixelColor(80, 196); };
                 const auto original = indicator();
                 QVERIFY(viewer.sendInput({InputEvent::KeyDown, 87}));
                 QTRY_COMPARE(indicator(), QColor(Qt::green));
@@ -620,9 +640,16 @@ private slots:
                 QCOMPARE(info.value("hostSystem").toString(), QSysInfo::prettyProductName());
                 QVERIFY(host.sessionInfo().isEmpty());
                 QTRY_VERIFY(viewer.liveStats().value("fps").toDouble() > 0);
+                QTRY_VERIFY(infoPanel->property("presentationFps").toDouble() > 0);
+                QCOMPARE(infoPanel->property("frameSize").toSize(), QSize(640, 360));
+                auto *quality = sessionWindow->findChild<QQuickItem *>("qualityButton");
+                QVERIFY(quality);
 #ifdef MINIREMOTE_WEBRTC_VIDEO
+                QVERIFY(quality->isVisible());
                 QTRY_COMPARE(infoPanel->property("channel").toString(), QStringLiteral("UDP + 本机回环"));
 #else
+                QVERIFY(!quality->isVisible());
+                QVERIFY(!viewer.requestQuality(1));
                 QVERIFY(viewer.liveStats().contains("frameMs"));
                 QVERIFY(viewer.liveStats().contains("rttMs"));
                 QVERIFY(viewer.liveStats().value("downMbps").toDouble() > 0);

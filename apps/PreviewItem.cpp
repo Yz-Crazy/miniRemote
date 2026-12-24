@@ -29,10 +29,23 @@ void PreviewItem::resetAttempt()
 {
     ++attempt_;
     clickTimer_.invalidate();
+    presentationClock_.invalidate();
+    presentedFrames_ = 0;
+    lastPaintedKey_ = 0;
     if (firstSwapMs_ >= 0) {
         firstSwapMs_ = -1;
         emit firstSwapChanged();
     }
+}
+
+double PreviewItem::samplePresentationFps()
+{
+    if (!presentationClock_.isValid() || !presentationClock_.elapsed())
+        return -1;
+    const auto elapsed = presentationClock_.restart();
+    const auto count = presentedFrames_;
+    presentedFrames_ = 0;
+    return 1000.0 * count / elapsed;
 }
 
 void PreviewItem::setFrame(const QImage &frame)
@@ -42,6 +55,8 @@ void PreviewItem::setFrame(const QImage &frame)
     if (frame.size() != frame_.size())
         releaseInput();
     frame_ = frame;
+    if (!frame.isNull() && !presentationClock_.isValid())
+        presentationClock_.start();
     update();
     emit frameChanged();
 }
@@ -208,13 +223,17 @@ void PreviewItem::paint(QPainter *painter)
         return;
     painter->setRenderHint(QPainter::SmoothPixmapTransform);
     painter->drawImage(target, frame_);
-    if (!clickTimer_.isValid() || !window())
+    if (!window() || lastPaintedKey_ == frame_.cacheKey())
         return;
+    lastPaintedKey_ = frame_.cacheKey();
 
     connect(window(), &QQuickWindow::frameSwapped, this, [this, timer = clickTimer_, attempt = attempt_] {
-        const auto elapsed = timer.elapsed();
+        const auto elapsed = timer.isValid() ? timer.elapsed() : -1;
         QMetaObject::invokeMethod(this, [this, attempt, elapsed] {
             if (attempt != attempt_)
+                return;
+            ++presentedFrames_;
+            if (elapsed < 0)
                 return;
             firstSwapMs_ = elapsed;
             emit firstSwapChanged();

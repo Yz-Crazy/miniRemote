@@ -10,6 +10,9 @@ ApplicationWindow {
     required property Session session
     required property string deviceId
     property bool waitingForSwap: false
+    readonly property var info: session.sessionInfo
+    readonly property bool compact: width < 730
+    readonly property var qualityNames: [qsTr("流畅 · 720p30"), qsTr("标准 · 1080p30"), qsTr("高清 · 1080p60")]
     signal attemptFinished(real milliseconds)
     transientParent: null
     title: qsTr("miniRemote · 远程会话 · %1").arg(deviceId)
@@ -38,9 +41,14 @@ ApplicationWindow {
 
     Connections {
         target: remoteWindow.session
+        function onStatsChanged() {
+            sessionInfo.presentationFps = preview.samplePresentationFps()
+        }
         function onChanged() {
             if (remoteWindow.session.state === Session.Idle) {
+                qualityMenu.close()
                 sessionInfo.close()
+                sessionInfo.presentationFps = -1
                 remoteWindow.finishAttempt(-1)
                 preview.resetAttempt()
             }
@@ -54,6 +62,14 @@ ApplicationWindow {
         requestActivate()
     }
 
+    component QualityTier: MenuItem {
+        required property int tier
+        objectName: "qualityTier" + tier
+        text: remoteWindow.qualityNames[tier]
+        checked: tier === remoteWindow.info.qualityIndex
+        onTriggered: remoteWindow.session.requestQuality(tier)
+    }
+
     header: Rectangle {
         id: toolbar
         implicitHeight: controls.implicitHeight + 20
@@ -63,10 +79,10 @@ ApplicationWindow {
             anchors.fill: parent
             anchors.leftMargin: 16
             anchors.rightMargin: 16
-            spacing: 10
+            spacing: remoteWindow.compact ? 4 : 10
             Label {
                 objectName: "controlStatus"
-                visible: !forwardMouse.visible || remoteWindow.width >= 680
+                visible: !forwardMouse.visible || remoteWindow.width >= 850
                 text: remoteWindow.session.controlAllowed ? qsTr("控制通道已授权") : qsTr("只读预览")
                 color: Theme.accent
                 font.weight: Font.DemiBold
@@ -75,7 +91,7 @@ ApplicationWindow {
                 id: forwardMouse
                 objectName: "forwardMouse"
                 focusPolicy: Qt.TabFocus
-                text: qsTr("转发鼠标")
+                text: remoteWindow.compact ? qsTr("鼠标") : qsTr("转发鼠标")
                 visible: remoteWindow.session.controlAllowed
                 enabled: visible && remoteWindow.active && remoteWindow.visibility !== Window.Minimized
                          && remoteWindow.session.state === Session.Connected && remoteWindow.session.hasPreviewFrame
@@ -85,7 +101,7 @@ ApplicationWindow {
                 id: forwardKeyboard
                 objectName: "forwardKeyboard"
                 focusPolicy: Qt.TabFocus
-                text: checked ? qsTr("键盘 · Esc 停止") : qsTr("转发键盘")
+                text: remoteWindow.compact ? qsTr("键盘") : checked ? qsTr("键盘 · Esc 停止") : qsTr("转发键盘")
                 visible: remoteWindow.session.keyboardAllowed
                 enabled: visible && forwardMouse.enabled
                 onEnabledChanged: if (!enabled) checked = false
@@ -98,9 +114,33 @@ ApplicationWindow {
                 text: remoteWindow.session.status
             }
             Label {
-                visible: remoteWindow.session.hasPreviewFrame && remoteWindow.width >= (forwardMouse.visible ? 800 : 600)
+                visible: remoteWindow.session.hasPreviewFrame && remoteWindow.width >= (forwardMouse.visible ? 960 : 730)
                 text: qsTr("%1 × %2").arg(preview.frameSize.width).arg(preview.frameSize.height)
                 color: Theme.muted
+            }
+            Button {
+                id: qualityButton
+                objectName: "qualityButton"
+                visible: remoteWindow.info.qualitySupported === true
+                enabled: visible && remoteWindow.info.videoReady && remoteWindow.session.hasPreviewFrame
+                         && !remoteWindow.info.qualityPending
+                text: remoteWindow.info.qualityPending ? qsTr("切换中…")
+                      : remoteWindow.info.qualityRejected ? qsTr("切换失败")
+                      : remoteWindow.compact ? qsTr("画质")
+                      : qsTr("画质 · %1").arg(remoteWindow.qualityNames[remoteWindow.info.qualityIndex] || "—")
+                onClicked: qualityMenu.open()
+                Menu {
+                    id: qualityMenu
+                    objectName: "qualityMenu"
+                    y: qualityButton.height
+                    onAboutToShow: {
+                        forwardKeyboard.checked = false
+                        forwardMouse.checked = false
+                    }
+                    QualityTier { tier: 0 }
+                    QualityTier { tier: 1 }
+                    QualityTier { tier: 2 }
+                }
             }
             Button {
                 objectName: "sessionInfoButton"
@@ -118,6 +158,8 @@ ApplicationWindow {
     SessionInfo {
         id: sessionInfo
         session: remoteWindow.session
+        frameSize: preview.frameSize
+        qualityName: remoteWindow.qualityNames[remoteWindow.info.qualityIndex] || "—"
         parent: Overlay.overlay
         x: parent.width - width - 10
         y: toolbar.height + 6

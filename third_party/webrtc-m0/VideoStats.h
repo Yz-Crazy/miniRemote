@@ -15,4 +15,5 @@ struct RemoteVideoStats {
     int64_t packetsLost = 0;
     int64_t framesDecoded = -1;
     double processingMs = -1;
+    int64_t videoPayloadBytes = -1;
 };
