@@ -6,6 +6,8 @@
 
 ## 构建与运行
 
+GitHub Actions 的 Windows `clients`、`full` 和 macOS `macos-rtc` 使用 sccache 0.16.0 复用 CMake 的 C++ 编译结果。本地构建无需安装。首次运行可能全部未命中；在同一分支再次运行后，查看任务末尾的 `Post Set up C++ compiler cache`，对比 `Cache hits` 和 `Cache misses`。即使命中，构建日志也会列出编译任务，链接、测试和打包仍照常执行。WebRTC 和 macOS OpenSSL 使用独立的二进制缓存。
+
 需要 CMake 3.24 或以上、Qt 6.8.2（Quick、Quick Controls 2、WebSockets、Test）、OpenSSL 3.6.0 或以上、支持 C++20 的 Xcode 工具链。实际验证环境见 [third_party/versions.lock](third_party/versions.lock)。如果 Qt 或 OpenSSL 安装在自定义位置，配置时分别传入 `-DCMAKE_PREFIX_PATH=/path/to/qt` 和 `-DOPENSSL_ROOT_DIR=/path/to/openssl`。
 
 ```sh
