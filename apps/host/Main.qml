@@ -14,6 +14,7 @@ ApplicationWindow {
     minimumWidth: 490
     minimumHeight: session.controlSupported ? 620 : 570
     visible: true
+    onClosing: session.stopListening()
     title: session.desktopInput && session.controlAllowed && session.previewRequested
            ? (session.keyboardAllowed ? qsTr("miniRemote · 键鼠已授权 · 按住 Esc 撤销")
                                       : qsTr("miniRemote · 鼠标已授权 · 按住 Esc 撤销"))
@@ -54,6 +55,48 @@ ApplicationWindow {
                 id: allowKeyboard
                 objectName: "allowKeyboard"
                 text: window.session.desktopInput ? qsTr("同时允许键盘输入到前台应用") : qsTr("同时测试键盘")
+            }
+        }
+    }
+
+    Dialog {
+        id: releaseDialog
+        anchors.centerIn: parent
+        width: Math.min(window.width - 48, 490)
+        modal: true
+        title: qsTr("最近一次键鼠释放")
+        standardButtons: Dialog.Close
+        ColumnLayout {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            spacing: 10
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: window.session.desktopInput
+                      ? qsTr("耗时单位为微秒，仅记录本机释放操作，不代表目标应用已响应。")
+                      : qsTr("仅记录测试画面的释放通知，不操作系统键鼠。")
+            }
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 230
+                TextArea {
+                    id: releaseReport
+                    objectName: "inputReleaseReport"
+                    text: window.session.inputReleaseReport
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: TextEdit.WrapAnywhere
+                    font.family: window.monospaceFamily
+                }
+            }
+            Button {
+                text: qsTr("复制 JSON")
+                onClicked: {
+                    releaseReport.selectAll()
+                    releaseReport.copy()
+                    releaseReport.deselect()
+                }
             }
         }
     }
@@ -144,6 +187,12 @@ ApplicationWindow {
                     color: Theme.text
                     font.pixelSize: 30
                     font.weight: Font.DemiBold
+                }
+                Button {
+                    objectName: "inputReleaseButton"
+                    visible: window.session.inputReleaseReport.length > 0
+                    text: qsTr("释放记录")
+                    onClicked: releaseDialog.open()
                 }
                 Button {
                     objectName: "fingerprintButton"

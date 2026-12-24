@@ -14,6 +14,7 @@
 #include <QSslConfiguration>
 #include <QSslError>
 #include <QThread>
+#include <QUuid>
 #include <QUrl>
 #include <QWebSocket>
 #include <QWebSocketServer>
@@ -138,7 +139,7 @@ Session::Session(Role role, const QString &directory, QObject *parent, int refre
 
 Session::~Session()
 {
-    stopInput();
+    stopInput("shutdown");
     stopAudio();
     emit stopCapture();
     if (socket_) {
@@ -315,13 +316,14 @@ void Session::stopListening()
 {
     if (!server_)
         return;
+    const auto started = QDeadlineTimer::current(Qt::PreciseTimer);
     auto *server = server_;
     server_ = nullptr;
     server->close();
     server->deleteLater();
     endpoint_.clear();
     discovery_.close();
-    finish(tr("远程协助已关闭。"), "close");
+    finish(tr("远程协助已关闭。"), "close", "assistance_off", started);
 }
 
 void Session::refreshPassword()
@@ -723,7 +725,7 @@ void Session::receive(const QString &text)
             finish(tr("撤销控制权限的签名无效。"), "close");
             return;
         }
-        stopInput();
+        stopInput("control_revoked");
         emit changed();
     } else if (video_ && state_ == Connected && !heartbeatDeadline_.hasExpired() &&
                type == (role_ == Viewer ? "offer" : "answer")) {
@@ -812,6 +814,7 @@ void Session::grantControl(bool keyboard)
         return;
     }
     keyboardNegotiated_ = keyboard;
+    inputReleaseReport_.clear();
     controlAllowed_ = true;
     emit changed();
 }
@@ -825,7 +828,7 @@ void Session::setControlAllowed(bool allowed)
         return;
     }
     const bool notifyPeer = inputNegotiated_ && state_ == Connected;
-    if (!stopInput()) {
+    if (!stopInput("control_revoked")) {
         finish(tr("键鼠释放失败，请在本机检查按键状态。"), "close");
         return;
     }
@@ -853,20 +856,39 @@ bool Session::sendInput(const InputEvent &event)
     return false;
 }
 
-bool Session::stopInput()
+bool Session::stopInput(const char *trigger, QDeadlineTimer started)
 {
     const bool release = controlAllowed_ && inputNegotiated_ && videoReady_;
     controlAllowed_ = false;
     inputStream_ = {};
-    if (release && desktopInput()) {
-        const bool buttonsReleased = desktopMouse_->release();
-        return desktopKeyboard_->release() && buttonsReleased;
+    if (!release || role_ != Host || (!desktopInput() && !inputReceiver_))
+        return true;
+    if (heartbeatDeadline_ <= started) {
+        trigger = "heartbeat_expired";
+        started = heartbeatDeadline_;
     }
-    if (release && inputReceiver_) {
+    bool released = true;
+    const bool held = desktopInput() && (desktopMouse_->hasHeldButtons() || desktopKeyboard_->hasHeldKeys());
+    if (desktopInput()) {
+        const bool buttonsReleased = desktopMouse_->release();
+        released = desktopKeyboard_->release() && buttonsReleased;
+    } else {
         const auto receiver = inputReceiver_;
         receiver({InputEvent::ReleaseAll});
     }
-    return true;
+    const auto finished = QDeadlineTimer::current(Qt::PreciseTimer).deadlineNSecs();
+    static const auto runId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QJsonObject report{{"event", "input_release"}, {"role", "host"}, {"run_id", runId},
+                       {"session_id", encode(transcript_.session)}, {"attempt_id", encode(transcript_.attempt)},
+                       {"trigger", trigger}, {"monotonic_us", finished / 1000},
+                       {"release_us", (finished - started.deadlineNSecs() + 999) / 1000},
+                       {"target", desktopInput() ? "desktop" : "test_picture"}};
+    if (desktopInput()) {
+        report.insert("had_held_input", held);
+        report.insert("release_succeeded", released);
+    }
+    inputReleaseReport_ = QString::fromUtf8(QJsonDocument(report).toJson(QJsonDocument::Indented));
+    return released;
 }
 
 void Session::setAudioDriver(AudioDriver driver)
@@ -1171,7 +1193,7 @@ void Session::receiveAuthorization(const QJsonObject &message)
 void Session::disconnectPeer()
 {
     if (state_ != Idle)
-        finish(tr("已结束会话。"), "close");
+        finish(tr("已结束会话。"), "close", "local_end");
 }
 
 bool Session::sendSigned(QJsonObject message, const QByteArray &purpose)
@@ -1214,9 +1236,9 @@ void Session::refreshHeartbeat()
     watchdog_.start(HeartbeatTimeoutMs);
 }
 
-void Session::finish(const QString &status, const QString &peerMessage)
+void Session::finish(const QString &status, const QString &peerMessage, const char *trigger, QDeadlineTimer started)
 {
-    const bool released = stopInput();
+    const bool released = stopInput(trigger, started);
     desktopFrameSent_ = false;
     inputReceiver_ = {};
     inputNegotiated_ = false;

@@ -3,9 +3,11 @@
 #include "M1AudioTone.h"
 #include "TestPeer.h"
 
+#include <QJsonDocument>
 #include <QScopedValueRollback>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QWebSocket>
 #include <QtTest>
 #include <atomic>
 #include <utility>
@@ -194,6 +196,95 @@ private slots:
         host.stopListening();
         QTRY_COMPARE(viewer.state(), Session::Idle);
         QCOMPARE(calls, 0);
+        QVERIFY(host.inputReleaseReport().isEmpty());
+    }
+
+    void heldInputReleasedOnStop_data()
+    {
+        QTest::addColumn<QString>("trigger");
+        for (const auto *trigger : {"assistance_off", "local_end", "heartbeat_expired"})
+            QTest::newRow(trigger) << QString::fromLatin1(trigger);
+    }
+
+    void heldInputReleasedOnStop()
+    {
+        QFETCH(QString, trigger);
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        DesktopMouse mouse([](const InputEvent &, bool, unsigned) { return true; });
+        DesktopKeyboard keyboard([](qint16, bool) { return true; });
+        int releases = 0;
+        qint64 releasedNs = 0;
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(TestPeer::create);
+        viewer.setVideoFactory(TestPeer::create);
+        PreviewSource source(host, [] {
+            QImage frame(320, 180, QImage::Format_RGB32);
+            frame.fill(Qt::blue);
+            return frame;
+        });
+        QVERIFY(host.setInputReceiver([&](const InputEvent &event) {
+            if (!event.isKey())
+                QVERIFY(mouse.receive(event));
+            if (event.isKey() || event.type == InputEvent::ReleaseAll)
+                QVERIFY(keyboard.receive(event));
+            if (event.type == InputEvent::ReleaseAll) {
+                releasedNs = QDeadlineTimer::current(Qt::PreciseTimer).deadlineNSecs();
+                ++releases;
+            }
+        }));
+        host.grantControl(true);
+        QVERIFY(host.startListening(0));
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY(viewer.hasPreviewFrame());
+        QVERIFY(viewer.sendInput({InputEvent::KeyDown, 16}));
+        QVERIFY(viewer.sendInput({InputEvent::ButtonDown, 1, 123, 456}));
+        QTRY_VERIFY(mouse.hasHeldButtons() && keyboard.hasHeldKeys());
+        QVERIFY(host.inputReleaseReport().isEmpty());
+        auto startedNs = QDeadlineTimer::current(Qt::PreciseTimer).deadlineNSecs();
+        const auto beforeHeartbeatNs = startedNs;
+        if (trigger == "heartbeat_expired") {
+            auto *socket = host.findChild<QWebSocket *>();
+            QVERIFY(socket);
+            QSignalSpy incoming(socket, &QWebSocket::textMessageReceived);
+            QVERIFY(incoming.wait(1500));
+            QCOMPARE(readMessage(incoming.first().first().toString()).value("type").toString(), "heartbeat");
+            startedNs = QDeadlineTimer::current(Qt::PreciseTimer).deadlineNSecs();
+            QVERIFY(QObject::disconnect(socket, &QWebSocket::textMessageReceived, &host, nullptr));
+        } else if (trigger == "local_end") {
+            host.disconnectPeer();
+        } else {
+            host.stopListening();
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(host.state(), Session::Idle, 3000);
+        QCOMPARE(releases, 1);
+        QVERIFY(!mouse.hasHeldButtons() && !keyboard.hasHeldKeys());
+        QVERIFY(!host.controlAllowed());
+        const auto report = QJsonDocument::fromJson(host.inputReleaseReport().toUtf8()).object();
+        QCOMPARE(report.value("trigger").toString(), trigger);
+        QCOMPARE(report.value("target").toString(), "test_picture");
+        QCOMPARE(report.value("event").toString(), "input_release");
+        QVERIFY(!report.contains("release_succeeded"));
+        QVERIFY(!report.value("run_id").toString().isEmpty());
+        QCOMPARE(field(report, "session_id", IdBytes, IdBytes).size(), IdBytes);
+        QCOMPARE(field(report, "attempt_id", IdBytes, IdBytes).size(), IdBytes);
+        const auto releaseUs = report.value("release_us").toInteger(-1);
+        const auto observedUs = (releasedNs - startedNs) / 1000;
+        qInfo().nospace() << "release_us=" << releaseUs << " observed_us=" << observedUs;
+        QVERIFY(releaseUs >= 0 && releaseUs <= 250000);
+        QVERIFY(report.value("monotonic_us").toInteger() >= releasedNs / 1000);
+        if (trigger == "heartbeat_expired") {
+            QVERIFY(host.status().contains(QStringLiteral("心跳")));
+            QVERIFY(releasedNs - beforeHeartbeatNs >= 2'000'000'000);
+            QVERIFY(observedUs <= 2250000);
+        } else {
+            QVERIFY(observedUs <= 250000);
+        }
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(viewer.inputReleaseReport().isEmpty());
+        host.stopListening();
+        QCOMPARE(releases, 1);
     }
 
     void authenticatedInputAndStop_data()

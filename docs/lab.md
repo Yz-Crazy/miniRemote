@@ -76,6 +76,17 @@ CTest 的 `m1-viewer` 和 `m1-viewer-scale-150` 使用 Qt 界面和本机回环�
 
 `m1-video` 的 `desktopKeyboardTracksOnlyAcceptedKeys`、`desktopMouseTracksOnlyAcceptedButtons`、`desktopMouseRetainsFailedReleases` 和 `desktopMouseLoopbackIsReadOnly` 用替身检查键鼠归属、释放重试及同机隔离；`m1-viewer` 的 `desktopMouseNeedsExplicitConsent` 检查取消、确认、键盘授权默认关闭和撤销。自动测试不调用系统输入，不替代上述真机步骤。
 
+### 键鼠释放计时
+
+控制通道就绪后，按住 Shift 和鼠标按钮，分别由被控端点击「本地结束」、关闭协助、撤销授权，或在授权的隔离网络中切断链路。每轮在被控端点击「释放记录 → 复制 JSON」，按 `run_id` 保存到 `artifacts/<build-id>/<run-id>/host.jsonl`（每条 JSON 压成一行）。记录仅保留最近一次，重新授权或退出会清除。主控单独关闭转发、切走窗口触发的 `ReleaseAll` 不会结束授权，不生成该记录。
+
+- `event=input_release`，`role=host`。用 `session_id`、`attempt_id` 区分连接；`monotonic_us` 为被控端完成释放操作的单调时间，不与主控时钟直接相减。无设备指纹、验证码、地址、按键或坐标。
+- `release_us` 为耗时（微秒，向上取整）。`assistance_off` 从被控端进入关闭协助操作起算，`local_end` 从被控端本地结束处理起算。`heartbeat_expired` 从上次有效心跳后 2 秒的截止时刻起算，包括定时器调度延迟，不从超时回调执行时重新计时。
+- `control_revoked` 从被控端开始撤销起算。`session_end` 只记录本机处理其他断开至释放的时间，不含对端关闭到本机得知断开的延迟；不能据此判断主控关窗、退出或进程终止到实际释放的总耗时。
+- 真机核对 `target=desktop`、`had_held_input=true`、`release_succeeded=true` 和对应起点的 `release_us ≤ 250000`。系统接受释放操作不等于目标应用已响应，仍须核对实际键鼠状态并保留时间证据。未按住键鼠、只有 `target=test_picture` 的通知、已退出无法复制或缺少同一计时起点证据时，不能据此判定 A8 通过。
+
+`m1-video-tests heldInputReleasedOnStop` 通过真实本机 WSS 认证、媒体替身和模拟键鼠检查本地结束、关闭协助及心跳中断。心跳用例在收到有效心跳后停止向被控会话交付后续 WSS 文本，保留连接，检查超时后仅释放一次。JUnit 中 `observed_us` 从测试调用前或观察到心跳后起算，心跳场景包含等待的 2 秒。此测试不操作系统桌面。
+
 ## M1 Windows 系统声音采集
 
 从带有 `remote-m1-audio-probe.exe` 的 Windows `clients` 或 `full` 包根目录运行。在默认播放设备上持续播放测试音，再执行以下 PowerShell 命令。探针在本机通过 WASAPI 回环读取系统播放声，只输出汇总数据，不打开麦克风，不保存或上传音频。

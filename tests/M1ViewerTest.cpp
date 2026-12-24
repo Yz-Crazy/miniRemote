@@ -405,9 +405,20 @@ private slots:
         viewer.setVideoFactory(test::TestPeer::create);
         QString description;
         PreviewSource source(host, PreviewSource::forHost(host, true, description));
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{"session", QVariant::fromValue(&host)}, {"monospaceFamily", "Monospace"},
+                                     {"previewDescription", description}});
+        engine.load(QUrl("qrc:/host/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = engine.rootObjects().first();
+        auto *button = window->findChild<QQuickItem *>("inputReleaseButton");
+        auto *details = window->findChild<QQuickItem *>("inputReleaseReport");
+        QVERIFY(button && details);
+        QVERIFY(!button->isVisible());
         const auto marker = [&] { return viewer.previewFrame().pixelColor(320, 90); };
         for (int attempt = 0; attempt < 2; ++attempt) {
             host.grantControl(attempt == 1);
+            QTRY_VERIFY(!button->isVisible());
             QVERIFY2(host.startListening(0), qPrintable(host.status()));
             viewer.connectTo(host.deviceId(), host.temporaryPassword());
             QTRY_VERIFY(viewer.hasPreviewFrame());
@@ -426,8 +437,22 @@ private slots:
             }
             host.setControlAllowed(false);
             QTRY_COMPARE(marker(), background);
+            QTRY_VERIFY(button->isVisible());
+            QVERIFY(QMetaObject::invokeMethod(button, "click"));
+            QTRY_VERIFY(details->isVisible());
+            QVERIFY(details->property("readOnly").toBool());
+            const auto text = details->property("text").toString();
+            QCOMPARE(text, host.inputReleaseReport());
+            const auto report = QJsonDocument::fromJson(text.toUtf8()).object();
+            QCOMPARE(report.value("trigger").toString(), "control_revoked");
+            QVERIFY(!text.contains(host.temporaryPassword()));
+            QVERIFY(!text.contains(host.localId()));
+            QVERIFY(!text.contains(host.endpoint()));
+            QTest::keyClick(qobject_cast<QQuickWindow *>(window), Qt::Key_Escape);
+            QTRY_VERIFY(!details->isVisible());
             host.stopListening();
             QTRY_COMPARE(viewer.state(), Session::Idle);
+            QCOMPARE(host.inputReleaseReport(), text);
         }
     }
 

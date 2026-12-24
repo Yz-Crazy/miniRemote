@@ -44,6 +44,7 @@ class Session : public QObject {
     Q_PROPERTY(bool controlSupported READ controlSupported NOTIFY changed)
     Q_PROPERTY(bool desktopInput READ desktopInput CONSTANT)
     Q_PROPERTY(bool keyboardAllowed READ keyboardAllowed NOTIFY changed)
+    Q_PROPERTY(QString inputReleaseReport READ inputReleaseReport NOTIFY changed)
     Q_PROPERTY(bool controlAllowed READ controlAllowed WRITE setControlAllowed NOTIFY changed)
     Q_PROPERTY(bool audioSupported READ audioSupported NOTIFY changed)
     Q_PROPERTY(bool shareSystemAudio READ shareSystemAudio WRITE setShareSystemAudio NOTIFY changed)
@@ -91,6 +92,7 @@ public:
     bool controlSupported() const { return role_ == Host && usesVideo() && previewEnabled_; }
     bool controlAllowed() const { return controlAllowed_; }
     bool keyboardAllowed() const { return controlAllowed_ && keyboardNegotiated_; }
+    QString inputReleaseReport() const { return inputReleaseReport_; }
     Q_INVOKABLE void grantControl(bool keyboard);
     void setControlAllowed(bool allowed);
     bool sendInput(const InputEvent &event);
@@ -153,7 +155,7 @@ private:
     void receive(const QString &text);
     void receivePreview(const QByteArray &jpeg);
     void startVideo();
-    bool stopInput();
+    bool stopInput(const char *trigger, QDeadlineTimer started = QDeadlineTimer::current(Qt::PreciseTimer));
     void startAudio();
     void stopAudio();
     void pollVideo();
@@ -167,7 +169,8 @@ private:
     void transition(State state, const QString &status);
     void connected();
     void refreshHeartbeat();
-    void finish(const QString &status, const QString &peerMessage = {});
+    void finish(const QString &status, const QString &peerMessage = {}, const char *trigger = "session_end",
+                QDeadlineTimer started = QDeadlineTimer::current(Qt::PreciseTimer));
     bool checkCertificate() const;
 
     Role role_;
@@ -189,6 +192,7 @@ private:
     bool controlAllowed_ = false;
     bool inputNegotiated_ = false;
     bool keyboardNegotiated_ = false;
+    QString inputReleaseReport_;
     AudioDriver audioDriver_;
     bool shareSystemAudio_ = false;
     bool audioNegotiated_ = false;
