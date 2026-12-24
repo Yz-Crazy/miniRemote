@@ -1,4 +1,5 @@
 #include "media/PreviewSource.h"
+#include "rtc/VideoMetrics.h"
 #include "session/Session.h"
 #include "M1AudioTone.h"
 #include "TestPeer.h"
@@ -412,6 +413,51 @@ private slots:
         QCOMPARE(received.last().type, InputEvent::ReleaseAll);
     }
 
+    void intervalMetricsUseVideoAndSelectedPairDeltas()
+    {
+        RemoteVideoStats previous;
+        previous.timestampUs = 1'000'000;
+        previous.route = RemoteVideoStats::DirectUdp;
+        previous.videoSsrc = 12;
+        previous.bytesReceived = 100;
+        previous.bytesSent = 50;
+        previous.packetsReceived = 100;
+        previous.packetsLost = 1;
+        previous.framesDecoded = 10;
+        previous.processingMs = 100;
+        auto current = previous;
+        current.timestampUs += 2'000'000;
+        current.rttMs = 0;
+        current.bytesReceived += 1'000'000;
+        current.bytesSent += 250'000;
+        current.packetsReceived += 98;
+        current.packetsLost += 2;
+        current.framesDecoded += 50;
+        current.processingMs += 200;
+        const auto metrics = videoMetrics(previous, current);
+        QCOMPARE(metrics.value("route").toString(), QStringLiteral("direct_udp"));
+        QVERIFY(metrics.contains("rttMs"));
+        QCOMPARE(metrics.value("rttMs").toDouble(), 0.0);
+        QCOMPARE(metrics.value("downMbps").toDouble(), 4.0);
+        QCOMPARE(metrics.value("upMbps").toDouble(), 1.0);
+        QCOMPARE(metrics.value("lossPercent").toDouble(), 2.0);
+        QCOMPARE(metrics.value("frameMs").toDouble(), 4.0);
+        QVERIFY(!videoMetrics({}, current).contains("downMbps"));
+        QVERIFY(!videoMetrics(current, current).contains("frameMs"));
+        current.packetsLost = -1;
+        QCOMPARE(videoMetrics(previous, current).value("lossPercent").toDouble(), 0.0);
+        current.packetsReceived = previous.packetsReceived;
+        QVERIFY(!videoMetrics(previous, current).contains("lossPercent"));
+        current.bytesReceived = 0;
+        QVERIFY(!videoMetrics(previous, current).contains("downMbps"));
+        ++current.videoSsrc;
+        QVERIFY(!videoMetrics(previous, current).contains("frameMs"));
+        ++current.pairChanges;
+        QVERIFY(!videoMetrics(previous, current).contains("upMbps"));
+        current.route = RemoteVideoStats::Relay;
+        QCOMPARE(videoMetrics(previous, current).value("route").toString(), QStringLiteral("relay"));
+    }
+
     void authenticatedVideoAndStop()
     {
         QTemporaryDir data;
@@ -442,6 +488,16 @@ private slots:
         QVERIFY(viewer.previewAvailable());
         QCOMPARE(viewer.previewFrame().size(), QSize(640, 360));
         QVERIFY(viewer.previewFrame().pixelColor(50, 50).red() > 200);
+        QVERIFY(viewer.sessionInfo().value("videoReady").toBool());
+        QTRY_VERIFY(viewer.liveStats().value("fps").toDouble() > 0);
+#ifdef MINIREMOTE_WEBRTC_VIDEO
+        QTRY_COMPARE(viewer.liveStats().value("route").toString(), QStringLiteral("direct_udp"));
+        QTRY_VERIFY(viewer.liveStats().value("downMbps").toDouble() > 0);
+        QTRY_VERIFY(viewer.liveStats().contains("frameMs") && viewer.liveStats().contains("lossPercent"));
+#else
+        QVERIFY(!viewer.liveStats().contains("route"));
+        QVERIFY(!viewer.liveStats().contains("lossPercent"));
+#endif
         blue = true;
         QTRY_VERIFY_WITH_TIMEOUT(viewer.hasPreviewFrame() && viewer.previewFrame().pixelColor(50, 50).blue() > 200, 3000);
         host.stopListening();
@@ -449,6 +505,8 @@ private slots:
         QTRY_COMPARE(viewer.state(), Session::Idle);
         QVERIFY(!viewer.hasPreviewFrame());
         QVERIFY(!viewer.previewAvailable());
+        QVERIFY(viewer.liveStats().isEmpty());
+        QVERIFY(viewer.sessionInfo().isEmpty());
         QTest::qWait(150);
         QCOMPARE(captures, stopped);
         QVERIFY(host.startListening(0));

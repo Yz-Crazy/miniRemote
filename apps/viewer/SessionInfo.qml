@@ -1,0 +1,143 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import MiniRemote.Session
+import "Theme.js" as Theme
+
+Popup {
+    id: panel
+    objectName: "sessionInfoPanel"
+    required property Session session
+    readonly property var info: session.sessionInfo
+    readonly property var stats: session.liveStats
+    readonly property bool rtc: info.rtc === true
+    readonly property string network: info.loopback ? qsTr("本机回环")
+                                     : session.siteMode ? qsTr("站点直连") : qsTr("局域网直连")
+    readonly property string channel: {
+        if (!info.hostIp)
+            return "—"
+        if (!rtc)
+            return "TCP + " + network
+        if (stats.route === "relay")
+            return qsTr("— + TURN 中继")
+        if (stats.route === "direct_udp")
+            return "UDP + " + network
+        return info.videoReady ? "—" : qsTr("正在建链")
+    }
+    readonly property string capture: {
+        switch (info.capture) {
+        case "dxgi": return qsTr("DXGI 主屏幕")
+        case "qscreen": return qsTr("Qt QScreen 主屏幕")
+        case "test": return qsTr("动态测试图")
+        default: return "—"
+        }
+    }
+    function metric(value, digits, unit) {
+        return typeof value === "number" && isFinite(value) ? value.toFixed(digits) + unit : "—"
+    }
+    function bandwidth(value) {
+        return value < 1 ? metric(value * 1000, 1, " kbps") : metric(value, 2, " Mbps")
+    }
+
+    width: Math.min(398, parent.width - 20)
+    height: Math.min(parent.height - y - 10, rows.implicitHeight + heading.implicitHeight + 48)
+    padding: 16
+    modal: true
+    dim: false
+    focus: true
+    background: Rectangle {
+        radius: 12
+        color: Theme.surface
+        border.color: Theme.outline
+    }
+
+    component Detail: RowLayout {
+        required property string name
+        required property string value
+        Layout.fillWidth: true
+        spacing: 10
+        Label {
+            text: parent.name
+            color: Theme.muted
+        }
+        Label {
+            Layout.fillWidth: true
+            text: parent.value
+            textFormat: Text.PlainText
+            horizontalAlignment: Text.AlignRight
+            wrapMode: Text.WrapAnywhere
+            color: Theme.text
+        }
+    }
+    component Section: Label {
+        Layout.topMargin: 6
+        font.weight: Font.DemiBold
+        color: Theme.accent
+    }
+
+    contentItem: ColumnLayout {
+        spacing: 8
+        RowLayout {
+            id: heading
+            Label {
+                text: qsTr("会话信息")
+                font.pixelSize: 18
+                font.weight: Font.DemiBold
+                color: Theme.text
+            }
+            Item { Layout.fillWidth: true }
+            Label { text: qsTr("每秒刷新"); color: Theme.muted }
+            Button { text: qsTr("关闭"); onClicked: panel.close() }
+        }
+        ScrollView {
+            id: scroll
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            clip: true
+            contentWidth: availableWidth
+            ColumnLayout {
+                id: rows
+                width: scroll.availableWidth - 12
+                spacing: 7
+                Section { text: qsTr("实时性能") }
+                Detail {
+                    name: panel.rtc ? qsTr("网络延时 · ICE RTT") : qsTr("网络延时 · WSS RTT")
+                    value: panel.metric(panel.stats.rttMs, 1, " ms")
+                }
+                Detail {
+                    name: panel.rtc ? qsTr("帧延时 · 收包至解码") : qsTr("帧延时 · JPEG 解码")
+                    value: panel.metric(panel.stats.frameMs, 1, " ms")
+                }
+                Detail { name: qsTr("接收帧率"); value: panel.metric(panel.stats.fps, 1, " fps") }
+                Detail {
+                    name: panel.rtc ? qsTr("下行带宽") : qsTr("JPEG 下行带宽")
+                    value: panel.bandwidth(panel.stats.downMbps)
+                }
+                Detail { visible: panel.rtc; name: qsTr("上行带宽"); value: panel.bandwidth(panel.stats.upMbps) }
+                Detail { name: qsTr("视频丢包率"); value: panel.metric(panel.stats.lossPercent, 2, " %") }
+                Section { text: qsTr("连接与媒体") }
+                Detail { name: qsTr("加密通道"); value: panel.channel }
+                Detail {
+                    name: qsTr("编解码器")
+                    value: !panel.session.previewAvailable ? "—" : !panel.rtc ? "JPEG"
+                           : panel.info.videoReady ? (panel.info.audio ? "VP8 + Opus" : "VP8") : "—"
+                }
+                Detail {
+                    name: qsTr("编码模式")
+                    value: panel.info.videoReady ? qsTr("软件编码 · libvpx")
+                           : !panel.rtc && panel.session.previewAvailable ? qsTr("软件编码 · Qt") : "—"
+                }
+                Detail { name: qsTr("采集方式"); value: panel.capture }
+                Section { text: qsTr("被控端") }
+                Detail { name: qsTr("被控端 IP"); value: panel.info.hostIp || "—" }
+                Detail { name: qsTr("客户端版本"); value: panel.info.hostVersion || "—" }
+                Detail { name: qsTr("系统"); value: panel.info.hostSystem || "—" }
+                Section { text: qsTr("主控端") }
+                Detail { name: qsTr("主控端 IP"); value: panel.info.viewerIp || "—" }
+                Detail { name: qsTr("客户端版本"); value: panel.info.viewerVersion || "—" }
+                Detail { name: qsTr("系统"); value: panel.info.viewerSystem || "—" }
+            }
+        }
+    }
+}

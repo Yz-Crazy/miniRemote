@@ -2,10 +2,12 @@
 
 #include "input/InputStream.h"
 #include "media/AudioFrames.h"
+#include "webrtc-m0/VideoStats.h"
 
 #include <QHostAddress>
 #include <QImage>
 #include <memory>
+#include <optional>
 
 namespace remote {
 
@@ -20,6 +22,7 @@ public:
     virtual bool setRemoteDescription(const QByteArray &description) = 0;
     virtual bool submit(const QImage &image) = 0;
     virtual QImage takeFrame() = 0;
+    virtual std::optional<RemoteVideoStats> sampleStats() { return {}; }
     virtual bool sendAudio(const AudioFrames::Block &block) = 0;
     virtual bool readAudio(AudioFrames::Block &block) = 0;
     virtual bool sendInput(const InputPacket &packet) = 0;

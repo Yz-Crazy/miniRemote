@@ -1,7 +1,9 @@
 #include "Session.h"
 
 #include "media/PreviewCodec.h"
+#include "rtc/VideoMetrics.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -13,6 +15,7 @@
 #include <QNetworkProxy>
 #include <QSslConfiguration>
 #include <QSslError>
+#include <QSysInfo>
 #include <QThread>
 #include <QUuid>
 #include <QUrl>
@@ -41,6 +44,11 @@ bool isSiteAddress(const QHostAddress &address)
     return address == QHostAddress::LocalHost ||
            (address.protocol() == QAbstractSocket::IPv4Protocol && address.isPrivateUse() &&
             (address.toIPv4Address() & 255) != 255);
+}
+
+QByteArray hostInfoBytes(const Transcript &transcript, const QJsonObject &info)
+{
+    return transcript.bytes("host-info/v1/" + QJsonDocument(info).toJson(QJsonDocument::Compact));
 }
 
 } // namespace
@@ -135,6 +143,8 @@ Session::Session(Role role, const QString &directory, QObject *parent, int refre
     connect(&previewFrameTimer_, &QTimer::timeout, this, &Session::clearPreviewFrame);
     videoTimer_.setInterval(16);
     connect(&videoTimer_, &QTimer::timeout, this, &Session::pollVideo);
+    statsTimer_.setInterval(1000);
+    connect(&statsTimer_, &QTimer::timeout, this, &Session::sampleStats);
 }
 
 Session::~Session()
@@ -771,14 +781,71 @@ void Session::receivePreview(const QByteArray &jpeg)
         finish(tr("收到与当前会话状态不符的画面。"));
         return;
     }
+    QElapsedTimer decode;
+    decode.start();
     const auto image = decodePreview(jpeg);
+    jpegDecodeNs_ += decode.nsecsElapsed();
     if (image.isNull() || !send(transcript_.message("preview_ack"))) {
         finish(tr("无法接收桌面预览。"));
         return;
     }
+    ++receivedFrames_;
+    jpegBytes_ += jpeg.size();
     previewFrame_ = image;
     previewFrameTimer_.start();
     emit previewFrameChanged();
+}
+
+void Session::setCaptureMethod(const QString &method)
+{
+    if (role_ == Host && state_ == Idle && !listening())
+        captureMethod_ = method;
+}
+
+QVariantMap Session::sessionInfo() const
+{
+    if (role_ != Viewer || state_ != Connected || !socket_)
+        return {};
+    auto info = hostInfo_;
+    info.insert("viewerIp", socket_->localAddress().toString());
+    info.insert("hostIp", socket_->peerAddress().toString());
+    info.insert("loopback", socket_->peerAddress().isLoopback());
+    info.insert("viewerVersion", QCoreApplication::applicationVersion());
+    info.insert("viewerSystem", QSysInfo::prettyProductName());
+    info.insert("rtc", previewAvailable_ && usesVideo());
+    info.insert("videoReady", videoReady_);
+    info.insert("audio", audioNegotiated_);
+    return info;
+}
+
+void Session::sampleStats()
+{
+    if (state_ != Connected || !socket_ || heartbeatDeadline_.hasExpired())
+        return;
+    const auto elapsed = statsClock_.restart();
+    if (elapsed <= 0)
+        return;
+    QVariantMap metrics;
+    if (videoReady_) {
+        const auto sample = video_->sampleStats();
+        if (sample)
+            metrics = videoMetrics(previousStats_, *sample);
+        previousStats_ = sample.value_or(RemoteVideoStats{});
+    } else {
+        if (pongMs_ >= 0)
+            metrics.insert("rttMs", std::exchange(pongMs_, -1));
+        if (previewAvailable_) {
+            metrics.insert("downMbps", 0.008 * jpegBytes_ / elapsed);
+            if (receivedFrames_)
+                metrics.insert("frameMs", jpegDecodeNs_ / 1e6 / receivedFrames_);
+            jpegBytes_ = jpegDecodeNs_ = 0;
+        }
+        socket_->ping("stats");
+    }
+    if (previewAvailable_)
+        metrics.insert("fps", 1000.0 * std::exchange(receivedFrames_, 0) / elapsed);
+    liveStats_ = std::move(metrics);
+    emit statsChanged();
 }
 
 void Session::setVideoFactory(VideoPeer::Factory factory)
@@ -1002,6 +1069,11 @@ void Session::pollVideo()
     if (!videoReady_) {
         videoReady_ = true;
         previewRequested_ = role_ == Host;
+        if (role_ == Viewer) {
+            video_->sampleStats();
+            statsClock_.start();
+            statsTimer_.start();
+        }
         if (audioNegotiated_)
             startAudio();
         transition(Connected, audioNegotiated_ ? tr("WebRTC 视频已连接（VP8 + Opus 系统声音）。")
@@ -1040,6 +1112,7 @@ void Session::pollVideo()
     } else if (role_ == Viewer) {
         auto frame = video_->takeFrame();
         if (!frame.isNull()) {
+            ++receivedFrames_;
             previewFrame_ = std::move(frame);
             previewFrameTimer_.start();
             emit previewFrameChanged();
@@ -1139,6 +1212,14 @@ void Session::receiveRequest(const QJsonObject &message)
     } else if (previewEnabled_) {
         authorization.insert("preview", PreviewVersion);
     }
+    const QJsonObject info{{"system", QSysInfo::prettyProductName().left(96)},
+                           {"version", QCoreApplication::applicationVersion().left(32)},
+                           {"capture", previewEnabled_ ? captureMethod_ : QString{}}};
+    const auto infoSignature = identity_.sign(hostInfoBytes(transcript_, info));
+    if (!infoSignature.isEmpty()) {
+        authorization.insert("host_info", info);
+        authorization.insert("host_info_signature", encode(infoSignature));
+    }
     if (!sendSigned(authorization, purpose)) {
         finish(tr("无法签署会话授权消息。"));
         return;
@@ -1169,6 +1250,14 @@ void Session::receiveAuthorization(const QJsonObject &message)
     if (audio && !audioSupported()) {
         finish(tr("此主控端不支持系统声音，请在被控端关闭声音共享后重试。"), "close");
         return;
+    }
+    const auto info = message.value("host_info").toObject();
+    const auto infoSignature = field(message, "host_info_signature", 1, MaxSignatureBytes);
+    if (!info.isEmpty() && !infoSignature.isEmpty() &&
+        Identity::verify(transcript_.hostKey, hostInfoBytes(transcript_, info), infoSignature)) {
+        hostInfo_.insert("hostSystem", info.value("system").toString().left(96));
+        hostInfo_.insert("hostVersion", info.value("version").toString().left(32));
+        hostInfo_.insert("capture", info.value("capture").toString().left(16));
     }
     audioNegotiated_ = audio;
     inputNegotiated_ = input;
@@ -1226,6 +1315,15 @@ void Session::connected()
     phaseTimer_.stop();
     refreshHeartbeat();
     heartbeat_.start();
+    if (role_ == Viewer && !(previewAvailable_ && usesVideo())) {
+        connect(socket_, &QWebSocket::pong, this, [this](quint64 elapsed, const QByteArray &payload) {
+            if (payload == "stats" && elapsed <= HeartbeatTimeoutMs)
+                pongMs_ = qint64(elapsed);
+        });
+        statsClock_.start();
+        statsTimer_.start();
+        socket_->ping("stats");
+    }
     transition(Connected, tr("验证码已验证，会话已连接。"));
 }
 
@@ -1262,6 +1360,14 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     previewAvailable_ = false;
     emit stopCapture();
     videoTimer_.stop();
+    statsTimer_.stop();
+    hostInfo_.clear();
+    liveStats_.clear();
+    previousStats_ = {};
+    receivedFrames_ = 0;
+    jpegBytes_ = jpegDecodeNs_ = 0;
+    pongMs_ = -1;
+    emit statsChanged();
     videoReady_ = false;
     localDescriptionSent_ = false;
     remoteDescriptionSet_ = false;

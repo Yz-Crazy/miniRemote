@@ -15,6 +15,8 @@
 #include "api/rtp_receiver_interface.h"
 #include "api/rtp_sender_interface.h"
 #include "api/rtp_transceiver_interface.h"
+#include "api/stats/rtc_stats_collector_callback.h"
+#include "api/stats/rtcstats_objects.h"
 #include "api/video_codecs/video_decoder_factory_template.h"
 #include "api/video_codecs/video_decoder_factory_template_libvpx_vp8_adapter.h"
 #include "api/video_codecs/video_encoder_factory_template.h"
@@ -31,6 +33,7 @@
 
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -109,6 +112,56 @@ struct Observer final : webrtc::PeerConnectionObserver {
     void OnDataChannel(scoped_refptr<webrtc::DataChannelInterface>) override { unexpectedChannel = true; }
     void OnIceGatheringChange(PeerConnectionInterface::IceGatheringState) override {}
     void OnIceCandidate(const webrtc::IceCandidate *) override {}
+};
+
+struct StatsCollector : webrtc::RTCStatsCollectorCallback {
+    bool pending = false;
+    std::optional<RemoteVideoStats> latest;
+
+    void OnStatsDelivered(const scoped_refptr<const webrtc::RTCStatsReport> &report) override
+    {
+        pending = false;
+        auto &sample = latest.emplace();
+        sample.timestampUs = report->timestamp().us();
+        for (const auto *transport : report->GetStatsOfType<webrtc::RTCTransportStats>()) {
+            if (!transport->selected_candidate_pair_id)
+                continue;
+            const auto *pair = report->GetAs<webrtc::RTCIceCandidatePairStats>(*transport->selected_candidate_pair_id);
+            if (!pair)
+                continue;
+            sample.pairChanges = transport->selected_candidate_pair_changes.value_or(0);
+            if (pair->current_round_trip_time)
+                sample.rttMs = *pair->current_round_trip_time * 1000;
+            if (pair->bytes_received)
+                sample.bytesReceived = static_cast<int64_t>(*pair->bytes_received);
+            if (pair->bytes_sent)
+                sample.bytesSent = static_cast<int64_t>(*pair->bytes_sent);
+            const auto *local = report->GetAs<webrtc::RTCLocalIceCandidateStats>(pair->local_candidate_id.value_or(""));
+            const auto *remote = report->GetAs<webrtc::RTCRemoteIceCandidateStats>(pair->remote_candidate_id.value_or(""));
+            if (local && remote) {
+                if (local->candidate_type == "relay" || remote->candidate_type == "relay")
+                    sample.route = RemoteVideoStats::Relay;
+                else if (local->candidate_type == "host" && remote->candidate_type == "host" &&
+                         local->protocol == "udp" && remote->protocol == "udp")
+                    sample.route = RemoteVideoStats::DirectUdp;
+            }
+            break;
+        }
+        for (const auto *stream : report->GetStatsOfType<webrtc::RTCInboundRtpStreamStats>()) {
+            if (stream->kind != "video" || !stream->ssrc)
+                continue;
+            sample.videoSsrc = *stream->ssrc;
+            if (stream->packets_received && stream->packets_lost) {
+                sample.packetsReceived = *stream->packets_received;
+                sample.packetsLost = *stream->packets_lost;
+            }
+            if (stream->frames_decoded && stream->total_processing_delay) {
+                sample.framesDecoded = *stream->frames_decoded;
+                sample.processingMs = *stream->total_processing_delay * 1000;
+            }
+            break;
+        }
+    }
 };
 
 class Sink final : public webrtc::VideoSinkInterface<webrtc::VideoFrame> {
@@ -302,6 +355,7 @@ struct RemoteVideo {
     std::unique_ptr<webrtc::Thread> signaling = webrtc::Thread::Create();
     std::unique_ptr<webrtc::Thread> network = webrtc::Thread::CreateWithSocketServer();
     Observer observer;
+    scoped_refptr<StatsCollector> stats = webrtc::make_ref_counted<StatsCollector>();
     miniremote::InputChannel control{false};
     miniremote::InputChannel motion{true};
     Sink sink;
@@ -367,6 +421,21 @@ void remoteVideoDestroy(RemoteVideo *video)
 int remoteVideoPoll(RemoteVideo *video, const char **description)
 {
     return video->signaling->BlockingCall([&] { return video->poll(description); });
+}
+
+bool remoteVideoStats(RemoteVideo *video, RemoteVideoStats *stats)
+{
+    return stats && !video->sending && video->ready && video->signaling->BlockingCall([&] {
+        auto &collector = *video->stats;
+        const auto sample = std::exchange(collector.latest, std::nullopt);
+        if (!collector.pending) {
+            collector.pending = true;
+            video->peer->GetStats(&collector);
+        }
+        if (sample)
+            *stats = *sample;
+        return sample.has_value();
+    });
 }
 
 bool remoteVideoDescribe(RemoteVideo *video, const char *sdp)

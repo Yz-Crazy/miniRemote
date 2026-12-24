@@ -22,6 +22,7 @@ class ViewerTest : public QObject {
 private slots:
     void initTestCase()
     {
+        QCoreApplication::setApplicationVersion("0.1.0");
 #ifdef Q_OS_WIN
         QVERIFY(QSslSocket::setActiveBackend("openssl"));
 #endif
@@ -344,6 +345,25 @@ private slots:
         click(mouse);
         QTRY_COMPARE(preview->mouseSession(), &viewer);
         QCOMPARE(preview->keyboardSession(), &viewer);
+        auto *infoButton = window->findChild<QQuickItem *>("sessionInfoButton");
+        auto *panel = window->findChild<QObject *>("sessionInfoPanel");
+        QVERIFY(infoButton && panel);
+        QTest::keyPress(window, Qt::Key_A);
+        QTRY_COMPARE(events.size(), 1);
+        click(infoButton);
+        QTRY_VERIFY(panel->property("visible").toBool());
+        QTRY_COMPARE(events.size(), 2);
+        QCOMPARE(events.last().type, InputEvent::ReleaseAll);
+        QVERIFY(!preview->keyboardSession() && !preview->mouseSession());
+        QTest::keyRelease(window, Qt::Key_A);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!panel->property("visible").toBool());
+        QVERIFY(!toggle->property("checked").toBool() && !mouse->property("checked").toBool());
+        events.clear();
+        click(toggle);
+        click(mouse);
+        QTRY_COMPARE(preview->keyboardSession(), &viewer);
+        QTRY_COMPARE(preview->mouseSession(), &viewer);
         QTest::keyPress(window, Qt::Key_Shift);
         QTest::keyPress(window, Qt::Key_W);
         QTRY_COMPARE(events.size(), 2);
@@ -422,6 +442,7 @@ private slots:
             QVERIFY2(host.startListening(0), qPrintable(host.status()));
             viewer.connectTo(host.deviceId(), host.temporaryPassword());
             QTRY_VERIFY(viewer.hasPreviewFrame());
+            QCOMPARE(viewer.sessionInfo().value("capture").toString(), QStringLiteral("test"));
             const auto background = marker();
             QVERIFY(viewer.sendInput({InputEvent::Move, 0, 32768, 16384}));
             QTRY_COMPARE(marker(), QColor(Qt::cyan));
@@ -491,6 +512,9 @@ private slots:
         auto *password = mainWindow->findChild<QQuickItem *>("passwordField");
         auto *request = mainWindow->findChild<QQuickItem *>("connectButton");
         auto *stop = sessionWindow->findChild<QQuickItem *>("endSessionButton");
+        auto *infoButton = sessionWindow->findChild<QQuickItem *>("sessionInfoButton");
+        auto *infoPanel = sessionWindow->findChild<QObject *>("sessionInfoPanel");
+        QVERIFY(infoButton && infoPanel);
         auto *controlStatus = sessionWindow->findChild<QQuickItem *>("controlStatus");
         QVERIFY(controlStatus);
         auto *historyButton = mainWindow->findChild<QQuickItem *>("firstSwapHistoryButton");
@@ -513,6 +537,8 @@ private slots:
         QCOMPARE(viewer.state(), Session::Verifying);
         QTRY_COMPARE(viewer.state(), Session::Idle);
         QVERIFY(visibility.isEmpty());
+        QVERIFY(viewer.sessionInfo().isEmpty());
+        QVERIFY(viewer.liveStats().isEmpty());
         QVERIFY(firstSwaps.isEmpty());
         QCOMPARE(preview->clickToFirstSwapMs(), -1);
         QVERIFY(historyButton->isEnabled());
@@ -583,6 +609,28 @@ private slots:
             }
             QCOMPARE(preview->clickToFirstSwapMs(), firstSwap);
             QCOMPARE(firstSwaps.count(), 1);
+            if (attempt == 0) {
+                QVERIFY(QMetaObject::invokeMethod(infoButton, "click"));
+                QTRY_VERIFY(infoPanel->property("visible").toBool());
+                const auto info = viewer.sessionInfo();
+                QCOMPARE(info.value("viewerIp").toString(), QStringLiteral("127.0.0.1"));
+                QCOMPARE(info.value("hostIp").toString(), QStringLiteral("127.0.0.1"));
+                QCOMPARE(info.value("hostVersion").toString(), QCoreApplication::applicationVersion());
+                QCOMPARE(info.value("viewerVersion").toString(), QCoreApplication::applicationVersion());
+                QCOMPARE(info.value("hostSystem").toString(), QSysInfo::prettyProductName());
+                QVERIFY(host.sessionInfo().isEmpty());
+                QTRY_VERIFY(viewer.liveStats().value("fps").toDouble() > 0);
+#ifdef MINIREMOTE_WEBRTC_VIDEO
+                QTRY_COMPARE(infoPanel->property("channel").toString(), QStringLiteral("UDP + 本机回环"));
+#else
+                QVERIFY(viewer.liveStats().contains("frameMs"));
+                QVERIFY(viewer.liveStats().contains("rttMs"));
+                QVERIFY(viewer.liveStats().value("downMbps").toDouble() > 0);
+                QVERIFY(!viewer.liveStats().contains("lossPercent"));
+                QCOMPARE(infoPanel->property("channel").toString(), QStringLiteral("TCP + 本机回环"));
+#endif
+                QVERIFY(infoPanel->property("height").toReal() < sessionWindow->height());
+            }
             if (attempt == 0)
                 QVERIFY(sessionWindow->close());
             else if (attempt == 1)
@@ -592,6 +640,10 @@ private slots:
             QTRY_COMPARE(viewer.state(), Session::Idle);
             QTRY_COMPARE(host.state(), Session::Idle);
             QVERIFY(!sessionWindow->isVisible());
+            QTRY_VERIFY(!infoPanel->property("visible").toBool());
+            QVERIFY(viewer.sessionInfo().isEmpty());
+            QCOMPARE(infoPanel->property("channel").toString(), QStringLiteral("—"));
+            QVERIFY(viewer.liveStats().isEmpty());
             QVERIFY(preview->frame().isNull());
             QCOMPARE(preview->clickToFirstSwapMs(), -1);
             QCOMPARE(firstSwaps.count(), 2);

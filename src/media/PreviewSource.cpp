@@ -66,6 +66,7 @@ struct TestPointer {
 PreviewSource::OpenStream PreviewSource::forHost(Session &session, bool testPicture, QString &description)
 {
     if (testPicture) {
+        session.setCaptureMethod("test");
         description = QCoreApplication::translate("PreviewSource", "测试画面");
         const auto pointer = std::make_shared<TestPointer>();
         QObject::connect(&session, &Session::changed, &session, [&session, pointer] {
@@ -88,9 +89,11 @@ PreviewSource::OpenStream PreviewSource::forHost(Session &session, bool testPict
         return [picture] { return picture; };
     }
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_WEBRTC_VIDEO)
+    session.setCaptureMethod("dxgi");
     description = QCoreApplication::translate("PreviewSource", "主屏幕（DXGI）");
     return openDxgiDesktop;
 #elif defined(Q_OS_WIN)
+    session.setCaptureMethod("qscreen");
     description = QCoreApplication::translate("PreviewSource", "主屏幕");
     auto desktop = [](QString &) {
         auto *const screen = QGuiApplication::primaryScreen();

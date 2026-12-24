@@ -40,6 +40,7 @@ ApplicationWindow {
         target: remoteWindow.session
         function onChanged() {
             if (remoteWindow.session.state === Session.Idle) {
+                sessionInfo.close()
                 remoteWindow.finishAttempt(-1)
                 preview.resetAttempt()
             }
@@ -65,6 +66,7 @@ ApplicationWindow {
             spacing: 10
             Label {
                 objectName: "controlStatus"
+                visible: !forwardMouse.visible || remoteWindow.width >= 680
                 text: remoteWindow.session.controlAllowed ? qsTr("控制通道已授权") : qsTr("只读预览")
                 color: Theme.accent
                 font.weight: Font.DemiBold
@@ -96,15 +98,32 @@ ApplicationWindow {
                 text: remoteWindow.session.status
             }
             Label {
-                visible: remoteWindow.session.hasPreviewFrame && (!forwardKeyboard.visible || remoteWindow.width >= 650)
+                visible: remoteWindow.session.hasPreviewFrame && remoteWindow.width >= (forwardMouse.visible ? 800 : 600)
                 text: qsTr("%1 × %2").arg(preview.frameSize.width).arg(preview.frameSize.height)
                 color: Theme.muted
+            }
+            Button {
+                objectName: "sessionInfoButton"
+                text: qsTr("会话信息")
+                onClicked: sessionInfo.open()
             }
             Button {
                 objectName: "endSessionButton"
                 text: qsTr("本地结束")
                 onClicked: remoteWindow.session.disconnectPeer()
             }
+        }
+    }
+
+    SessionInfo {
+        id: sessionInfo
+        session: remoteWindow.session
+        parent: Overlay.overlay
+        x: parent.width - width - 10
+        y: toolbar.height + 6
+        onAboutToShow: {
+            forwardKeyboard.checked = false
+            forwardMouse.checked = false
         }
     }
 

@@ -50,6 +50,14 @@ public:
         return frame;
     }
 
+    std::optional<RemoteVideoStats> sampleStats() override
+    {
+        RemoteVideoStats sample;
+        if (!remoteVideoStats(peer_, &sample))
+            return {};
+        return sample;
+    }
+
     bool sendAudio(const AudioFrames::Block &block) override
     {
         return remoteAudioSend(peer_, block.data(), int(block.size()));

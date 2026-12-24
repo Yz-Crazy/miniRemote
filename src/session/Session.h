@@ -7,6 +7,7 @@
 #include "signaling/Protocol.h"
 
 #include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
 #include <QLockFile>
@@ -14,6 +15,7 @@
 #include <QStringList>
 #include <QTimer>
 #include <QUdpSocket>
+#include <QVariantMap>
 #include <atomic>
 #include <functional>
 
@@ -50,6 +52,8 @@ class Session : public QObject {
     Q_PROPERTY(bool shareSystemAudio READ shareSystemAudio WRITE setShareSystemAudio NOTIFY changed)
     Q_PROPERTY(QImage previewFrame READ previewFrame NOTIFY previewFrameChanged)
     Q_PROPERTY(bool hasPreviewFrame READ hasPreviewFrame NOTIFY previewFrameChanged)
+    Q_PROPERTY(QVariantMap sessionInfo READ sessionInfo NOTIFY changed)
+    Q_PROPERTY(QVariantMap liveStats READ liveStats NOTIFY statsChanged)
 
 public:
     enum Role { Host, Viewer };
@@ -80,6 +84,9 @@ public:
     bool previewAvailable() const { return previewAvailable_; }
     QImage previewFrame() const { return previewFrame_; }
     bool hasPreviewFrame() const { return !previewFrame_.isNull(); }
+    QVariantMap sessionInfo() const;
+    QVariantMap liveStats() const { return liveStats_; }
+    void setCaptureMethod(const QString &method);
     void enablePreview();
     bool previewRequested() const { return state_ == Connected && previewRequested_; }
     bool canSendPreview() const;
@@ -122,6 +129,7 @@ signals:
     void listenPortChanged();
     void changed();
     void previewFrameChanged();
+    void statsChanged();
 
 private:
     struct VerificationSettings {
@@ -155,6 +163,7 @@ private:
     void receive(const QString &text);
     void receivePreview(const QByteArray &jpeg);
     void startVideo();
+    void sampleStats();
     bool stopInput(const char *trigger, QDeadlineTimer started = QDeadlineTimer::current(Qt::PreciseTimer));
     void startAudio();
     void stopAudio();
@@ -182,6 +191,16 @@ private:
     bool previewInFlight_ = false;
     QImage previewFrame_;
     QTimer previewFrameTimer_;
+    QString captureMethod_;
+    QVariantMap hostInfo_;
+    QVariantMap liveStats_;
+    QTimer statsTimer_;
+    QElapsedTimer statsClock_;
+    RemoteVideoStats previousStats_;
+    int receivedFrames_ = 0;
+    qint64 jpegBytes_ = 0;
+    qint64 jpegDecodeNs_ = 0;
+    qint64 pongMs_ = -1;
     VideoPeer::Factory videoFactory_ = nullptr;
     std::unique_ptr<VideoPeer> video_;
     InputReceiver inputReceiver_;
