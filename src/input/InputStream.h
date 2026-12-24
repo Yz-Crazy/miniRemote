@@ -13,6 +13,7 @@ struct InputEvent {
     qint16 value = 0;
     quint16 horizontal = 0;
     quint16 vertical = 0;
+    bool isKey() const { return type == KeyDown || type == KeyUp; }
     bool operator==(const InputEvent &) const = default;
 };
 

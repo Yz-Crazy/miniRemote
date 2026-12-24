@@ -4,7 +4,7 @@
 #include "session/Session.h"
 
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_WEBRTC_VIDEO)
-#include "input/windows/WindowsMouse.h"
+#include "input/windows/WindowsInput.h"
 #include "media/windows/SystemAudio.h"
 #endif
 
@@ -131,7 +131,7 @@ int main(int argc, char *argv[])
         capture = remote::PreviewSource::forHost(session, testPicture, previewDescription);
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_WEBRTC_VIDEO)
         if (capture && !testPicture)
-            remote::installWindowsMouse(session);
+            remote::installWindowsInput(session);
 #endif
     }
     remote::PreviewSource previewSource(session, std::move(capture));

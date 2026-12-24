@@ -793,13 +793,27 @@ bool Session::setInputReceiver(InputReceiver receiver)
     return true;
 }
 
-bool Session::setDesktopMouse(DesktopMouse::Send send)
+bool Session::setDesktopInput(DesktopMouse::Send mouse, DesktopKeyboard::Send keyboard)
 {
-    if (!send || role_ != Host || !ready_ || !usesVideo() || state_ != Idle || listening() ||
+    if (!mouse || !keyboard || role_ != Host || !ready_ || !usesVideo() || state_ != Idle || listening() ||
         controlAllowed_ || desktopMouse_ || inputReceiver_)
         return false;
-    desktopMouse_.emplace(std::move(send));
+    desktopMouse_.emplace(std::move(mouse));
+    desktopKeyboard_.emplace(std::move(keyboard));
     return true;
+}
+
+void Session::grantControl(bool keyboard)
+{
+    if (!ready_ || !controlSupported() || controlAllowed_ || state_ != Idle || listening())
+        return;
+    if (desktopInput() && (desktopMouse_->hasHeldButtons() || desktopKeyboard_->hasHeldKeys())) {
+        transition(Idle, tr("上次未能释放键鼠，请检查本机按键状态并重启被控端。"));
+        return;
+    }
+    keyboardNegotiated_ = keyboard;
+    controlAllowed_ = true;
+    emit changed();
 }
 
 void Session::setControlAllowed(bool allowed)
@@ -807,23 +821,17 @@ void Session::setControlAllowed(bool allowed)
     if (role_ != Host || allowed == controlAllowed_)
         return;
     if (allowed) {
-        if (!ready_ || !controlSupported() || state_ != Idle || listening())
-            return;
-        if (desktopMouse_ && desktopMouse_->hasHeldButtons()) {
-            transition(Idle, tr("上次未能释放鼠标，请检查本机按键状态并重启被控端。"));
-            return;
-        }
-        controlAllowed_ = true;
-    } else {
-        const bool notifyPeer = inputNegotiated_ && state_ == Connected;
-        if (!stopInput()) {
-            finish(tr("鼠标释放失败，请在本机检查鼠标按键。"), "close");
-            return;
-        }
-        if (notifyPeer && !sendSigned(transcript_.message("input_revoked"), "input_revoked")) {
-            finish(tr("无法通知对端撤销控制权限，已结束会话。"), "close");
-            return;
-        }
+        grantControl(false);
+        return;
+    }
+    const bool notifyPeer = inputNegotiated_ && state_ == Connected;
+    if (!stopInput()) {
+        finish(tr("键鼠释放失败，请在本机检查按键状态。"), "close");
+        return;
+    }
+    if (notifyPeer && !sendSigned(transcript_.message("input_revoked"), "input_revoked")) {
+        finish(tr("无法通知对端撤销控制权限，已结束会话。"), "close");
+        return;
     }
     emit changed();
 }
@@ -832,6 +840,8 @@ bool Session::sendInput(const InputEvent &event)
 {
     if (role_ != Viewer || state_ != Connected || !controlAllowed_ || !inputNegotiated_ || !videoReady_ ||
         !video_ || heartbeatDeadline_.hasExpired())
+        return false;
+    if (event.isKey() && (!keyboardAllowed() || !DesktopKeyboard::supported(event.value)))
         return false;
     const auto packet = inputStream_.encode(transcript_, event);
     if (packet.bytes.isEmpty())
@@ -848,8 +858,10 @@ bool Session::stopInput()
     const bool release = controlAllowed_ && inputNegotiated_ && videoReady_;
     controlAllowed_ = false;
     inputStream_ = {};
-    if (release && desktopMouse_)
-        return desktopMouse_->release();
+    if (release && desktopInput()) {
+        const bool buttonsReleased = desktopMouse_->release();
+        return desktopKeyboard_->release() && buttonsReleased;
+    }
     if (release && inputReceiver_) {
         const auto receiver = inputReceiver_;
         receiver({InputEvent::ReleaseAll});
@@ -921,7 +933,7 @@ bool Session::receiveVideoDescription(const QJsonObject &message)
     const auto signature = field(message, "signature", 1, MaxSignatureBytes);
     const auto &key = role_ == Viewer ? transcript_.hostKey : transcript_.viewerKey;
     const auto payload = transcript_.videoBytes(message.value("type").toString(), sequence, sdp,
-                                                audioNegotiated_, inputNegotiated_);
+                                                audioNegotiated_, inputNegotiated_, keyboardNegotiated_);
     if (sdp.isEmpty() || !Identity::verify(key, payload, signature) || !video_->setRemoteDescription(sdp))
         return false;
     remoteDescriptionSet_ = true;
@@ -951,7 +963,8 @@ void Session::pollVideo()
         const QString type = role_ == Host ? "offer" : "answer";
         const int sequence = role_ == Host ? 1 : 2;
         auto message = transcript_.message(type);
-        const auto signature = identity_.sign(transcript_.videoBytes(type, sequence, sdp, audioNegotiated_, inputNegotiated_));
+        const auto signature = identity_.sign(transcript_.videoBytes(type, sequence, sdp, audioNegotiated_,
+                                                                      inputNegotiated_, keyboardNegotiated_));
         message.insert("seq", sequence);
         message.insert("sdp", encode(sdp));
         message.insert("signature", encode(signature));
@@ -983,11 +996,18 @@ void Session::pollVideo()
             const auto event = inputStream_.decode(transcript_, packet);
             if (!event || heartbeatDeadline_.hasExpired())
                 continue;
-            if (desktopMouse_) {
-                if (desktopFrameSent_ && !desktopMouse_->receive(*event)) {
+            if (event->isKey() && (!keyboardAllowed() || !DesktopKeyboard::supported(event->value)))
+                continue;
+            if (desktopInput()) {
+                if (!desktopFrameSent_)
+                    continue;
+                const bool mouseOk = event->isKey() || desktopMouse_->receive(*event);
+                const bool keysOk = (!event->isKey() && event->type != InputEvent::ReleaseAll) ||
+                                    desktopKeyboard_->receive(*event);
+                if (!mouseOk || !keysOk) {
                     setControlAllowed(false);
                     if (state_ == Connected)
-                        transition(Connected, tr("本机已停止鼠标控制，请检查本地操作或系统权限。画面仍在共享。"));
+                        transition(Connected, tr("本机已停止键鼠控制，请检查本地操作或系统权限。画面仍在共享。"));
                     return;
                 }
             } else {
@@ -1089,7 +1109,8 @@ void Session::receiveRequest(const QJsonObject &message)
             (socket_->peerAddress().isLoopback() || QNetworkInterface::allAddresses().contains(socket_->peerAddress())))
             controlAllowed_ = false;
         inputNegotiated_ = controlAllowed_;
-        const auto profile = videoProfile(audioNegotiated_, inputNegotiated_);
+        keyboardNegotiated_ = inputNegotiated_ && keyboardNegotiated_;
+        const auto profile = videoProfile(audioNegotiated_, inputNegotiated_, keyboardNegotiated_);
         authorization.insert("video", profile);
         purpose += '/';
         purpose += profile;
@@ -1108,8 +1129,10 @@ void Session::receiveRequest(const QJsonObject &message)
 void Session::receiveAuthorization(const QJsonObject &message)
 {
     const auto profile = message.value("video").toString();
-    const bool audio = profile == AudioVideoProfile || profile == InputAudioVideoProfile;
-    const bool input = profile == InputVideoProfile || profile == InputAudioVideoProfile;
+    const bool keyboard = profile == KeyboardVideoProfile || profile == KeyboardAudioVideoProfile;
+    const bool audio = profile == AudioVideoProfile || profile == InputAudioVideoProfile ||
+                       profile == KeyboardAudioVideoProfile;
+    const bool input = profile == InputVideoProfile || profile == InputAudioVideoProfile || keyboard;
     const bool rtc = profile == VideoProfile || audio || input;
     if ((message.contains("video") && (!rtc || !usesVideo())) || (usesVideo() && message.contains("preview"))) {
         finish(tr("两端视频版本不匹配，请使用同一版本的客户端。"), "close");
@@ -1127,6 +1150,7 @@ void Session::receiveAuthorization(const QJsonObject &message)
     }
     audioNegotiated_ = audio;
     inputNegotiated_ = input;
+    keyboardNegotiated_ = keyboard;
     controlAllowed_ = input;
     if (rtc) {
         previewAvailable_ = true;
@@ -1196,6 +1220,7 @@ void Session::finish(const QString &status, const QString &peerMessage)
     desktopFrameSent_ = false;
     inputReceiver_ = {};
     inputNegotiated_ = false;
+    keyboardNegotiated_ = false;
     phaseTimer_.stop();
     if (role_ == Viewer) {
         discoveryTimer_.stop();
@@ -1239,7 +1264,7 @@ void Session::finish(const QString &status, const QString &peerMessage)
     transcript_ = {};
     expectedHostId_.clear();
     clearPreviewFrame();
-    const QString result = released ? status : status + tr(" 鼠标释放失败，请在本机检查鼠标按键。");
+    const QString result = released ? status : status + tr(" 键鼠释放失败，请在本机检查按键状态。");
     if (role_ == Host && verification_.refreshAfterSession && !renewPassword()) {
         verification_.temporaryKey.clear();
         transition(Idle, result + u' ' + tr("无法生成新的临时验证码。"));

@@ -62,7 +62,7 @@ ApplicationWindow {
             anchors.fill: parent
             anchors.leftMargin: 16
             anchors.rightMargin: 16
-            spacing: 16
+            spacing: 10
             Label {
                 objectName: "controlStatus"
                 text: remoteWindow.session.controlAllowed ? qsTr("控制通道已授权") : qsTr("只读预览")
@@ -72,11 +72,22 @@ ApplicationWindow {
             CheckBox {
                 id: forwardMouse
                 objectName: "forwardMouse"
+                focusPolicy: Qt.TabFocus
                 text: qsTr("转发鼠标")
                 visible: remoteWindow.session.controlAllowed
                 enabled: visible && remoteWindow.active && remoteWindow.visibility !== Window.Minimized
                          && remoteWindow.session.state === Session.Connected && remoteWindow.session.hasPreviewFrame
                 onEnabledChanged: if (!enabled) checked = false
+            }
+            CheckBox {
+                id: forwardKeyboard
+                objectName: "forwardKeyboard"
+                focusPolicy: Qt.TabFocus
+                text: checked ? qsTr("键盘 · Esc 停止") : qsTr("转发键盘")
+                visible: remoteWindow.session.keyboardAllowed
+                enabled: visible && forwardMouse.enabled
+                onEnabledChanged: if (!enabled) checked = false
+                onToggled: if (checked) preview.forceActiveFocus()
             }
             Label {
                 Layout.fillWidth: true
@@ -85,7 +96,7 @@ ApplicationWindow {
                 text: remoteWindow.session.status
             }
             Label {
-                visible: remoteWindow.session.hasPreviewFrame
+                visible: remoteWindow.session.hasPreviewFrame && (!forwardKeyboard.visible || remoteWindow.width >= 650)
                 text: qsTr("%1 × %2").arg(preview.frameSize.width).arg(preview.frameSize.height)
                 color: Theme.muted
             }
@@ -103,6 +114,12 @@ ApplicationWindow {
         fillColor: remoteWindow.color
         visible: remoteWindow.session.hasPreviewFrame
         mouseSession: forwardMouse.enabled && forwardMouse.checked ? remoteWindow.session : null
+        keyboardSession: forwardKeyboard.enabled && forwardKeyboard.checked && activeFocus ? remoteWindow.session : null
+        onActiveFocusChanged: if (!activeFocus) forwardKeyboard.checked = false
+        onStopForwarding: {
+            forwardKeyboard.checked = false
+            forwardMouse.checked = false
+        }
         frame: remoteWindow.session.previewFrame
         onFirstSwapChanged: {
             if (clickToFirstSwapMs >= 0)

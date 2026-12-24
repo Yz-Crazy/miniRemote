@@ -12,9 +12,13 @@ inline constexpr auto VideoProfile = "rtc-vp8-v1";
 inline constexpr auto AudioVideoProfile = "rtc-vp8-opus-v1";
 inline constexpr auto InputVideoProfile = "rtc-vp8-input-v1";
 inline constexpr auto InputAudioVideoProfile = "rtc-vp8-opus-input-v1";
+inline constexpr auto KeyboardVideoProfile = "rtc-vp8-keyboard-mouse-v1";
+inline constexpr auto KeyboardAudioVideoProfile = "rtc-vp8-opus-keyboard-mouse-v1";
 
-inline const char *videoProfile(bool audio, bool input)
+inline const char *videoProfile(bool audio, bool input, bool keyboard = false)
 {
+    if (input && keyboard)
+        return audio ? KeyboardAudioVideoProfile : KeyboardVideoProfile;
     if (input)
         return audio ? InputAudioVideoProfile : InputVideoProfile;
     return audio ? AudioVideoProfile : VideoProfile;
@@ -53,7 +57,7 @@ struct Transcript {
 
     QByteArray bytes(const QByteArray &purpose) const;
     QByteArray videoBytes(const QString &type, int sequence, const QByteArray &sdp, bool audio = false,
-                          bool input = false) const;
+                          bool input = false, bool keyboard = false) const;
     QByteArray passwordProof(const QByteArray &password) const;
     QJsonObject message(const QString &type) const;
     bool matches(const QJsonObject &message) const;

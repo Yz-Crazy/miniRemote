@@ -130,6 +130,35 @@ private slots:
         QCOMPARE(retries, 4);
     }
 
+    void desktopKeyboardTracksOnlyAcceptedKeys()
+    {
+        QCOMPARE(DesktopKeyboard::virtualKey(Qt::Key_W), 87);
+        QCOMPARE(DesktopKeyboard::virtualKey(Qt::Key_Shift), 16);
+        QCOMPARE(DesktopKeyboard::virtualKey(Qt::Key_Left), 37);
+        QCOMPARE(DesktopKeyboard::virtualKey(Qt::Key_Escape), 0);
+        QList<int> sent;
+        bool blocked = true;
+        {
+            DesktopKeyboard keyboard([&](qint16 key, bool down) {
+                sent.append(down ? key : -key);
+                return key != 65 && (down || key != 87 || !blocked);
+            });
+            QVERIFY(!keyboard.receive({InputEvent::KeyDown, 27}));
+            QVERIFY(!keyboard.receive({InputEvent::KeyDown, 0x5b}));
+            QVERIFY(keyboard.receive({InputEvent::KeyUp, 87}));
+            QVERIFY(sent.isEmpty());
+            QVERIFY(keyboard.receive({InputEvent::KeyDown, 16}));
+            QVERIFY(keyboard.receive({InputEvent::KeyDown, 87}));
+            QVERIFY(keyboard.receive({InputEvent::KeyDown, 87}));
+            QVERIFY(!keyboard.receive({InputEvent::KeyDown, 65}));
+            QVERIFY(!keyboard.receive({InputEvent::ReleaseAll}));
+            QCOMPARE(sent, QList<int>({16, 87, 65, -87, -87, -87, -16}));
+            QVERIFY(keyboard.hasHeldKeys());
+            blocked = false;
+        }
+        QCOMPARE(sent, QList<int>({16, 87, 65, -87, -87, -87, -16, -87}));
+    }
+
     void desktopMouseLoopbackIsReadOnly()
     {
         QTemporaryDir data;
@@ -138,12 +167,13 @@ private slots:
         Session host(Session::Host, data.filePath("host"));
         Session viewer(Session::Viewer, data.filePath("viewer"));
         const auto send = [&](const InputEvent &, bool, unsigned) { ++calls; return true; };
-        QVERIFY(!host.setDesktopMouse(send));
+        const auto key = [&](qint16, bool) { ++calls; return true; };
+        QVERIFY(!host.setDesktopInput(send, key));
         host.setVideoFactory(TestPeer::create);
         viewer.setVideoFactory(TestPeer::create);
-        QVERIFY(!viewer.setDesktopMouse(send));
-        QVERIFY(host.setDesktopMouse(send));
-        QVERIFY(!host.setDesktopMouse(send));
+        QVERIFY(!viewer.setDesktopInput(send, key));
+        QVERIFY(host.setDesktopInput(send, key));
+        QVERIFY(!host.setDesktopInput(send, key));
         QVERIFY(!host.setInputReceiver([](const InputEvent &) {}));
         QVERIFY(!host.controlAllowed());
         PreviewSource source(host, [] {
@@ -151,7 +181,8 @@ private slots:
             frame.fill(Qt::blue);
             return frame;
         });
-        host.setControlAllowed(true);
+        host.grantControl(true);
+        QVERIFY(host.keyboardAllowed());
         QVERIFY(host.controlAllowed());
         QVERIFY2(host.startListening(0), qPrintable(host.status()));
         viewer.connectTo(host.deviceId(), host.temporaryPassword());
@@ -159,6 +190,7 @@ private slots:
         QVERIFY(!host.controlAllowed());
         QVERIFY(!viewer.controlAllowed());
         QVERIFY(!viewer.sendInput({InputEvent::ButtonDown, 1}));
+        QVERIFY(!viewer.sendInput({InputEvent::KeyDown, 65}));
         host.stopListening();
         QTRY_COMPARE(viewer.state(), Session::Idle);
         QCOMPARE(calls, 0);
@@ -200,7 +232,7 @@ private slots:
         QVERIFY(!host.controlAllowed());
         viewer.setControlAllowed(true);
         QVERIFY(!viewer.controlAllowed());
-        host.setControlAllowed(true);
+        host.grantControl(true);
         QVERIFY(host.controlAllowed());
         QVERIFY(host.startListening(0));
         QVERIFY(!host.setInputReceiver({}));
@@ -210,6 +242,8 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(viewer.hasPreviewFrame() || viewer.state() == Session::Idle, 15000);
         QVERIFY2(viewer.hasPreviewFrame(), qPrintable(host.status() + " / " + viewer.status()));
         QVERIFY(viewer.controlAllowed());
+        QVERIFY(viewer.keyboardAllowed());
+        QVERIFY(!viewer.sendInput({InputEvent::KeyDown, 27}));
         QVERIFY(!host.sendInput(move));
         QVERIFY(viewer.sendInput(move));
         QTRY_COMPARE(received.size(), 1);
@@ -231,6 +265,7 @@ private slots:
             host.setControlAllowed(true);
             QVERIFY(!host.controlAllowed());
             QTRY_VERIFY(!viewer.controlAllowed());
+            QVERIFY(!viewer.keyboardAllowed());
             QCOMPARE(viewer.state(), Session::Connected);
             QVERIFY(!viewer.sendInput(down));
             blue = false;
@@ -248,6 +283,7 @@ private slots:
         viewer.connectTo(host.deviceId(), host.temporaryPassword());
         QTRY_VERIFY_WITH_TIMEOUT(viewer.hasPreviewFrame(), 15000);
         QVERIFY(!viewer.controlAllowed());
+        QVERIFY(!viewer.keyboardAllowed());
         QVERIFY(!viewer.sendInput(down));
         host.stopListening();
         QTRY_COMPARE(viewer.state(), Session::Idle);
@@ -265,7 +301,7 @@ private slots:
         viewer.setVideoFactory(TestPeer::create);
         host.enablePreview();
         QVERIFY(host.setInputReceiver([&](const InputEvent &event) { received.append(event); }));
-        host.setControlAllowed(true);
+        host.grantControl(true);
         QVERIFY(host.startListening(0));
         viewer.connectTo(host.deviceId(), host.temporaryPassword());
         QTRY_VERIFY(host.previewRequested());
@@ -389,7 +425,8 @@ private slots:
         QVERIFY(!host.shareSystemAudio());
         host.setShareSystemAudio(true);
         QVERIFY(host.setInputReceiver([&](const InputEvent &event) { events.append(event); }));
-        host.setControlAllowed(input);
+        if (input)
+            host.grantControl(true);
         QVERIFY(host.startListening(0));
         host.setShareSystemAudio(false);
         QVERIFY(host.shareSystemAudio());
@@ -546,6 +583,11 @@ private slots:
         QVERIFY(valid("offer", 1, sdp));
         QVERIFY(!Identity::verify(identity.publicKey, transcript.videoBytes("offer", 1, sdp, true), signature));
         QVERIFY(!Identity::verify(identity.publicKey, transcript.videoBytes("offer", 1, sdp, false, true), signature));
+        for (const bool audio : {false, true}) {
+            const auto mouseOnly = transcript.videoBytes("offer", 1, sdp, audio, true);
+            const auto keyboard = transcript.videoBytes("offer", 1, sdp, audio, true, true);
+            QVERIFY(!Identity::verify(identity.publicKey, keyboard, identity.sign(mouseOnly)));
+        }
         QVERIFY(!valid("answer", 1, sdp));
         QVERIFY(!valid("offer", 2, sdp));
         QVERIFY(!valid("offer", 1, sdp + " "));

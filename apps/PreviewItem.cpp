@@ -40,7 +40,7 @@ void PreviewItem::setFrame(const QImage &frame)
     if (frame.cacheKey() == frame_.cacheKey())
         return;
     if (frame.size() != frame_.size())
-        releaseMouseInput();
+        releaseInput();
     frame_ = frame;
     update();
     emit frameChanged();
@@ -61,7 +61,8 @@ void PreviewItem::setMouseSession(remote::Session *session)
 {
     if (session == mouseSession_)
         return;
-    releaseMouseInput();
+    if (mouseSession_)
+        releaseInput();
     mouseSession_ = session;
     setAcceptHoverEvents(session != nullptr);
     setAcceptedMouseButtons(session ? Qt::LeftButton | Qt::RightButton | Qt::MiddleButton |
@@ -69,17 +70,70 @@ void PreviewItem::setMouseSession(remote::Session *session)
     emit mouseSessionChanged();
 }
 
-void PreviewItem::releaseMouseInput()
+void PreviewItem::setKeyboardSession(remote::Session *session)
+{
+    if (session == keyboardSession_)
+        return;
+    if (keyboardSession_)
+        releaseInput();
+    keyboardSession_ = session;
+    emit keyboardSessionChanged();
+}
+
+void PreviewItem::forwardKey(QKeyEvent *event, bool down)
+{
+    if (!keyboardSession_ || !hasActiveFocus() || frame_.isNull()) {
+        event->ignore();
+        return;
+    }
+    event->accept();
+    if (event->isAutoRepeat())
+        return;
+    if (event->key() == Qt::Key_Escape) {
+        if (down)
+            emit stopForwarding();
+        return;
+    }
+    auto key = remote::DesktopKeyboard::virtualKey(event->key());
+#ifdef Q_OS_WIN
+    const auto native = event->nativeVirtualKey();
+    if (native <= 255 && remote::DesktopKeyboard::supported(qint16(native)))
+        key = qint16(native);
+#endif
+    if (!key || heldKeys_.contains(key) == down)
+        return;
+    if (down && (event->modifiers() & (Qt::AltModifier | Qt::MetaModifier)))
+        return;
+    if (!keyboardSession_->sendInput({down ? InputEvent::KeyDown : InputEvent::KeyUp, key}))
+        return;
+    if (down)
+        heldKeys_.insert(key);
+    else
+        heldKeys_.remove(key);
+}
+
+void PreviewItem::keyPressEvent(QKeyEvent *event)
+{
+    forwardKey(event, true);
+}
+
+void PreviewItem::keyReleaseEvent(QKeyEvent *event)
+{
+    forwardKey(event, false);
+}
+
+void PreviewItem::releaseInput()
 {
     const bool grabbed = heldButtons_ && window() && window()->mouseGrabberItem() == this;
     heldButtons_ = {};
     if (grabbed)
         ungrabMouse();
-    if (!forwardedMouse_)
+    if (!forwardedMouse_ && heldKeys_.isEmpty())
         return;
+    heldKeys_.clear();
     forwardedMouse_ = false;
-    if (mouseSession_)
-        mouseSession_->sendInput({InputEvent::ReleaseAll});
+    if (auto *session = mouseSession_ ? mouseSession_.data() : keyboardSession_.data())
+        session->sendInput({InputEvent::ReleaseAll});
 }
 
 bool PreviewItem::forwardMouse(QPointF position, InputEvent::Type type, qint16 value)
@@ -130,13 +184,13 @@ void PreviewItem::mouseReleaseEvent(QMouseEvent *event)
         return;
     heldButtons_.setFlag(event->button(), false);
     if (!forwardMouse(event->position(), InputEvent::ButtonUp, buttonCode(event->button())))
-        releaseMouseInput();
+        releaseInput();
 }
 
 void PreviewItem::mouseUngrabEvent()
 {
     if (heldButtons_)
-        releaseMouseInput();
+        releaseInput();
 }
 
 void PreviewItem::wheelEvent(QWheelEvent *event)

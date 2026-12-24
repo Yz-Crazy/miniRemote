@@ -6,12 +6,14 @@
 #include <QImage>
 #include <QPointer>
 #include <QQuickPaintedItem>
+#include <QSet>
 
 class PreviewItem : public QQuickPaintedItem {
     Q_OBJECT
     Q_PROPERTY(QImage frame READ frame WRITE setFrame NOTIFY frameChanged)
     Q_PROPERTY(QSize frameSize READ frameSize NOTIFY frameChanged)
     Q_PROPERTY(remote::Session *mouseSession READ mouseSession WRITE setMouseSession NOTIFY mouseSessionChanged)
+    Q_PROPERTY(remote::Session *keyboardSession READ keyboardSession WRITE setKeyboardSession NOTIFY keyboardSessionChanged)
     Q_PROPERTY(qint64 clickToFirstSwapMs READ clickToFirstSwapMs NOTIFY firstSwapChanged)
 
 public:
@@ -24,14 +26,20 @@ public:
     void setFrame(const QImage &frame);
     remote::Session *mouseSession() const { return mouseSession_; }
     void setMouseSession(remote::Session *session);
+    remote::Session *keyboardSession() const { return keyboardSession_; }
+    void setKeyboardSession(remote::Session *session);
     void paint(QPainter *painter) override;
 
 signals:
     void frameChanged();
     void firstSwapChanged();
     void mouseSessionChanged();
+    void keyboardSessionChanged();
+    void stopForwarding();
 
 protected:
+    void keyPressEvent(QKeyEvent *event) override;
+    void keyReleaseEvent(QKeyEvent *event) override;
     void hoverMoveEvent(QHoverEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
@@ -43,7 +51,10 @@ protected:
 private:
     QRectF frameRect() const;
     bool forwardMouse(QPointF position, remote::InputEvent::Type type, qint16 value = 0);
-    void releaseMouseInput();
+    void releaseInput();
+    void forwardKey(QKeyEvent *event, bool down);
+    QPointer<remote::Session> keyboardSession_;
+    QSet<qint16> heldKeys_;
     QPointer<remote::Session> mouseSession_;
     Qt::MouseButtons heldButtons_;
     bool forwardedMouse_ = false;

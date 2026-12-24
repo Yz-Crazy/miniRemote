@@ -14,8 +14,10 @@ ApplicationWindow {
     minimumWidth: 490
     minimumHeight: session.controlSupported ? 620 : 570
     visible: true
-    title: session.desktopMouse && session.controlAllowed && session.previewRequested
-           ? qsTr("miniRemote · 远程鼠标已授权 · 按住 Esc 撤销") : qsTr("miniRemote · 被控端")
+    title: session.desktopInput && session.controlAllowed && session.previewRequested
+           ? (session.keyboardAllowed ? qsTr("miniRemote · 键鼠已授权 · 按住 Esc 撤销")
+                                      : qsTr("miniRemote · 鼠标已授权 · 按住 Esc 撤销"))
+           : qsTr("miniRemote · 被控端")
     color: Theme.background
     palette.windowText: Theme.text
     palette.text: Theme.text
@@ -34,13 +36,25 @@ ApplicationWindow {
         anchors.centerIn: parent
         width: Math.min(window.width - 48, 410)
         modal: true
-        title: qsTr("允许远程操作本机鼠标？")
+        title: window.session.desktopInput ? qsTr("允许下次连接操作本机？") : qsTr("授权测试画面交互")
         standardButtons: Dialog.Cancel | Dialog.Ok
-        onAccepted: window.session.controlAllowed = true
-        Label {
-            width: parent.width
-            wrapMode: Text.Wrap
-            text: qsTr("下一台通过验证的其他设备可以在主屏移动、点击、拖动和滚动鼠标。仅向可信人员提供验证码。按住本机 Esc 或点击「撤销授权」可停止控制。同机连接保持只读。")
+        onAboutToShow: allowKeyboard.checked = false
+        onAccepted: window.session.grantControl(allowKeyboard.checked)
+        ColumnLayout {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: window.session.desktopInput
+                      ? qsTr("下一台通过验证的其他设备可以操作主屏鼠标。仅向可信人员提供验证码。按住本机 Esc 或点击「撤销授权」可停止控制。同机连接保持只读。")
+                      : qsTr("仅在测试图中显示鼠标位置和按键数量，不操作本机桌面。")
+            }
+            CheckBox {
+                id: allowKeyboard
+                objectName: "allowKeyboard"
+                text: window.session.desktopInput ? qsTr("同时允许键盘输入到前台应用") : qsTr("同时测试键盘")
+            }
         }
     }
 
@@ -195,7 +209,7 @@ ApplicationWindow {
                     columns: 2
                     Label {
                         visible: window.session.controlSupported
-                        text: window.session.desktopMouse ? qsTr("桌面鼠标") : qsTr("控制通道")
+                        text: window.session.desktopInput ? qsTr("桌面控制") : qsTr("控制通道")
                         color: Theme.text
                     }
                     RowLayout {
@@ -209,10 +223,8 @@ ApplicationWindow {
                             onClicked: {
                                 if (window.session.controlAllowed)
                                     window.session.controlAllowed = false
-                                else if (window.session.desktopMouse)
-                                    mouseConsent.open()
                                 else
-                                    window.session.controlAllowed = true
+                                    mouseConsent.open()
                             }
                         }
                         Label {
@@ -220,8 +232,9 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
                             color: window.session.controlAllowed ? Theme.accent : Theme.muted
-                            text: window.session.controlAllowed && window.session.desktopMouse
-                                  ? (window.session.previewRequested ? qsTr("已授权，按住 Esc 撤销") : qsTr("仅授权下次异机连接"))
+                            text: window.session.controlAllowed && window.session.desktopInput
+                                  ? (window.session.keyboardAllowed ? qsTr("键鼠已授权") : qsTr("仅鼠标已授权"))
+                                    + (window.session.previewRequested ? qsTr("，按住 Esc 撤销") : qsTr("，仅限一次"))
                                   : window.session.controlAllowed ? qsTr("仅测试图，不操作桌面")
                                   : window.session.listening ? qsTr("只读，关闭协助后可授权")
                                   : qsTr("只读预览")

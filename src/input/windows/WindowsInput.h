@@ -4,6 +4,6 @@ namespace remote {
 
 class Session;
 
-void installWindowsMouse(Session &session);
+void installWindowsInput(Session &session);
 
 }

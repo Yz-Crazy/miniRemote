@@ -102,7 +102,12 @@ private slots:
             }
             if (launch == 0) {
                 QVERIFY(QMetaObject::invokeMethod(permission, "click"));
+                auto *consent = window->findChild<QObject *>("mouseConsent");
+                QVERIFY(consent);
+                QTRY_VERIFY(consent->property("visible").toBool());
+                QVERIFY(QMetaObject::invokeMethod(consent, "accept"));
                 QVERIFY(host.controlAllowed());
+                QVERIFY(!host.keyboardAllowed());
                 QCOMPARE(permission->property("text").toString(), QStringLiteral("撤销授权"));
             }
             QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
@@ -142,7 +147,8 @@ private slots:
         Session host(Session::Host, data.filePath("host"));
         host.setVideoFactory(test::TestPeer::create);
         host.enablePreview();
-        QVERIFY(host.setDesktopMouse([](const InputEvent &, bool, unsigned) { return false; }));
+        QVERIFY(host.setDesktopInput([](const InputEvent &, bool, unsigned) { return false; },
+                                     [](qint16, bool) { return false; }));
         QQmlApplicationEngine engine;
         engine.setInitialProperties({{"session", QVariant::fromValue(&host)}, {"monospaceFamily", "Monospace"},
                                      {"previewDescription", QStringLiteral("主屏幕")}});
@@ -151,19 +157,26 @@ private slots:
         auto *window = engine.rootObjects().first();
         auto *permission = window->findChild<QQuickItem *>("controlPermissionButton");
         auto *dialog = window->findChild<QObject *>("mouseConsent");
-        QVERIFY(permission && dialog);
+        auto *keyboard = window->findChild<QQuickItem *>("allowKeyboard");
+        QVERIFY(permission && dialog && keyboard);
         QVERIFY(QMetaObject::invokeMethod(permission, "click"));
         QTRY_VERIFY(dialog->property("visible").toBool());
         QVERIFY(!host.controlAllowed());
+        QVERIFY(!keyboard->property("checked").toBool());
+        QVERIFY(QMetaObject::invokeMethod(keyboard, "click"));
         QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
         QTRY_VERIFY(!dialog->property("visible").toBool());
         QVERIFY(!host.controlAllowed());
         QVERIFY(QMetaObject::invokeMethod(permission, "click"));
         QTRY_VERIFY(dialog->property("visible").toBool());
+        QVERIFY(!keyboard->property("checked").toBool());
+        QVERIFY(QMetaObject::invokeMethod(keyboard, "click"));
         QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
         QTRY_VERIFY(host.controlAllowed());
+        QVERIFY(host.keyboardAllowed());
         QVERIFY(QMetaObject::invokeMethod(permission, "click"));
         QVERIFY(!host.controlAllowed());
+        QVERIFY(!host.keyboardAllowed());
     }
 
     void mouseForwarding()
@@ -200,6 +213,10 @@ private slots:
         window->resize(640, 480);
         window->requestActivate();
         QTRY_VERIFY(window->isExposed() && window->isActive() && toggle->isEnabled());
+        QVERIFY(!viewer.keyboardAllowed());
+        QVERIFY(!viewer.sendInput({InputEvent::KeyDown, 65}));
+        host.grantControl(true);
+        QVERIFY(!host.keyboardAllowed());
         QTRY_COMPARE(preview->width(), 640.);
         const auto center = preview->mapToScene(preview->boundingRect().center()).toPoint();
         const auto bar = preview->mapToScene(QPointF(100, 5)).toPoint();
@@ -283,6 +300,101 @@ private slots:
         QTRY_COMPARE(host.state(), Session::Idle);
     }
 
+    void keyboardNeedsFocusAndReleasesOnExit()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        QList<InputEvent> events;
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(test::TestPeer::create);
+        viewer.setVideoFactory(test::TestPeer::create);
+        PreviewSource source(host, [] {
+            QImage frame(320, 180, QImage::Format_RGB32);
+            frame.fill(Qt::blue);
+            return frame;
+        });
+        QVERIFY(host.setInputReceiver([&](const InputEvent &event) { events.append(event); }));
+        host.grantControl(true);
+        QVERIFY2(host.startListening(0), qPrintable(host.status()));
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)}, {"monospaceFamily", "Monospace"}});
+        engine.load(QUrl("qrc:/viewer/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *mainWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(mainWindow);
+        auto *window = mainWindow->findChild<QQuickWindow *>("sessionWindow");
+        QVERIFY(window);
+        auto *preview = window->findChild<PreviewItem *>();
+        auto *toggle = window->findChild<QQuickItem *>("forwardKeyboard");
+        QVERIFY(preview && toggle);
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY(viewer.hasPreviewFrame());
+        window->requestActivate();
+        QTRY_VERIFY(window->isActive() && toggle->isEnabled());
+        QVERIFY(!preview->keyboardSession());
+        QTest::keyClick(window, Qt::Key_A);
+        const auto click = [window](QQuickItem *item) {
+            QTest::mouseClick(window, Qt::LeftButton, {}, item->mapToScene(item->boundingRect().center()).toPoint());
+        };
+        auto *mouse = window->findChild<QQuickItem *>("forwardMouse");
+        QVERIFY(mouse);
+        click(toggle);
+        QTRY_COMPARE(preview->keyboardSession(), &viewer);
+        click(mouse);
+        QTRY_COMPARE(preview->mouseSession(), &viewer);
+        QCOMPARE(preview->keyboardSession(), &viewer);
+        QTest::keyPress(window, Qt::Key_Shift);
+        QTest::keyPress(window, Qt::Key_W);
+        QTRY_COMPARE(events.size(), 2);
+        click(toggle);
+        QTRY_VERIFY(!preview->keyboardSession());
+        QTRY_COMPARE(events.size(), 3);
+        QCOMPARE(events.last().type, InputEvent::ReleaseAll);
+        QTest::keyRelease(window, Qt::Key_W);
+        QTest::keyRelease(window, Qt::Key_Shift);
+        events.clear();
+        QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+        QTRY_COMPARE(preview->keyboardSession(), &viewer);
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyPress(window, Qt::Key_W);
+        QKeyEvent repeat(QEvent::KeyPress, Qt::Key_W, {}, QString{}, true);
+        QCoreApplication::sendEvent(window, &repeat);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(events.size(), 4);
+        const QList<InputEvent> expected{{InputEvent::KeyDown, 37}, {InputEvent::KeyUp, 37},
+                                        {InputEvent::KeyDown, 87}, {InputEvent::ReleaseAll}};
+        QVERIFY(events == expected);
+        QVERIFY(!preview->keyboardSession());
+        QVERIFY(!preview->mouseSession());
+        QTest::keyRelease(window, Qt::Key_W);
+        QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+        QTRY_COMPARE(preview->keyboardSession(), &viewer);
+        QTest::keyPress(window, Qt::Key_Shift);
+        QTRY_COMPARE(events.size(), 5);
+        QCOMPARE(events.last().value, 16);
+        mainWindow->requestActivate();
+        QTRY_VERIFY(!window->isActive());
+        QTRY_COMPARE(events.size(), 6);
+        QCOMPARE(events.last().type, InputEvent::ReleaseAll);
+        QTest::keyRelease(mainWindow, Qt::Key_Shift);
+        window->requestActivate();
+        QTRY_VERIFY(toggle->isEnabled());
+        QVERIFY(!toggle->property("checked").toBool());
+        QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+        QTRY_COMPARE(preview->keyboardSession(), &viewer);
+        QTest::keyPress(window, Qt::Key_A);
+        QTRY_COMPARE(events.size(), 7);
+        host.setControlAllowed(false);
+        QTRY_VERIFY(!viewer.keyboardAllowed() && !preview->keyboardSession());
+        QTest::keyRelease(window, Qt::Key_A);
+        QCOMPARE(events.size(), 8);
+        QCOMPARE(events.last().type, InputEvent::ReleaseAll);
+        QCOMPARE(viewer.state(), Session::Connected);
+        viewer.disconnectPeer();
+        QTRY_COMPARE(host.state(), Session::Idle);
+    }
+
     void testPictureReflectsAuthorizedMouse()
     {
         QTemporaryDir data;
@@ -295,7 +407,7 @@ private slots:
         PreviewSource source(host, PreviewSource::forHost(host, true, description));
         const auto marker = [&] { return viewer.previewFrame().pixelColor(320, 90); };
         for (int attempt = 0; attempt < 2; ++attempt) {
-            host.setControlAllowed(true);
+            host.grantControl(attempt == 1);
             QVERIFY2(host.startListening(0), qPrintable(host.status()));
             viewer.connectTo(host.deviceId(), host.temporaryPassword());
             QTRY_VERIFY(viewer.hasPreviewFrame());
@@ -304,6 +416,14 @@ private slots:
             QTRY_COMPARE(marker(), QColor(Qt::cyan));
             QVERIFY(viewer.sendInput({InputEvent::ButtonDown, 1, 32768, 16384}));
             QTRY_COMPARE(marker(), QColor(Qt::yellow));
+            if (attempt == 1) {
+                const auto indicator = [&] { return viewer.previewFrame().pixelColor(40, 98); };
+                const auto original = indicator();
+                QVERIFY(viewer.sendInput({InputEvent::KeyDown, 87}));
+                QTRY_COMPARE(indicator(), QColor(Qt::green));
+                QVERIFY(viewer.sendInput({InputEvent::KeyUp, 87}));
+                QTRY_COMPARE(indicator(), original);
+            }
             host.setControlAllowed(false);
             QTRY_COMPARE(marker(), background);
             host.stopListening();

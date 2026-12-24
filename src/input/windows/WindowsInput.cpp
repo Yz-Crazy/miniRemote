@@ -1,4 +1,4 @@
-#include "WindowsMouse.h"
+#include "WindowsInput.h"
 
 #include "session/Session.h"
 
@@ -26,6 +26,21 @@ constexpr std::array<Button, 5> Buttons{{
 bool pressed(int key)
 {
     return (GetAsyncKeyState(key) & 0x8000) != 0;
+}
+
+bool sendKey(qint16 key, bool down)
+{
+    if (down && (pressed(VK_ESCAPE) || pressed(key) || pressed(VK_LWIN) || pressed(VK_RWIN) ||
+                 pressed(VK_MENU)))
+        return false;
+    INPUT input{};
+    input.type = INPUT_KEYBOARD;
+    input.ki.wVk = WORD(key);
+    if (!down)
+        input.ki.dwFlags = KEYEVENTF_KEYUP;
+    if ((key >= VK_PRIOR && key <= VK_DOWN) || key == VK_INSERT || key == VK_DELETE)
+        input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+    return SendInput(1, &input, int(sizeof(input))) == 1;
 }
 
 bool sendMouse(const InputEvent &event, bool position, unsigned held)
@@ -66,9 +81,9 @@ bool sendMouse(const InputEvent &event, bool position, unsigned held)
 
 }
 
-void installWindowsMouse(Session &session)
+void installWindowsInput(Session &session)
 {
-    if (!session.setDesktopMouse(sendMouse))
+    if (!session.setDesktopInput(sendMouse, sendKey))
         return;
     auto *cancel = new QTimer(&session);
     cancel->setInterval(20);

@@ -21,6 +21,8 @@ find_package(OpenSSL 3.6.0 REQUIRED COMPONENTS Crypto)
 qt_standard_project_setup(REQUIRES 6.8)
 
 add_library(remote-session STATIC
+    src/input/DesktopKeyboard.cpp
+    src/input/DesktopKeyboard.h
     src/input/DesktopMouse.cpp
     src/input/DesktopMouse.h
     src/input/InputStream.cpp
@@ -209,8 +211,8 @@ if(WIN32 AND MINIREMOTE_M0_RTC_DIR)
     set_target_properties(miniremote-m0-rtc PROPERTIES IMPORTED_IMPLIB "${rtc_implib}")
     set(rtc_peer_probe "${MINIREMOTE_M0_RTC_DIR}/remote-m0-h264-peer-probe.exe")
     target_sources(remote-session PRIVATE
-        src/input/windows/WindowsMouse.cpp
-        src/input/windows/WindowsMouse.h
+        src/input/windows/WindowsInput.cpp
+        src/input/windows/WindowsInput.h
         src/media/windows/DxgiCapture.cpp
         src/media/windows/DxgiDesktop.cpp
         src/media/windows/DxgiDesktop.h

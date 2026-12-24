@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Identity.h"
+#include "input/DesktopKeyboard.h"
 #include "input/DesktopMouse.h"
 #include "rtc/VideoPeer.h"
 #include "signaling/Protocol.h"
@@ -41,7 +42,8 @@ class Session : public QObject {
     Q_PROPERTY(bool previewAvailable READ previewAvailable NOTIFY changed)
     Q_PROPERTY(bool previewRequested READ previewRequested NOTIFY changed)
     Q_PROPERTY(bool controlSupported READ controlSupported NOTIFY changed)
-    Q_PROPERTY(bool desktopMouse READ desktopMouse CONSTANT)
+    Q_PROPERTY(bool desktopInput READ desktopInput CONSTANT)
+    Q_PROPERTY(bool keyboardAllowed READ keyboardAllowed NOTIFY changed)
     Q_PROPERTY(bool controlAllowed READ controlAllowed WRITE setControlAllowed NOTIFY changed)
     Q_PROPERTY(bool audioSupported READ audioSupported NOTIFY changed)
     Q_PROPERTY(bool shareSystemAudio READ shareSystemAudio WRITE setShareSystemAudio NOTIFY changed)
@@ -84,10 +86,12 @@ public:
     void setVideoFactory(VideoPeer::Factory factory);
     using InputReceiver = std::function<void(const InputEvent &)>;
     bool setInputReceiver(InputReceiver receiver);
-    bool setDesktopMouse(DesktopMouse::Send send);
-    bool desktopMouse() const { return desktopMouse_.has_value(); }
+    bool setDesktopInput(DesktopMouse::Send mouse, DesktopKeyboard::Send keyboard);
+    bool desktopInput() const { return desktopMouse_.has_value(); }
     bool controlSupported() const { return role_ == Host && usesVideo() && previewEnabled_; }
     bool controlAllowed() const { return controlAllowed_; }
+    bool keyboardAllowed() const { return controlAllowed_ && keyboardNegotiated_; }
+    Q_INVOKABLE void grantControl(bool keyboard);
     void setControlAllowed(bool allowed);
     bool sendInput(const InputEvent &event);
     using AudioDriver = std::function<QString(VideoPeer &, const QHostAddress &, const std::function<bool()> &)>;
@@ -179,10 +183,12 @@ private:
     std::unique_ptr<VideoPeer> video_;
     InputReceiver inputReceiver_;
     std::optional<DesktopMouse> desktopMouse_;
+    std::optional<DesktopKeyboard> desktopKeyboard_;
     bool desktopFrameSent_ = false;
     InputStream inputStream_;
     bool controlAllowed_ = false;
     bool inputNegotiated_ = false;
+    bool keyboardNegotiated_ = false;
     AudioDriver audioDriver_;
     bool shareSystemAudio_ = false;
     bool audioNegotiated_ = false;

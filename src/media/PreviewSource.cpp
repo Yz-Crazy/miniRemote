@@ -10,6 +10,7 @@
 #include <QGuiApplication>
 #include <QPainter>
 #include <QScreen>
+#include <QSet>
 
 #include <memory>
 #include <utility>
@@ -23,6 +24,7 @@ struct TestPointer {
     bool visible = false;
     int buttons = 0;
     int wheel = 0;
+    QSet<qint16> heldKeys;
 
     void receive(const InputEvent &event)
     {
@@ -30,6 +32,8 @@ struct TestPointer {
         case InputEvent::ReleaseAll:
             *this = {};
             return;
+        case InputEvent::KeyDown: heldKeys.insert(event.value); return;
+        case InputEvent::KeyUp: heldKeys.remove(event.value); return;
         case InputEvent::ButtonDown: buttons |= 1 << (event.value - 1); break;
         case InputEvent::ButtonUp: buttons &= ~(1 << (event.value - 1)); break;
         case InputEvent::Wheel: wheel = event.value; break;
@@ -42,6 +46,10 @@ struct TestPointer {
 
     void draw(QPainter &painter, const QRect &area) const
     {
+        if (!heldKeys.isEmpty()) {
+            painter.fillRect(32, 90, 16, 16, Qt::green);
+            painter.drawText(60, 106, QString("keys held: %1").arg(heldKeys.size()));
+        }
         if (!visible)
             return;
         const QPoint center(qRound(position.x() * (area.width() - 1) / 65535.),

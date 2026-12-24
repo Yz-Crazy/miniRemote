@@ -55,9 +55,10 @@ QByteArray Transcript::bytes(const QByteArray &purpose) const
     return result;
 }
 
-QByteArray Transcript::videoBytes(const QString &type, int sequence, const QByteArray &sdp, bool audio, bool input) const
+QByteArray Transcript::videoBytes(const QString &type, int sequence, const QByteArray &sdp, bool audio, bool input,
+                                  bool keyboard) const
 {
-    QByteArray data = bytes(videoProfile(audio, input));
+    QByteArray data = bytes(videoProfile(audio, input, keyboard));
     QDataStream stream(&data, QIODevice::Append);
     stream.setVersion(QDataStream::Qt_6_0);
     stream << type.toLatin1() << qint32(sequence) << sdp;
