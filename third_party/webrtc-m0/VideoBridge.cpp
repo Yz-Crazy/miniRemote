@@ -1,5 +1,6 @@
 #include "VideoBridge.h"
 
+#include "InputChannel.h"
 #include "SystemAudio.h"
 #include "VideoSource.h"
 #include "api/audio_codecs/opus_audio_decoder_factory.h"
@@ -61,24 +62,37 @@ private:
     const webrtc::IPAddress address;
 };
 
-bool allowed(const webrtc::SessionDescriptionInterface &description, const webrtc::IPAddress &address, bool audio)
+bool allowed(const webrtc::SessionDescriptionInterface &description, const webrtc::IPAddress &address,
+             bool audio, bool input)
 {
     const auto &contents = description.description()->contents();
-    if (contents.size() != (audio ? 2u : 1u) || contents.front().rejected)
+    if (contents.size() != 1u + unsigned(audio) + unsigned(input) || contents.front().rejected)
         return false;
     const auto *video = contents.front().media_description()->as_video();
     const auto direction = description.GetType() == webrtc::SdpType::kOffer
         ? webrtc::RtpTransceiverDirection::kSendOnly : webrtc::RtpTransceiverDirection::kRecvOnly;
     if (!video || video->direction() != direction)
         return false;
-    if (audio) {
-        const auto *sound = contents.back().media_description()->as_audio();
+    if (audio || input) {
         const auto *bundle = description.description()->GetGroupByName("BUNDLE");
-        const auto *extra = description.candidates(1);
-        if (contents.back().rejected || !sound || sound->direction() != direction ||
-            !video->rtcp_mux() || !sound->rtcp_mux() || !bundle || bundle->content_names().size() != 2 ||
-            bundle->content_names().front() != contents.front().mid() ||
-            bundle->content_names().back() != contents.back().mid() || !extra || extra->count() != 0)
+        if (!video->rtcp_mux() || !bundle || bundle->content_names().size() != contents.size())
+            return false;
+        for (size_t index = 0; index < contents.size(); ++index) {
+            if (contents[index].rejected || bundle->content_names()[index] != contents[index].mid())
+                return false;
+            const auto *extra = description.candidates(index);
+            if (index && (!extra || extra->count() != 0))
+                return false;
+        }
+    }
+    if (audio) {
+        const auto *sound = contents[1].media_description()->as_audio();
+        if (!sound || sound->direction() != direction || !sound->rtcp_mux())
+            return false;
+    }
+    if (input) {
+        const auto *data = contents.back().media_description()->as_sctp();
+        if (!data || data->protocol() != "UDP/DTLS/SCTP" || data->port() <= 0 || data->port() > 65535)
             return false;
     }
     const auto *candidates = description.candidates(0);
@@ -90,8 +104,9 @@ bool allowed(const webrtc::SessionDescriptionInterface &description, const webrt
 }
 
 struct Observer final : webrtc::PeerConnectionObserver {
+    bool unexpectedChannel = false;
     void OnSignalingChange(PeerConnectionInterface::SignalingState) override {}
-    void OnDataChannel(scoped_refptr<webrtc::DataChannelInterface>) override {}
+    void OnDataChannel(scoped_refptr<webrtc::DataChannelInterface>) override { unexpectedChannel = true; }
     void OnIceGatheringChange(PeerConnectionInterface::IceGatheringState) override {}
     void OnIceCandidate(const webrtc::IceCandidate *) override {}
 };
@@ -118,8 +133,8 @@ private:
 }
 
 struct RemoteVideo {
-    RemoteVideo(bool host, uint32_t local, uint32_t remote, bool audio)
-        : sending(host), localIp(local), peerIp(remote), withAudio(audio) {}
+    RemoteVideo(bool host, uint32_t local, uint32_t remote, bool audio, bool input)
+        : sending(host), localIp(local), peerIp(remote), withAudio(audio), withInput(input) {}
 
     bool initialize()
     {
@@ -147,6 +162,8 @@ struct RemoteVideo {
         if (!result.ok())
             return false;
         peer = result.MoveValue();
+        if (withInput && (!control.open(*peer, sending) || !motion.open(*peer, sending)))
+            return false;
         if (sending) {
             source = webrtc::make_ref_counted<miniremote::Source>();
             const auto track = factory->CreateVideoTrack(source, "desktop");
@@ -168,6 +185,8 @@ struct RemoteVideo {
 
     void close()
     {
+        control.close();
+        motion.close();
         if (incoming)
             incoming->RemoveSink(&sink);
         incoming = nullptr;
@@ -187,7 +206,7 @@ struct RemoteVideo {
             return false;
         auto description = webrtc::CreateSessionDescription(
             sending ? webrtc::SdpType::kAnswer : webrtc::SdpType::kOffer, sdp);
-        if (!description || !allowed(*description, peerIp, withAudio))
+        if (!description || !allowed(*description, peerIp, withAudio, withInput))
             return false;
         remoteSet = webrtc::make_ref_counted<miniremote::SetDescription>();
         peer->SetRemoteDescription(remoteSet.get(), description.release());
@@ -198,7 +217,7 @@ struct RemoteVideo {
     {
         using State = PeerConnectionInterface::PeerConnectionState;
         const auto state = peer->peer_connection_state();
-        if (state == State::kFailed || state == State::kClosed || state == State::kDisconnected)
+        if (observer.unexpectedChannel || state == State::kFailed || state == State::kClosed || state == State::kDisconnected)
             return -1;
         if (remoteSet && remoteSet->finished) {
             if (!remoteSet->success)
@@ -240,13 +259,18 @@ struct RemoteVideo {
             if (peer->ice_gathering_state() != PeerConnectionInterface::kIceGatheringComplete)
                 return 0;
             const auto *local = peer->local_description();
-            if (!local || !allowed(*local, localIp, withAudio))
+            if (!local || !allowed(*local, localIp, withAudio, withInput))
                 return -1;
             localSdp = local->ToString();
             *description = localSdp.c_str();
         }
         if (state != State::kConnected || !remoteSet || !remoteSet->success)
             return 0;
+        if (withInput) {
+            const int channels = std::min(control.status(), motion.status());
+            if (channels != 1)
+                return channels;
+        }
         if (!ready) {
             const auto tracks = peer->GetTransceivers();
             if (tracks.size() != (withAudio ? 2u : 1u))
@@ -271,12 +295,15 @@ struct RemoteVideo {
     const webrtc::IPAddress localIp;
     const webrtc::IPAddress peerIp;
     const bool withAudio;
+    const bool withInput;
 #ifdef WEBRTC_WIN
     webrtc::WinsockInitializer winsock;
 #endif
     std::unique_ptr<webrtc::Thread> signaling = webrtc::Thread::Create();
     std::unique_ptr<webrtc::Thread> network = webrtc::Thread::CreateWithSocketServer();
     Observer observer;
+    miniremote::InputChannel control{false};
+    miniremote::InputChannel motion{true};
     Sink sink;
     scoped_refptr<miniremote::SystemAudio> device = webrtc::make_ref_counted<miniremote::SystemAudio>();
     scoped_refptr<webrtc::PeerConnectionFactoryInterface> factory;
@@ -290,9 +317,9 @@ struct RemoteVideo {
     bool ready = false;
 };
 
-RemoteVideo *remoteVideoCreateV2(bool sending, uint32_t localIp, uint32_t peerIp, bool audio)
+RemoteVideo *remoteVideoCreateV3(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input)
 {
-    auto video = std::make_unique<RemoteVideo>(sending, localIp, peerIp, audio);
+    auto video = std::make_unique<RemoteVideo>(sending, localIp, peerIp, audio, input);
 #ifdef WEBRTC_WIN
     if (video->winsock.error())
         return nullptr;
@@ -304,6 +331,20 @@ RemoteVideo *remoteVideoCreateV2(bool sending, uint32_t localIp, uint32_t peerIp
         return nullptr;
     }
     return video.release();
+}
+
+bool remoteInputSend(RemoteVideo *video, const RemoteInputPacket *packet)
+{
+    return video->withInput && !video->sending && video->ready && packet && video->signaling->BlockingCall([&] {
+        return (packet->motion ? video->motion : video->control).send(*packet);
+    });
+}
+
+bool remoteInputRead(RemoteVideo *video, RemoteInputPacket *packet)
+{
+    return video->withInput && video->sending && video->ready && packet && video->signaling->BlockingCall([&] {
+        return video->control.read(*packet) || video->motion.read(*packet);
+    });
 }
 
 bool remoteAudioSend(RemoteVideo *video, const int16_t *samples, int count)

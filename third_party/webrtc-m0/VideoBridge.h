@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 
 #if !defined(_WIN32)
@@ -11,10 +12,16 @@
 #endif
 
 struct RemoteVideo;
+struct RemoteInputPacket {
+    bool motion;
+    std::array<uint8_t, 48> bytes;
+};
 using VideoPixels = uint8_t *(*)(void *context, int width, int height);
 
 extern "C" {
-MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateV2(bool sending, uint32_t localIp, uint32_t peerIp, bool audio);
+MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateV3(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input);
+MINIREMOTE_VIDEO_API bool remoteInputSend(RemoteVideo *video, const RemoteInputPacket *packet);
+MINIREMOTE_VIDEO_API bool remoteInputRead(RemoteVideo *video, RemoteInputPacket *packet);
 MINIREMOTE_VIDEO_API bool remoteAudioSend(RemoteVideo *video, const int16_t *samples, int count);
 MINIREMOTE_VIDEO_API bool remoteAudioRead(RemoteVideo *video, int16_t *samples, int count);
 MINIREMOTE_VIDEO_API void remoteVideoDestroy(RemoteVideo *video);

@@ -42,7 +42,7 @@ private slots:
             Session host(Session::Host, data.filePath("host"));
             QVERIFY2(host.ready(), qPrintable(host.status()));
             if (launch == 0) {
-                host.setVideoFactory([](bool, const QHostAddress &, const QHostAddress &, bool) {
+                host.setVideoFactory([](bool, const QHostAddress &, const QHostAddress &, bool, bool) {
                     return std::unique_ptr<VideoPeer>{};
                 });
                 host.setAudioDriver([](VideoPeer &, const QHostAddress &, const auto &) { return QString{}; });

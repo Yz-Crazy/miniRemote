@@ -19,6 +19,7 @@
 #include <QWebSocketServer>
 #include <QtEndian>
 #include <limits>
+#include <utility>
 
 namespace remote {
 namespace {
@@ -137,6 +138,7 @@ Session::Session(Role role, const QString &directory, QObject *parent, int refre
 
 Session::~Session()
 {
+    stopInput();
     stopAudio();
     emit stopCapture();
     if (socket_) {
@@ -774,6 +776,39 @@ void Session::setVideoFactory(VideoPeer::Factory factory)
         videoFactory_ = factory;
 }
 
+bool Session::setInputReceiver(InputReceiver receiver)
+{
+    if (role_ != Host || !ready_ || !usesVideo() || state_ != Idle || listening())
+        return false;
+    inputReceiver_ = std::move(receiver);
+    return true;
+}
+
+bool Session::sendInput(const InputEvent &event)
+{
+    if (role_ != Viewer || state_ != Connected || !inputNegotiated_ || !videoReady_ ||
+        !video_ || heartbeatDeadline_.hasExpired())
+        return false;
+    const auto packet = inputStream_.encode(transcript_, event);
+    if (packet.bytes.isEmpty())
+        return false;
+    if (video_->sendInput(packet))
+        return true;
+    if (!packet.motion)
+        finish(tr("控制通道发送失败。"), "close");
+    return false;
+}
+
+void Session::stopInput()
+{
+    auto receiver = std::exchange(inputReceiver_, {});
+    const bool release = inputNegotiated_ && videoReady_ && receiver;
+    inputNegotiated_ = false;
+    inputStream_ = {};
+    if (release)
+        receiver({InputEvent::ReleaseAll});
+}
+
 void Session::setAudioDriver(AudioDriver driver)
 {
     if (state_ != Idle || listening())
@@ -815,7 +850,8 @@ void Session::startVideo()
 {
     if (!socket_ || state_ != Connected)
         return;
-    video_ = videoFactory_(role_ == Host, socket_->localAddress(), socket_->peerAddress(), audioNegotiated_);
+    video_ = videoFactory_(role_ == Host, socket_->localAddress(), socket_->peerAddress(),
+                           audioNegotiated_, inputNegotiated_);
     if (!video_) {
         finish(tr("无法初始化 WebRTC 视频。"), "close");
         return;
@@ -836,8 +872,9 @@ bool Session::receiveVideoDescription(const QJsonObject &message)
     const auto sdp = field(message, "sdp", 1, MaxSdpBytes);
     const auto signature = field(message, "signature", 1, MaxSignatureBytes);
     const auto &key = role_ == Viewer ? transcript_.hostKey : transcript_.viewerKey;
-    if (sdp.isEmpty() || !Identity::verify(key, transcript_.videoBytes(message.value("type").toString(), sequence, sdp, audioNegotiated_),
-                                          signature) || !video_->setRemoteDescription(sdp))
+    const auto payload = transcript_.videoBytes(message.value("type").toString(), sequence, sdp,
+                                                audioNegotiated_, inputNegotiated_);
+    if (sdp.isEmpty() || !Identity::verify(key, payload, signature) || !video_->setRemoteDescription(sdp))
         return false;
     remoteDescriptionSet_ = true;
     return true;
@@ -866,7 +903,7 @@ void Session::pollVideo()
         const QString type = role_ == Host ? "offer" : "answer";
         const int sequence = role_ == Host ? 1 : 2;
         auto message = transcript_.message(type);
-        const auto signature = identity_.sign(transcript_.videoBytes(type, sequence, sdp, audioNegotiated_));
+        const auto signature = identity_.sign(transcript_.videoBytes(type, sequence, sdp, audioNegotiated_, inputNegotiated_));
         message.insert("seq", sequence);
         message.insert("sdp", encode(sdp));
         message.insert("signature", encode(signature));
@@ -888,7 +925,18 @@ void Session::pollVideo()
                                                : tr("WebRTC 视频已连接（VP8 软件编解码）。"));
         return;
     }
-    if (role_ == Viewer) {
+    if (role_ == Host && inputNegotiated_) {
+        InputPacket packet;
+        for (int remaining = 64; remaining > 0 && inputReceiver_ && !heartbeatDeadline_.hasExpired(); --remaining) {
+            if (!video_->readInput(packet))
+                break;
+            const auto event = inputStream_.decode(transcript_, packet);
+            if (event && !heartbeatDeadline_.hasExpired()) {
+                const auto receiver = inputReceiver_;
+                receiver(*event);
+            }
+        }
+    } else if (role_ == Viewer) {
         auto frame = video_->takeFrame();
         if (!frame.isNull()) {
             previewFrame_ = std::move(frame);
@@ -974,7 +1022,8 @@ void Session::receiveRequest(const QJsonObject &message)
     QByteArray purpose = "approve";
     if (previewEnabled_ && usesVideo()) {
         audioNegotiated_ = shareSystemAudio_ && audioSupported();
-        const auto profile = audioNegotiated_ ? AudioVideoProfile : VideoProfile;
+        inputNegotiated_ = bool(inputReceiver_);
+        const auto profile = videoProfile(audioNegotiated_, inputNegotiated_);
         authorization.insert("video", profile);
         purpose += '/';
         purpose += profile;
@@ -993,8 +1042,9 @@ void Session::receiveRequest(const QJsonObject &message)
 void Session::receiveAuthorization(const QJsonObject &message)
 {
     const auto profile = message.value("video").toString();
-    const bool audio = profile == AudioVideoProfile;
-    const bool rtc = profile == VideoProfile || audio;
+    const bool audio = profile == AudioVideoProfile || profile == InputAudioVideoProfile;
+    const bool input = profile == InputVideoProfile || profile == InputAudioVideoProfile;
+    const bool rtc = profile == VideoProfile || audio || input;
     if ((message.contains("video") && (!rtc || !usesVideo())) || (usesVideo() && message.contains("preview"))) {
         finish(tr("两端视频版本不匹配，请使用同一版本的客户端。"), "close");
         return;
@@ -1010,6 +1060,7 @@ void Session::receiveAuthorization(const QJsonObject &message)
         return;
     }
     audioNegotiated_ = audio;
+    inputNegotiated_ = input;
     if (rtc) {
         previewAvailable_ = true;
     } else if (message.value("preview").toInt() == PreviewVersion) {
@@ -1074,6 +1125,7 @@ void Session::refreshHeartbeat()
 
 void Session::finish(const QString &status, const QString &peerMessage)
 {
+    stopInput();
     phaseTimer_.stop();
     if (role_ == Viewer) {
         discoveryTimer_.stop();

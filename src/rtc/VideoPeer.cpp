@@ -2,6 +2,8 @@
 
 #include "VideoBridge.h"
 
+#include <cstring>
+
 namespace remote {
 namespace {
 
@@ -58,17 +60,37 @@ public:
         return remoteAudioRead(peer_, block.data(), int(block.size()));
     }
 
+    bool sendInput(const InputPacket &packet) override
+    {
+        RemoteInputPacket wire{packet.motion, {}};
+        static_assert(InputPacket::Size == wire.bytes.size());
+        if (packet.bytes.size() != InputPacket::Size)
+            return false;
+        std::memcpy(wire.bytes.data(), packet.bytes.constData(), wire.bytes.size());
+        return remoteInputSend(peer_, &wire);
+    }
+
+    bool readInput(InputPacket &packet) override
+    {
+        RemoteInputPacket wire{};
+        if (!remoteInputRead(peer_, &wire))
+            return false;
+        packet = {wire.motion, QByteArray(reinterpret_cast<const char *>(wire.bytes.data()), InputPacket::Size)};
+        return true;
+    }
+
 private:
     RemoteVideo *peer_;
 };
 
 }
 
-std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &local, const QHostAddress &remote, bool audio)
+std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &local, const QHostAddress &remote,
+                                           bool audio, bool input)
 {
     if (local.protocol() != QAbstractSocket::IPv4Protocol || remote.protocol() != QAbstractSocket::IPv4Protocol)
         return {};
-    auto *peer = remoteVideoCreateV2(sending, local.toIPv4Address(), remote.toIPv4Address(), audio);
+    auto *peer = remoteVideoCreateV3(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input);
     if (!peer)
         return {};
     return std::make_unique<NativeVideoPeer>(peer);

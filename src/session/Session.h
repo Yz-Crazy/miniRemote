@@ -78,6 +78,9 @@ public:
     bool canSendPreview() const;
     void sendPreview(const QByteArray &jpeg);
     void setVideoFactory(VideoPeer::Factory factory);
+    using InputReceiver = std::function<void(const InputEvent &)>;
+    bool setInputReceiver(InputReceiver receiver);
+    bool sendInput(const InputEvent &event);
     using AudioDriver = std::function<QString(VideoPeer &, const QHostAddress &, const std::function<bool()> &)>;
     void setAudioDriver(AudioDriver driver);
     bool audioSupported() const { return usesVideo() && bool(audioDriver_); }
@@ -137,6 +140,7 @@ private:
     void receive(const QString &text);
     void receivePreview(const QByteArray &jpeg);
     void startVideo();
+    void stopInput();
     void startAudio();
     void stopAudio();
     void pollVideo();
@@ -164,6 +168,9 @@ private:
     QTimer previewFrameTimer_;
     VideoPeer::Factory videoFactory_ = nullptr;
     std::unique_ptr<VideoPeer> video_;
+    InputReceiver inputReceiver_;
+    InputStream inputStream_;
+    bool inputNegotiated_ = false;
     AudioDriver audioDriver_;
     bool shareSystemAudio_ = false;
     bool audioNegotiated_ = false;

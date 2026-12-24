@@ -2,10 +2,12 @@
 #include "session/Session.h"
 #include "M1AudioTone.h"
 
+#include <QScopedValueRollback>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QtTest>
 #include <atomic>
+#include <deque>
 #include <mutex>
 #include <utility>
 
@@ -16,7 +18,11 @@ namespace {
 class TestPeer final : public VideoPeer {
 public:
     explicit TestPeer(bool sender) : sending(sender) {}
-    ~TestPeer() override { latest = {}; }
+    ~TestPeer() override
+    {
+        latest = {};
+        packets.clear();
+    }
 
     State poll(QByteArray &description) override
     {
@@ -61,12 +67,31 @@ public:
         return true;
     }
 
-    static std::unique_ptr<VideoPeer> create(bool sending, const QHostAddress &local, const QHostAddress &peer, bool audio)
+    bool sendInput(const InputPacket &packet) override
+    {
+        if (sending || !inputEnabled || !received || failInput)
+            return false;
+        packets.push_back(packet);
+        return true;
+    }
+
+    bool readInput(InputPacket &packet) override
+    {
+        if (!sending || !inputEnabled || packets.empty())
+            return false;
+        packet = packets.front();
+        packets.pop_front();
+        return true;
+    }
+
+    static std::unique_ptr<VideoPeer> create(bool sending, const QHostAddress &local, const QHostAddress &peer,
+                                              bool audio, bool input)
     {
         if (!local.isLoopback() || !peer.isLoopback())
             return {};
         auto result = std::make_unique<TestPeer>(sending);
         result->audioEnabled = audio;
+        result->inputEnabled = input;
         if (sending) {
             const std::lock_guard lock(audioMutex);
             latestAudio = {};
@@ -75,10 +100,13 @@ public:
     }
 
     inline static QImage latest;
+    inline static bool failInput = false;
 
 private:
     const bool sending;
     bool audioEnabled = false;
+    bool inputEnabled = false;
+    inline static std::deque<InputPacket> packets;
     inline static std::mutex audioMutex;
     inline static AudioFrames::Block latestAudio{};
     bool received = false;
@@ -96,6 +124,133 @@ private slots:
 #ifdef Q_OS_WIN
         QVERIFY(QSslSocket::setActiveBackend("openssl"));
 #endif
+    }
+
+    void inputPacketValidation()
+    {
+        Transcript session;
+        session.session = randomBytes(IdBytes);
+        session.attempt = randomBytes(IdBytes);
+        InputStream sender;
+        InputStream receiver;
+        const auto key = sender.encode(session, {InputEvent::KeyDown, 65});
+        const auto first = sender.encode(session, {InputEvent::Move, 0, 12, 13});
+        const auto last = sender.encode(session, {InputEvent::Move, 0, 14, 15});
+        QCOMPARE(key.bytes.size(), InputPacket::Size);
+        QVERIFY(!key.motion && first.motion && last.motion);
+        QVERIFY(!receiver.decode({}, key));
+        auto other = session;
+        other.attempt = randomBytes(IdBytes);
+        QVERIFY(!receiver.decode(other, key));
+        other = session;
+        other.session = randomBytes(IdBytes);
+        QVERIFY(!receiver.decode(other, key));
+        QVERIFY(!receiver.decode(session, {true, key.bytes}));
+        QVERIFY(!receiver.decode(session, {false, first.bytes}));
+        QVERIFY(!receiver.decode(session, {false, key.bytes.chopped(1)}));
+        QVERIFY(!receiver.decode(session, {false, key.bytes + "x"}));
+        for (const int index : {2 * IdBytes, 2 * IdBytes + 1, InputPacket::Size - 1}) {
+            auto invalid = key;
+            invalid.bytes[index] = char(0xff);
+            QVERIFY(!receiver.decode(session, invalid));
+        }
+        QVERIFY(receiver.decode(session, last));
+        QVERIFY(!receiver.decode(session, first));
+        QVERIFY(!receiver.decode(session, last));
+        QVERIFY(receiver.decode(session, key));
+        QVERIFY(!receiver.decode(session, key));
+        const auto lateMove = sender.encode(session, {InputEvent::Move, 0, 16, 17});
+        QVERIFY(receiver.decode(session, sender.encode(session, {InputEvent::ButtonDown, 1, 18, 19})));
+        QVERIFY(!receiver.decode(session, lateMove));
+        const auto beforeRelease = sender.encode(session, {InputEvent::Move, 0, 20, 21});
+        QVERIFY(receiver.decode(session, sender.encode(session, {InputEvent::ReleaseAll})));
+        QVERIFY(!receiver.decode(session, beforeRelease));
+        QVERIFY(sender.encode(session, {InputEvent::KeyDown, 0}).bytes.isEmpty());
+        QVERIFY(sender.encode(session, {InputEvent::ButtonUp, 6}).bytes.isEmpty());
+        QVERIFY(sender.encode(session, {InputEvent::Wheel, 0}).bytes.isEmpty());
+    }
+
+    void authenticatedInputAndStop()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        QList<InputEvent> received;
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+#ifdef MINIREMOTE_WEBRTC_VIDEO
+        host.setVideoFactory(createVideoPeer);
+        viewer.setVideoFactory(createVideoPeer);
+#else
+        host.setVideoFactory(TestPeer::create);
+        viewer.setVideoFactory(TestPeer::create);
+#endif
+        PreviewSource source(host, [] {
+            QImage image(320, 180, QImage::Format_RGB32);
+            image.fill(Qt::blue);
+            return image;
+        });
+        const InputEvent move{InputEvent::Move, 0, 65535, 321};
+        const InputEvent down{InputEvent::KeyDown, 65};
+        const auto record = [&](const InputEvent &event) { received.append(event); };
+        QVERIFY(!viewer.setInputReceiver(record));
+        QVERIFY(host.setInputReceiver(record));
+        QVERIFY(host.startListening(0));
+        QVERIFY(!host.setInputReceiver({}));
+        QVERIFY(!viewer.sendInput(move));
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QVERIFY(!viewer.sendInput(down));
+        QTRY_VERIFY_WITH_TIMEOUT(viewer.hasPreviewFrame() || viewer.state() == Session::Idle, 15000);
+        QVERIFY2(viewer.hasPreviewFrame(), qPrintable(host.status() + " / " + viewer.status()));
+        QVERIFY(!host.sendInput(move));
+        QVERIFY(viewer.sendInput(move));
+        QTRY_COMPARE(received.size(), 1);
+        QVERIFY(received.front() == move);
+        const QList<InputEvent> events{{InputEvent::ButtonDown, 1, 1234, 4567},
+                                       {InputEvent::ButtonUp, 1, 1234, 4567},
+                                       {InputEvent::Wheel, -120, 1234, 4567},
+                                       down, {InputEvent::KeyUp, 65}, {InputEvent::ReleaseAll}, down};
+        for (const auto &event : events)
+            QVERIFY(viewer.sendInput(event));
+        QTRY_COMPARE(received.size(), events.size() + 1);
+        QVERIFY(received.sliced(1) == events);
+        viewer.disconnectPeer();
+        QVERIFY(!viewer.sendInput(move));
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QCOMPARE(received.size(), events.size() + 2);
+        QCOMPARE(received.last().type, InputEvent::ReleaseAll);
+
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY_WITH_TIMEOUT(viewer.hasPreviewFrame(), 15000);
+        QVERIFY(!viewer.sendInput(down));
+        host.stopListening();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QCOMPARE(received.size(), events.size() + 2);
+    }
+
+    void reliableInputFailureStopsSession()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        QList<InputEvent> received;
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(TestPeer::create);
+        viewer.setVideoFactory(TestPeer::create);
+        host.enablePreview();
+        QVERIFY(host.setInputReceiver([&](const InputEvent &event) { received.append(event); }));
+        QVERIFY(host.startListening(0));
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY(host.previewRequested());
+        QVERIFY(viewer.sendInput({InputEvent::KeyDown, 65}));
+        QTRY_COMPARE(received.size(), 1);
+        QScopedValueRollback<bool> failure(TestPeer::failInput, true);
+        QVERIFY(!viewer.sendInput({InputEvent::Move, 0, 45, 50}));
+        QCOMPARE(viewer.state(), Session::Connected);
+        QVERIFY(!viewer.sendInput({InputEvent::KeyUp, 65}));
+        QCOMPARE(viewer.state(), Session::Idle);
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QCOMPARE(received.size(), 2);
+        QCOMPARE(received.last().type, InputEvent::ReleaseAll);
     }
 
     void authenticatedVideoAndStop()
@@ -151,8 +306,17 @@ private slots:
         QVERIFY(!host.previewRequested());
     }
 
+    void authenticatedSystemAudioAndStop_data()
+    {
+        QTest::addColumn<bool>("input");
+        QTest::newRow("read-only") << false;
+        QTest::newRow("with-input") << true;
+    }
+
     void authenticatedSystemAudioAndStop()
     {
+        QFETCH(bool, input);
+        QList<InputEvent> events;
         QTemporaryDir data;
         QVERIFY(data.isValid());
         std::atomic_int sent{0};
@@ -196,6 +360,8 @@ private slots:
         });
         QVERIFY(!host.shareSystemAudio());
         host.setShareSystemAudio(true);
+        if (input)
+            QVERIFY(host.setInputReceiver([&](const InputEvent &event) { events.append(event); }));
         QVERIFY(host.startListening(0));
         host.setShareSystemAudio(false);
         QVERIFY(host.shareSystemAudio());
@@ -205,8 +371,15 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT((viewer.hasPreviewFrame() && pairs.load() > 0) || viewer.state() == Session::Idle, 15000);
         QVERIFY2(viewer.hasPreviewFrame() && pairs.load() > 0, qPrintable(host.status() + " / " + viewer.status()));
         QVERIFY(sent.load() > 0 && received.load() > 0);
+        QCOMPARE(viewer.sendInput({InputEvent::KeyDown, 65}), input);
+        if (input)
+            QTRY_COMPARE(events.size(), 1);
         fail = true;
         QTRY_COMPARE(host.state(), Session::Idle);
+        if (input) {
+            QCOMPARE(events.size(), 2);
+            QCOMPARE(events.last().type, InputEvent::ReleaseAll);
+        }
         QCOMPARE(host.status(), QStringLiteral("capture_failed"));
         QTRY_COMPARE(viewer.state(), Session::Idle);
         const int stoppedSend = sent.load();
@@ -342,6 +515,7 @@ private slots:
         };
         QVERIFY(valid("offer", 1, sdp));
         QVERIFY(!Identity::verify(identity.publicKey, transcript.videoBytes("offer", 1, sdp, true), signature));
+        QVERIFY(!Identity::verify(identity.publicKey, transcript.videoBytes("offer", 1, sdp, false, true), signature));
         QVERIFY(!valid("answer", 1, sdp));
         QVERIFY(!valid("offer", 2, sdp));
         QVERIFY(!valid("offer", 1, sdp + " "));

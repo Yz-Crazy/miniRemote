@@ -10,6 +10,16 @@ namespace remote {
 inline constexpr int ProtocolVersion = 3;
 inline constexpr auto VideoProfile = "rtc-vp8-v1";
 inline constexpr auto AudioVideoProfile = "rtc-vp8-opus-v1";
+inline constexpr auto InputVideoProfile = "rtc-vp8-input-v1";
+inline constexpr auto InputAudioVideoProfile = "rtc-vp8-opus-input-v1";
+
+inline const char *videoProfile(bool audio, bool input)
+{
+    if (input)
+        return audio ? InputAudioVideoProfile : InputVideoProfile;
+    return audio ? AudioVideoProfile : VideoProfile;
+}
+
 inline constexpr int MaxMessageBytes = 4096;
 inline constexpr int MaxSdpBytes = 16 * 1024;
 inline constexpr int MaxVideoMessageBytes = 24 * 1024;
@@ -42,7 +52,8 @@ struct Transcript {
     QByteArray viewerKey;
 
     QByteArray bytes(const QByteArray &purpose) const;
-    QByteArray videoBytes(const QString &type, int sequence, const QByteArray &sdp, bool audio = false) const;
+    QByteArray videoBytes(const QString &type, int sequence, const QByteArray &sdp, bool audio = false,
+                          bool input = false) const;
     QByteArray passwordProof(const QByteArray &password) const;
     QJsonObject message(const QString &type) const;
     bool matches(const QJsonObject &message) const;

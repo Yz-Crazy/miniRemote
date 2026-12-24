@@ -21,6 +21,8 @@ find_package(OpenSSL 3.6.0 REQUIRED COMPONENTS Crypto)
 qt_standard_project_setup(REQUIRES 6.8)
 
 add_library(remote-session STATIC
+    src/input/InputStream.cpp
+    src/input/InputStream.h
     src/media/PreviewCodec.cpp
     src/media/PreviewCodec.h
     src/media/PreviewSource.cpp
