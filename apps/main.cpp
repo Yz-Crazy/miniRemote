@@ -126,7 +126,8 @@ int main(int argc, char *argv[])
     remote::PreviewSource::OpenStream capture;
     QString previewDescription;
     if (mode == remote::Session::Host)
-        capture = remote::PreviewSource::forHost(smoke || app.arguments().contains("--test-picture"), previewDescription);
+        capture = remote::PreviewSource::forHost(session, smoke || app.arguments().contains("--test-picture"),
+                                                 previewDescription);
     remote::PreviewSource previewSource(session, std::move(capture));
     qmlRegisterUncreatableType<remote::Session>("MiniRemote.Session", 1, 0, "Session",
                                                "The application owns its session.");

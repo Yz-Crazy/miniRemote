@@ -69,6 +69,15 @@ ApplicationWindow {
                 color: Theme.accent
                 font.weight: Font.DemiBold
             }
+            CheckBox {
+                id: forwardMouse
+                objectName: "forwardMouse"
+                text: qsTr("转发鼠标")
+                visible: remoteWindow.session.controlAllowed
+                enabled: visible && remoteWindow.active && remoteWindow.visibility !== Window.Minimized
+                         && remoteWindow.session.state === Session.Connected && remoteWindow.session.hasPreviewFrame
+                onEnabledChanged: if (!enabled) checked = false
+            }
             Label {
                 Layout.fillWidth: true
                 color: Theme.text
@@ -93,6 +102,7 @@ ApplicationWindow {
         anchors.fill: parent
         fillColor: remoteWindow.color
         visible: remoteWindow.session.hasPreviewFrame
+        mouseSession: forwardMouse.enabled && forwardMouse.checked ? remoteWindow.session : null
         frame: remoteWindow.session.previewFrame
         onFirstSwapChanged: {
             if (clickToFirstSwapMs >= 0)

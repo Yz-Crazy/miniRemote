@@ -1,7 +1,23 @@
 #include "PreviewItem.h"
 
+#include <QMouseEvent>
 #include <QPainter>
 #include <QQuickWindow>
+#include <limits>
+
+using remote::InputEvent;
+
+static qint16 buttonCode(Qt::MouseButton button)
+{
+    switch (button) {
+    case Qt::LeftButton: return 1;
+    case Qt::RightButton: return 2;
+    case Qt::MiddleButton: return 3;
+    case Qt::BackButton: return 4;
+    case Qt::ForwardButton: return 5;
+    default: return 0;
+    }
+}
 
 void PreviewItem::beginAttempt()
 {
@@ -23,22 +39,122 @@ void PreviewItem::setFrame(const QImage &frame)
 {
     if (frame.cacheKey() == frame_.cacheKey())
         return;
+    if (frame.size() != frame_.size())
+        releaseMouseInput();
     frame_ = frame;
     update();
     emit frameChanged();
 }
 
-void PreviewItem::paint(QPainter *painter)
+QRectF PreviewItem::frameRect() const
 {
     if (frame_.isNull())
-        return;
+        return {};
     const auto area = boundingRect();
     const auto size = QSizeF(frame_.size()).scaled(area.size(), Qt::KeepAspectRatio);
     QRectF target(QPointF{}, size);
     target.moveCenter(area.center());
+    return target;
+}
+
+void PreviewItem::setMouseSession(remote::Session *session)
+{
+    if (session == mouseSession_)
+        return;
+    releaseMouseInput();
+    mouseSession_ = session;
+    setAcceptHoverEvents(session != nullptr);
+    setAcceptedMouseButtons(session ? Qt::LeftButton | Qt::RightButton | Qt::MiddleButton |
+                                      Qt::BackButton | Qt::ForwardButton : Qt::NoButton);
+    emit mouseSessionChanged();
+}
+
+void PreviewItem::releaseMouseInput()
+{
+    const bool grabbed = heldButtons_ && window() && window()->mouseGrabberItem() == this;
+    heldButtons_ = {};
+    if (grabbed)
+        ungrabMouse();
+    if (!forwardedMouse_)
+        return;
+    forwardedMouse_ = false;
+    if (mouseSession_)
+        mouseSession_->sendInput({InputEvent::ReleaseAll});
+}
+
+bool PreviewItem::forwardMouse(QPointF position, InputEvent::Type type, qint16 value)
+{
+    const auto target = frameRect();
+    if (!mouseSession_ || target.isEmpty() || !target.contains(position) ||
+        position.x() >= target.right() || position.y() >= target.bottom())
+        return false;
+    const auto normalized = [](qreal offset, qreal extent) {
+        return quint16(qRound(qBound(0., offset / qMax(1., extent - 1.), 1.) * 65535.));
+    };
+    if (!mouseSession_->sendInput({type, value, normalized(position.x() - target.left(), target.width()),
+                                  normalized(position.y() - target.top(), target.height())}))
+        return false;
+    forwardedMouse_ = true;
+    return true;
+}
+
+void PreviewItem::hoverMoveEvent(QHoverEvent *event)
+{
+    if (!heldButtons_)
+        forwardMouse(event->position(), InputEvent::Move);
+}
+
+void PreviewItem::mouseMoveEvent(QMouseEvent *event)
+{
+    if (heldButtons_)
+        forwardMouse(event->position(), InputEvent::Move);
+}
+
+void PreviewItem::mousePressEvent(QMouseEvent *event)
+{
+    const auto code = buttonCode(event->button());
+    if (code && !heldButtons_.testFlag(event->button()) &&
+        forwardMouse(event->position(), InputEvent::ButtonDown, code))
+        heldButtons_ |= event->button();
+    event->setAccepted(heldButtons_.testFlag(event->button()));
+}
+
+void PreviewItem::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    mousePressEvent(event);
+}
+
+void PreviewItem::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (!heldButtons_.testFlag(event->button()))
+        return;
+    heldButtons_.setFlag(event->button(), false);
+    if (!forwardMouse(event->position(), InputEvent::ButtonUp, buttonCode(event->button())))
+        releaseMouseInput();
+}
+
+void PreviewItem::mouseUngrabEvent()
+{
+    if (heldButtons_)
+        releaseMouseInput();
+}
+
+void PreviewItem::wheelEvent(QWheelEvent *event)
+{
+    const int delta = event->angleDelta().y();
+    event->setAccepted(delta && delta >= std::numeric_limits<qint16>::min() &&
+                       delta <= std::numeric_limits<qint16>::max() &&
+                       forwardMouse(event->position(), InputEvent::Wheel, qint16(delta)));
+}
+
+void PreviewItem::paint(QPainter *painter)
+{
+    const auto target = frameRect();
+    if (target.isEmpty())
+        return;
     painter->setRenderHint(QPainter::SmoothPixmapTransform);
     painter->drawImage(target, frame_);
-    if (!clickTimer_.isValid() || target.isEmpty() || !window())
+    if (!clickTimer_.isValid() || !window())
         return;
 
     connect(window(), &QQuickWindow::frameSwapped, this, [this, timer = clickTimer_, attempt = attempt_] {

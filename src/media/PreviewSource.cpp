@@ -11,15 +11,60 @@
 #include <QPainter>
 #include <QScreen>
 
+#include <memory>
 #include <utility>
 
 namespace remote {
 
-PreviewSource::OpenStream PreviewSource::forHost(bool testPicture, QString &description)
+namespace {
+
+struct TestPointer {
+    QPoint position;
+    bool visible = false;
+    int buttons = 0;
+    int wheel = 0;
+
+    void receive(const InputEvent &event)
+    {
+        switch (event.type) {
+        case InputEvent::ReleaseAll:
+            *this = {};
+            return;
+        case InputEvent::ButtonDown: buttons |= 1 << (event.value - 1); break;
+        case InputEvent::ButtonUp: buttons &= ~(1 << (event.value - 1)); break;
+        case InputEvent::Wheel: wheel = event.value; break;
+        case InputEvent::Move: break;
+        default: return;
+        }
+        visible = true;
+        position = {event.horizontal, event.vertical};
+    }
+
+    void draw(QPainter &painter, const QRect &area) const
+    {
+        if (!visible)
+            return;
+        const QPoint center(qRound(position.x() * (area.width() - 1) / 65535.),
+                            qRound(position.y() * (area.height() - 1) / 65535.));
+        painter.drawText(area.adjusted(32, 32, -32, -32), Qt::AlignBottom,
+                         QString("buttons: %1   wheel: %2").arg(buttons).arg(wheel));
+        painter.setBrush(buttons ? Qt::yellow : Qt::cyan);
+        painter.drawEllipse(center, 10, 10);
+    }
+};
+
+}
+
+PreviewSource::OpenStream PreviewSource::forHost(Session &session, bool testPicture, QString &description)
 {
     if (testPicture) {
         description = QCoreApplication::translate("PreviewSource", "测试画面");
-        auto picture = [frameNumber = 0u](QString &) mutable {
+        const auto pointer = std::make_shared<TestPointer>();
+        QObject::connect(&session, &Session::changed, &session, [&session, pointer] {
+            if (session.controlAllowed() && !session.listening())
+                session.setInputReceiver([pointer](const InputEvent &event) { pointer->receive(event); });
+        });
+        auto picture = [pointer, frameNumber = 0u](QString &) mutable {
             ++frameNumber;
             QImage image(640, 360, QImage::Format_RGB32);
             image.fill(QColor("#15202b"));
@@ -29,6 +74,7 @@ PreviewSource::OpenStream PreviewSource::forHost(bool testPicture, QString &desc
             painter.setFont(QFont(QFont().family(), 20));
             painter.drawText(image.rect().adjusted(32, 32, -32, -32), Qt::AlignTop,
                              QString("miniRemote test picture: %1").arg(frameNumber));
+            pointer->draw(painter, image.rect());
             return image;
         };
         return [picture] { return picture; };

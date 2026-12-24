@@ -17,7 +17,7 @@ public:
     using OpenStream = std::function<Stream()>;
     PreviewSource(Session &session, Capture capture);
     PreviewSource(Session &session, OpenStream open);
-    static OpenStream forHost(bool testPicture, QString &description);
+    static OpenStream forHost(Session &session, bool testPicture, QString &description);
 
 private:
     QTimer timer_;

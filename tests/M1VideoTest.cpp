@@ -1,119 +1,17 @@
 #include "media/PreviewSource.h"
 #include "session/Session.h"
 #include "M1AudioTone.h"
+#include "TestPeer.h"
 
 #include <QScopedValueRollback>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QtTest>
 #include <atomic>
-#include <deque>
-#include <mutex>
 #include <utility>
 
 using namespace remote;
-
-namespace {
-
-class TestPeer final : public VideoPeer {
-public:
-    explicit TestPeer(bool sender) : sending(sender) {}
-    ~TestPeer() override
-    {
-        latest = {};
-        packets.clear();
-    }
-
-    State poll(QByteArray &description) override
-    {
-        if (!sent && (sending || received)) {
-            description = QByteArray(6000, sending ? 'o' : 'a');
-            sent = true;
-        }
-        return received && sent ? State::Ready : State::Negotiating;
-    }
-
-    bool setRemoteDescription(const QByteArray &description) override
-    {
-        received = description == QByteArray(6000, sending ? 'a' : 'o');
-        return received;
-    }
-
-    bool submit(const QImage &frame) override
-    {
-        if (!sending || !received)
-            return false;
-        latest = frame;
-        return true;
-    }
-
-    QImage takeFrame() override { return std::exchange(latest, QImage{}); }
-
-    bool sendAudio(const AudioFrames::Block &block) override
-    {
-        const std::lock_guard lock(audioMutex);
-        if (!sending || !audioEnabled)
-            return false;
-        latestAudio = block;
-        return true;
-    }
-
-    bool readAudio(AudioFrames::Block &block) override
-    {
-        const std::lock_guard lock(audioMutex);
-        if (sending || !audioEnabled)
-            return false;
-        block = latestAudio;
-        return true;
-    }
-
-    bool sendInput(const InputPacket &packet) override
-    {
-        if (sending || !inputEnabled || !received || failInput)
-            return false;
-        packets.push_back(packet);
-        return true;
-    }
-
-    bool readInput(InputPacket &packet) override
-    {
-        if (!sending || !inputEnabled || packets.empty())
-            return false;
-        packet = packets.front();
-        packets.pop_front();
-        return true;
-    }
-
-    static std::unique_ptr<VideoPeer> create(bool sending, const QHostAddress &local, const QHostAddress &peer,
-                                              bool audio, bool input)
-    {
-        if (!local.isLoopback() || !peer.isLoopback())
-            return {};
-        auto result = std::make_unique<TestPeer>(sending);
-        result->audioEnabled = audio;
-        result->inputEnabled = input;
-        if (sending) {
-            const std::lock_guard lock(audioMutex);
-            latestAudio = {};
-        }
-        return result;
-    }
-
-    inline static QImage latest;
-    inline static bool failInput = false;
-
-private:
-    const bool sending;
-    bool audioEnabled = false;
-    bool inputEnabled = false;
-    inline static std::deque<InputPacket> packets;
-    inline static std::mutex audioMutex;
-    inline static AudioFrames::Block latestAudio{};
-    bool received = false;
-    bool sent = false;
-};
-
-}
+using remote::test::TestPeer;
 
 class VideoTest : public QObject {
     Q_OBJECT

@@ -1,4 +1,5 @@
 #include "PreviewItem.h"
+#include "TestPeer.h"
 #include "media/PreviewSource.h"
 #include "session/Session.h"
 
@@ -131,6 +132,151 @@ private slots:
                 QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
                 QTRY_COMPARE(viewer.state(), Session::Idle);
             }
+        }
+    }
+
+    void mouseForwarding()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        QList<InputEvent> reliable;
+        QList<InputEvent> moves;
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(test::TestPeer::create);
+        viewer.setVideoFactory(test::TestPeer::create);
+        QImage picture(640, 360, QImage::Format_RGB32);
+        picture.fill(Qt::blue);
+        PreviewSource source(host, [&] { return picture; });
+        QVERIFY(host.setInputReceiver([&](const InputEvent &event) {
+            (event.type == InputEvent::Move ? moves : reliable).append(event);
+        }));
+        host.setControlAllowed(true);
+        QVERIFY2(host.startListening(0), qPrintable(host.status()));
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)}, {"monospaceFamily", "Monospace"}});
+        engine.load(QUrl("qrc:/viewer/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *mainWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(mainWindow);
+        auto *window = mainWindow->findChild<QQuickWindow *>("sessionWindow");
+        QVERIFY(window);
+        auto *preview = window->findChild<PreviewItem *>();
+        auto *toggle = window->findChild<QQuickItem *>("forwardMouse");
+        QVERIFY(preview && toggle);
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY(viewer.hasPreviewFrame());
+        window->resize(640, 480);
+        window->requestActivate();
+        QTRY_VERIFY(window->isExposed() && window->isActive() && toggle->isEnabled());
+        QTRY_COMPARE(preview->width(), 640.);
+        const auto center = preview->mapToScene(preview->boundingRect().center()).toPoint();
+        const auto bar = preview->mapToScene(QPointF(100, 5)).toPoint();
+        QVERIFY(!preview->mouseSession());
+        QTest::mouseClick(window, Qt::LeftButton, {}, center);
+        QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+        QTRY_COMPARE(preview->mouseSession(), &viewer);
+        QTest::mouseClick(window, Qt::LeftButton, {}, bar);
+        QTest::mouseMove(window, center + QPoint(160, -90));
+        QTRY_VERIFY(!moves.isEmpty());
+        QVERIFY(qAbs(int(moves.last().horizontal) - 49152) < 500);
+        QVERIFY(qAbs(int(moves.last().vertical) - 16384) < 500);
+        QVERIFY(reliable.isEmpty());
+        QTest::mousePress(window, Qt::LeftButton, {}, center);
+        QTest::mouseMove(window, center + QPoint(-160, 90));
+        QTRY_VERIFY(qAbs(int(moves.last().horizontal) - 16384) < 500);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, center + QPoint(-160, 90));
+        QWheelEvent wheel(center, window->mapToGlobal(center), {}, QPoint(0, -120), {}, {}, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &wheel);
+        QTRY_COMPARE(reliable.size(), 3);
+        QCOMPARE(reliable[0].type, InputEvent::ButtonDown);
+        QCOMPARE(reliable[0].value, 1);
+        QVERIFY(qAbs(int(reliable[0].horizontal) - 32768) < 500);
+        QVERIFY(qAbs(int(reliable[0].vertical) - 32768) < 500);
+        QCOMPARE(reliable[1].type, InputEvent::ButtonUp);
+        QVERIFY(qAbs(int(reliable[1].vertical) - 49152) < 500);
+        QCOMPARE(reliable[2].type, InputEvent::Wheel);
+        QCOMPARE(reliable[2].value, -120);
+        QVERIFY(qAbs(int(reliable[2].horizontal) - 32768) < 500);
+
+        reliable.clear();
+        QTest::mouseDClick(window, Qt::LeftButton, {}, center);
+        QTRY_COMPARE(reliable.size(), 4);
+        QCOMPARE(reliable[0].type, InputEvent::ButtonDown);
+        QCOMPARE(reliable[1].type, InputEvent::ButtonUp);
+        QCOMPARE(reliable[2].type, InputEvent::ButtonDown);
+        QCOMPARE(reliable[3].type, InputEvent::ButtonUp);
+
+        reliable.clear();
+        QTest::mousePress(window, Qt::RightButton, {}, center);
+        QTest::mouseRelease(window, Qt::RightButton, {}, bar);
+        QTRY_COMPARE(reliable.size(), 2);
+        QCOMPARE(reliable[0].value, 2);
+        QCOMPARE(reliable[1].type, InputEvent::ReleaseAll);
+        reliable.clear();
+        QTest::mousePress(window, Qt::MiddleButton, {}, center);
+        QTRY_COMPARE(reliable.size(), 1);
+        QCOMPARE(reliable.last().value, 3);
+        mainWindow->requestActivate();
+        QTRY_VERIFY(!window->isActive());
+        QTRY_COMPARE(reliable.size(), 2);
+        QCOMPARE(reliable.last().type, InputEvent::ReleaseAll);
+        QVERIFY(!preview->mouseSession());
+        QVERIFY(window->mouseGrabberItem() != preview);
+        QTest::mouseRelease(window, Qt::MiddleButton, {}, center);
+        window->requestActivate();
+        QTRY_VERIFY(toggle->isEnabled());
+        QVERIFY(!toggle->property("checked").toBool());
+        QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+        reliable.clear();
+        QTest::mousePress(window, Qt::LeftButton, {}, center);
+        QTRY_COMPARE(reliable.size(), 1);
+        picture = QImage(200, 400, QImage::Format_RGB32);
+        picture.fill(Qt::red);
+        QTRY_COMPARE(preview->frameSize(), picture.size());
+        QTRY_COMPARE(reliable.size(), 2);
+        QCOMPARE(reliable.last().type, InputEvent::ReleaseAll);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, center);
+        reliable.clear();
+        QTest::mouseClick(window, Qt::LeftButton, {}, center + QPoint(-200, 0));
+        QTest::mousePress(window, Qt::LeftButton, {}, center);
+        QTRY_COMPARE(reliable.size(), 1);
+        host.setControlAllowed(false);
+        QTRY_VERIFY(!viewer.controlAllowed() && !toggle->isVisible());
+        QVERIFY(!preview->mouseSession());
+        QTest::mouseRelease(window, Qt::LeftButton, {}, center);
+        QCOMPARE(reliable.size(), 2);
+        QCOMPARE(reliable.last().type, InputEvent::ReleaseAll);
+        QCOMPARE(viewer.state(), Session::Connected);
+        viewer.disconnectPeer();
+        QTRY_COMPARE(host.state(), Session::Idle);
+    }
+
+    void testPictureReflectsAuthorizedMouse()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(test::TestPeer::create);
+        viewer.setVideoFactory(test::TestPeer::create);
+        QString description;
+        PreviewSource source(host, PreviewSource::forHost(host, true, description));
+        const auto marker = [&] { return viewer.previewFrame().pixelColor(320, 90); };
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            host.setControlAllowed(true);
+            QVERIFY2(host.startListening(0), qPrintable(host.status()));
+            viewer.connectTo(host.deviceId(), host.temporaryPassword());
+            QTRY_VERIFY(viewer.hasPreviewFrame());
+            const auto background = marker();
+            QVERIFY(viewer.sendInput({InputEvent::Move, 0, 32768, 16384}));
+            QTRY_COMPARE(marker(), QColor(Qt::cyan));
+            QVERIFY(viewer.sendInput({InputEvent::ButtonDown, 1, 32768, 16384}));
+            QTRY_COMPARE(marker(), QColor(Qt::yellow));
+            host.setControlAllowed(false);
+            QTRY_COMPARE(marker(), background);
+            host.stopListening();
+            QTRY_COMPARE(viewer.state(), Session::Idle);
         }
     }
 
