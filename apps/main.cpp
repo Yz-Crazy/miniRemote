@@ -6,6 +6,8 @@
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_WEBRTC_VIDEO)
 #include "input/windows/WindowsInput.h"
 #include "media/windows/SystemAudio.h"
+#elif defined(Q_OS_MACOS) && defined(MINIREMOTE_WEBRTC_VIDEO)
+#include "media/macos/SystemAudio.h"
 #endif
 
 #include <QElapsedTimer>
@@ -41,6 +43,11 @@ static int checkStartup(QGuiApplication &app, QQuickWindow *window, const remote
 #ifdef Q_OS_WIN
     if (QSslSocket::activeBackend() != "openssl") {
         qCritical("Expected the OpenSSL TLS backend.");
+        return EXIT_FAILURE;
+    }
+#elif defined(Q_OS_MACOS) && defined(MINIREMOTE_WEBRTC_VIDEO)
+    if (session.audioSupported() != (std::string_view(REMOTE_ROLE) == "viewer")) {
+        qCritical("Expected system audio playback on the macOS viewer only.");
         return EXIT_FAILURE;
     }
 #endif
@@ -122,6 +129,9 @@ int main(int argc, char *argv[])
     session.setVideoFactory(remote::createVideoPeer);
 #ifdef Q_OS_WIN
     session.setAudioDriver(mode == remote::Session::Host ? remote::captureSystemAudio : remote::playSystemAudio);
+#elif defined(Q_OS_MACOS)
+    if (mode == remote::Session::Viewer)
+        session.setAudioDriver(remote::playSystemAudio);
 #endif
 #endif
     remote::PreviewSource::OpenStream capture;

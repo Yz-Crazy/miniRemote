@@ -3,6 +3,10 @@
 #include "M1AudioTone.h"
 #include "TestPeer.h"
 
+#ifdef Q_OS_MACOS
+#include "media/macos/SystemAudio.h"
+#endif
+
 #include <QJsonDocument>
 #include <QScopedValueRollback>
 #include <QTemporaryDir>
@@ -552,6 +556,60 @@ private slots:
         viewer.disconnectPeer();
         QTRY_COMPARE(host.state(), Session::Idle);
     }
+
+#ifdef Q_OS_MACOS
+    void macPlaybackPreservesStereoAndStopsOnCancellation()
+    {
+        const auto format = MacAudioPlayback::format();
+        QCOMPARE(format.mFormatID, UInt32(kAudioFormatLinearPCM));
+        QCOMPARE(format.mSampleRate, 48000.0);
+        QCOMPARE(format.mChannelsPerFrame, 2u);
+        QCOMPARE(format.mBitsPerChannel, 16u);
+        QCOMPARE(format.mBytesPerFrame, 4u);
+        QCOMPARE(format.mBytesPerPacket, 4u);
+        QCOMPARE(format.mFramesPerPacket, 1u);
+        QCOMPARE(format.mFormatFlags, UInt32(kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked));
+
+        const QHostAddress local(QHostAddress::LocalHost);
+        auto host = TestPeer::create(true, local, local, true, false);
+        auto viewer = TestPeer::create(false, local, local, true, false);
+        AudioFrames::Block samples{};
+        for (int frame = 0; frame < AudioFrames::framesPerBlock; ++frame) {
+            samples[frame * 2] = std::int16_t(frame);
+            samples[frame * 2 + 1] = std::int16_t(-frame);
+        }
+        QVERIFY(host->sendAudio(samples));
+        AudioFrames::Block output{};
+        AudioStreamPacketDescription packet{};
+        AudioQueueBuffer buffer(output.data(), sizeof(output), &packet, 1);
+        bool active = true;
+        MacAudioPlayback playback{*viewer, [&] { return active; }};
+        QVERIFY(playback.fill(buffer));
+        QCOMPARE(buffer.mAudioDataByteSize, 1920u);
+        QVERIFY(output == samples);
+        QVERIFY(host->sendAudio({}));
+        QVERIFY(playback.fill(buffer));
+        QVERIFY(output == AudioFrames::Block{});
+        active = false;
+        QVERIFY(!playback.fill(buffer));
+        QCOMPARE(buffer.mAudioDataByteSize, 0u);
+        QVERIFY(playback.error.isEmpty());
+        QVERIFY(playSystemAudio(*viewer, local, playback.active).isEmpty());
+    }
+
+    void macPlaybackDoesNotReplayOnError()
+    {
+        TestPeer unavailable(false);
+        MacAudioPlayback playback{unavailable, [] { return true; }};
+        AudioFrames::Block output{};
+        AudioStreamPacketDescription packet{};
+        AudioQueueBuffer buffer(output.data(), sizeof(output), &packet, 1);
+        buffer.mAudioDataByteSize = sizeof(output);
+        QVERIFY(!playback.fill(buffer));
+        QCOMPARE(buffer.mAudioDataByteSize, 0u);
+        QVERIFY(!playback.error.isEmpty());
+    }
+#endif
 
     void unsupportedAudioDoesNotCapture()
     {
