@@ -1,6 +1,7 @@
 #include "VideoPeer.h"
 
 #include "VideoBridge.h"
+#include "media/HardwareVideo.h"
 
 #include <cstring>
 
@@ -94,16 +95,29 @@ private:
 
 VideoCodecs videoCapabilities(bool sending)
 {
-    return remoteVideoSupportsVp8(sending) ? VideoCodec::Vp8Libvpx : VideoCodec::None;
+    VideoCodecs codecs;
+    if (remoteVideoSupportsVp8(sending))
+        codecs |= VideoCodec::Vp8Libvpx;
+#ifdef MINIREMOTE_HARDWARE_H264
+    if (supportsHardwareVideo(sending))
+        codecs |= VideoCodec::H264Hardware;
+#endif
+    return codecs;
 }
 
 std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &local, const QHostAddress &remote,
                                            bool audio, bool input, VideoCodec codec)
 {
-    if (codec != VideoCodec::Vp8Libvpx || local.protocol() != QAbstractSocket::IPv4Protocol ||
-        remote.protocol() != QAbstractSocket::IPv4Protocol)
+    if (local.protocol() != QAbstractSocket::IPv4Protocol || remote.protocol() != QAbstractSocket::IPv4Protocol)
         return {};
-    auto *peer = remoteVideoCreateV3(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input);
+    const RemoteH264 *hardware = nullptr;
+#ifdef MINIREMOTE_HARDWARE_H264
+    if (codec == VideoCodec::H264Hardware)
+        hardware = &hardwareVideo();
+#endif
+    if (!hardware && codec != VideoCodec::Vp8Libvpx)
+        return {};
+    auto *peer = remoteVideoCreateV4(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, hardware);
     if (!peer)
         return {};
     return std::make_unique<NativeVideoPeer>(peer);

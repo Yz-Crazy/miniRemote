@@ -1,0 +1,248 @@
+#pragma once
+
+#include "HardwareH264.h"
+#include "api/video/encoded_image.h"
+#include "api/video/i420_buffer.h"
+#include "api/video_codecs/video_decoder_factory.h"
+#include "api/video_codecs/video_encoder_factory.h"
+#include "modules/video_coding/codecs/interface/common_constants.h"
+#include "modules/video_coding/include/video_codec_interface.h"
+#include "modules/video_coding/include/video_error_codes.h"
+#include "third_party/libyuv/include/libyuv.h"
+
+#include <algorithm>
+#include <atomic>
+#include <memory>
+#include <utility>
+
+namespace miniremote {
+
+inline const webrtc::CodecParameterMap H264Parameters{
+    {"profile-level-id", "64002a"}, {"packetization-mode", "1"}, {"level-asymmetry-allowed", "1"},
+};
+
+inline bool matchesH264(const webrtc::CodecParameterMap &parameters)
+{
+    for (const auto &[key, value] : H264Parameters) {
+        const auto found = parameters.find(key);
+        if (found == parameters.end() || found->second != value)
+            return false;
+    }
+    return true;
+}
+
+struct H264Backend {
+    RemoteH264 api;
+    std::atomic_bool failed{false};
+    std::atomic_int badKeys{0};
+};
+
+class H264Encoder final : public webrtc::VideoEncoder {
+public:
+    explicit H264Encoder(std::shared_ptr<H264Backend> backend) : backend_(std::move(backend)) {}
+    ~H264Encoder() override { Release(); }
+
+    int InitEncode(const webrtc::VideoCodec *codec, const Settings &) override
+    {
+        Release();
+        if (!codec || codec->codecType != webrtc::kVideoCodecH264 || !validH264Size(codec->width, codec->height))
+            return fail();
+        fps_ = std::clamp<int>(codec->maxFramerate, 1, 60);
+        bitrate_ = std::clamp<uint32_t>(codec->startBitrate, 1, 8000) * 1000;
+        width_ = codec->width;
+        height_ = codec->height;
+        encoder_ = backend_->api.openEncoder(width_, height_, fps_, bitrate_);
+        needKey_ = true;
+        return encoder_ ? WEBRTC_VIDEO_CODEC_OK : fail();
+    }
+
+    int32_t RegisterEncodeCompleteCallback(webrtc::EncodedImageCallback *callback) override
+    {
+        callback_ = callback;
+        return WEBRTC_VIDEO_CODEC_OK;
+    }
+
+    int32_t Release() override
+    {
+        if (encoder_)
+            backend_->api.closeEncoder(std::exchange(encoder_, nullptr));
+        return WEBRTC_VIDEO_CODEC_OK;
+    }
+
+    void SetRates(const RateControlParameters &rates) override
+    {
+        if (rates.framerate_fps > 0)
+            fps_ = int(std::clamp(rates.framerate_fps, 1.0, 60.0) + 0.5);
+        bitrate_ = std::min<uint32_t>(rates.bitrate.get_sum_bps(), 8'000'000);
+        if (!bitrate_)
+            needKey_ = true;
+    }
+
+    EncoderInfo GetEncoderInfo() const override
+    {
+        EncoderInfo info;
+        info.implementation_name = "NVENC";
+        info.is_hardware_accelerated = true;
+        info.requested_resolution_alignment = 2;
+        return info;
+    }
+
+    int32_t Encode(const webrtc::VideoFrame &frame, const std::vector<webrtc::VideoFrameType> *types) override
+    {
+        if (!encoder_ || !callback_)
+            return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
+        if (!bitrate_)
+            return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
+        if (types && !types->empty() && types->front() == webrtc::VideoFrameType::kVideoFrameKey)
+            needKey_ = true;
+        const auto pixels = frame.video_frame_buffer()->ToI420();
+        if (!pixels || pixels->width() != width_ || pixels->height() != height_)
+            return fail();
+        struct Job {
+            const webrtc::I420BufferInterface &pixels;
+            webrtc::EncodedImage image;
+        } job{*pixels, {}};
+        const auto fill = [](void *context, uint8_t *luma, int stride, uint8_t *uv, int uvStride) {
+            const auto &source = static_cast<Job *>(context)->pixels;
+            return libyuv::I420ToNV12(source.DataY(), source.StrideY(), source.DataU(), source.StrideU(),
+                                      source.DataV(), source.StrideV(), luma, stride, uv, uvStride,
+                                      source.width(), source.height()) == 0;
+        };
+        const auto write = [](void *context, const uint8_t *data, size_t size, bool key) {
+            if (!data || !size || size > MaxH264FrameBytes)
+                return false;
+            auto &image = static_cast<Job *>(context)->image;
+            image.SetEncodedData(webrtc::EncodedImageBuffer::Create(data, size));
+            image.set_frame_type(key ? webrtc::VideoFrameType::kVideoFrameKey : webrtc::VideoFrameType::kVideoFrameDelta);
+            return true;
+        };
+        if (!backend_->api.encode(encoder_, fps_, bitrate_, needKey_, &job, fill, write) || !job.image.size())
+            return fail();
+        auto &image = job.image;
+        image._encodedWidth = width_;
+        image._encodedHeight = height_;
+        image.SetRtpTimestamp(frame.rtp_timestamp());
+        image.capture_time_ms_ = frame.timestamp_us() / 1000;
+        const bool key = image.IsKey();
+        if (needKey_ && !key)
+            return fail();
+        webrtc::CodecSpecificInfo codec;
+        codec.codecType = webrtc::kVideoCodecH264;
+        codec.codecSpecific.H264 = {webrtc::H264PacketizationMode::NonInterleaved, webrtc::kNoTemporalIdx, false, key};
+        needKey_ = callback_->OnEncodedImage(image, &codec).error != webrtc::EncodedImageCallback::Result::OK;
+        return needKey_ ? WEBRTC_VIDEO_CODEC_ERROR : WEBRTC_VIDEO_CODEC_OK;
+    }
+
+private:
+    int fail()
+    {
+        backend_->failed = true;
+        return WEBRTC_VIDEO_CODEC_ERROR;
+    }
+
+    std::shared_ptr<H264Backend> backend_;
+    void *encoder_ = nullptr;
+    webrtc::EncodedImageCallback *callback_ = nullptr;
+    int width_ = 0;
+    int height_ = 0;
+    int fps_ = 0;
+    uint32_t bitrate_ = 0;
+    bool needKey_ = true;
+};
+
+class H264Decoder final : public webrtc::VideoDecoder {
+public:
+    explicit H264Decoder(std::shared_ptr<H264Backend> backend) : backend_(std::move(backend)) {}
+    ~H264Decoder() override { Release(); }
+
+    bool Configure(const Settings &settings) override
+    {
+        Release();
+        if (settings.codec_type() != webrtc::kVideoCodecH264)
+            return false;
+        decoder_ = backend_->api.openDecoder();
+        if (!decoder_)
+            backend_->failed = true;
+        return decoder_ != nullptr;
+    }
+
+    int32_t RegisterDecodeCompleteCallback(webrtc::DecodedImageCallback *callback) override
+    {
+        callback_ = callback;
+        return WEBRTC_VIDEO_CODEC_OK;
+    }
+
+    int32_t Release() override
+    {
+        if (decoder_)
+            backend_->api.closeDecoder(std::exchange(decoder_, nullptr));
+        return WEBRTC_VIDEO_CODEC_OK;
+    }
+
+    DecoderInfo GetDecoderInfo() const override
+    {
+#ifdef WEBRTC_WIN
+        return {"NVDEC", true};
+#else
+        return {"VideoToolbox", true};
+#endif
+    }
+
+    int32_t Decode(const webrtc::EncodedImage &image, int64_t) override
+    {
+        if (!decoder_ || !callback_)
+            return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
+        webrtc::scoped_refptr<webrtc::I420Buffer> pixels;
+        const auto write = [](void *context, int width, int height, const uint8_t *luma, int stride,
+                              const uint8_t *uv, int uvStride) {
+            if (!validH264Size(width, height) || !luma || !uv || stride < width || uvStride < width)
+                return false;
+            auto &output = *static_cast<webrtc::scoped_refptr<webrtc::I420Buffer> *>(context);
+            output = webrtc::I420Buffer::Create(width, height);
+            return libyuv::NV12ToI420(luma, stride, uv, uvStride, output->MutableDataY(), output->StrideY(),
+                                      output->MutableDataU(), output->StrideU(), output->MutableDataV(),
+                                      output->StrideV(), width, height) == 0;
+        };
+        if (!image.size() || image.size() > MaxH264FrameBytes ||
+            !backend_->api.decode(decoder_, image.data(), image.size(), &pixels, write) || !pixels) {
+            if (image.IsKey() && ++backend_->badKeys >= 3)
+                backend_->failed = true;
+            return WEBRTC_VIDEO_CODEC_ERROR;
+        }
+        backend_->badKeys = 0;
+        auto frame = webrtc::VideoFrame::Builder().set_video_frame_buffer(pixels)
+                         .set_rtp_timestamp(image.RtpTimestamp()).build();
+        return callback_->Decoded(frame);
+    }
+
+private:
+    std::shared_ptr<H264Backend> backend_;
+    void *decoder_ = nullptr;
+    webrtc::DecodedImageCallback *callback_ = nullptr;
+};
+
+template <class Factory, class Interface, class Implementation>
+class H264Factory final : public Factory {
+public:
+    explicit H264Factory(std::shared_ptr<H264Backend> backend) : backend_(std::move(backend)) {}
+
+    std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override
+    {
+        return {{"H264", H264Parameters}};
+    }
+
+    std::unique_ptr<Interface> Create(const webrtc::Environment &, const webrtc::SdpVideoFormat &format) override
+    {
+        if (!backend_ || format.name != "H264" || !matchesH264(format.parameters))
+            return {};
+        return std::make_unique<Implementation>(backend_);
+    }
+
+private:
+    std::shared_ptr<H264Backend> backend_;
+};
+
+using H264EncoderFactory = H264Factory<webrtc::VideoEncoderFactory, webrtc::VideoEncoder, H264Encoder>;
+using H264DecoderFactory = H264Factory<webrtc::VideoDecoderFactory, webrtc::VideoDecoder, H264Decoder>;
+
+}

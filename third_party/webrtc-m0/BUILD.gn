@@ -73,14 +73,18 @@ rtc_shared_library("miniremote_m0_rtc") {
     "//api/audio_codecs:opus_audio_decoder_factory",
     "//api/audio_codecs:opus_audio_encoder_factory",
     "//api/environment:environment_factory",
+    "//api/video:encoded_image",
     "//api/video:video_broadcaster",
     "//api/video:video_frame",
+    "//api/video_codecs:video_codecs_api",
     "//api/video_codecs:video_decoder_factory_template",
     "//api/video_codecs:video_decoder_factory_template_libvpx_vp8_adapter",
     "//api/video_codecs:video_encoder_factory_template",
     "//api/video_codecs:video_encoder_factory_template_libvpx_vp8_adapter",
     "//media:codec",
     "//modules/audio_device:audio_device_default",
+    "//modules/video_coding:codec_globals_headers",
+    "//modules/video_coding:video_codec_interface",
     "//pc:session_description",
     "//pc:video_track_source",
     "//rtc_base:copy_on_write_buffer",
@@ -93,6 +97,8 @@ rtc_shared_library("miniremote_m0_rtc") {
   ]
   defines = [ "MINIREMOTE_M0_RTC_EXPORTS" ]
   sources = [
+    "H264VideoCodec.h",
+    "HardwareH264.h",
     "InputChannel.h",
     "SystemAudio.h",
     "VideoBridge.cpp",
@@ -102,13 +108,11 @@ rtc_shared_library("miniremote_m0_rtc") {
   ]
   if (is_win) {
     deps += [
-      "//api/video_codecs:video_codecs_api",
       "//common_video",
       "//media:rtc_sdp_video_format_utils",
       "//modules/rtp_rtcp",
       "//modules/rtp_rtcp:rtp_rtcp_format",
       "//modules/video_coding",
-      "//modules/video_coding:codec_globals_headers",
       "//rtc_base:win32_socket_init",
     ]
     sources += [

@@ -2,7 +2,7 @@
 
 当前是局域网远程协助开发版，默认只读。`remote-host` 和 `remote-viewer` 是独立的 Qt Quick 应用。主控端使用被控端的 9 位固定设备 ID 和有效验证码，默认在本机或同一 IPv4 子网发起 WSS 连接。可路由的私网子网之间可选用[站点目录](docs/lab.md#M1-站点目录)。验证码验证通过即授权本次连接，一个实例同时接受一个会话。远程协助开关默认关闭，监听地址默认选择 `127.0.0.1`。
 
-正式里程碑见 [MVP 设计与验收](docs/自建低延迟远程控制_MVP设计与验收.md)。Windows 的 `full` 和 macOS 的 `macos-rtc` 使用原生 WebRTC VP8 视频；Windows `clients` 和 `macos-dev` 使用 WSS 上的 JPEG。两端须使用相同版本和视频协议。Windows `full` 双机可选共享系统声音和桌面键鼠控制（待真机验证），尚不支持游戏相对鼠标。
+正式里程碑见 [MVP 设计与验收](docs/自建低延迟远程控制_MVP设计与验收.md)。Windows 的 `full` 和 macOS 的 `macos-rtc` 使用原生 WebRTC 视频，优先协商硬件 H.264，兼容软件 VP8；Windows `clients` 和 `macos-dev` 使用 WSS 上的 JPEG。两端须使用相同版本和视频协议。Windows `full` 双机可选共享系统声音和桌面键鼠控制（待真机验证），尚不支持游戏相对鼠标。
 
 ## 构建与运行
 
@@ -56,15 +56,17 @@ cmake --install out/build/windows-release --config Release --prefix out/stage
 
 M0 的固定版本 WebRTC 构建入口、Qt 探针和验收步骤见 [实验手册](docs/lab.md)。
 
-### M1 集显 Windows 视频联测
+### M1 Windows 视频联测
 
 推送到 `main` 或 `m1/webrtc-video` 会自动触发 Windows Release，分别构建 `clients` 和 `full`。其他分支可从 Run workflow 选择分支手动运行。Windows 双机联测时，从同一次构建下载 `miniRemote-windows-x64-full`，两端解压同一包。与 Mac 联测时，核对两个工作流的提交号是否一致。本地编译按实验手册传入重新构建的 `MINIREMOTE_M0_RTC_DIR`，旧版 DLL 不提供视频接口。
 
 在包根目录先运行 `.\bin\remote-host.exe --test-picture` 和 `.\bin\remote-viewer.exe`，按下节连接。确认显示“WebRTC 视频已连接”、测试图帧号持续变化，本地结束后清屏。退出被控端后去掉 `--test-picture` 再启动，验证主屏共享。双机联测时在可信的本地网络为两个应用允许 UDP 通信，记录两端构建号、环境、连接方式、画面和断开结果。
 
-`full` 被控端在 WebRTC 就绪后才通过 DXGI 采集主屏幕。后台线程按档位取最新画面，读回 CPU，用 VP8 软件编解码，无需 NVIDIA 或外部 FFmpeg。桌面静止时低频复用本次连接的最近一帧。切换系统显示模式导致采集失效时会结束会话，待显示器稳定后重新连接。
+`full` 被控端在 WebRTC 就绪后才通过 DXGI 采集主屏幕。后台线程按档位取最新画面，桌面静止时低频复用本次连接的最近一帧。切换系统显示模式导致采集失效时会结束会话，待显示器稳定后重新连接。
 
-每次连接时，被控端检查编码器、主控端检查解码器，自动选择双方都能用的方案。当前正式视频链路仅注册 VP8（libvpx），H.264 硬件优先策略只用测试替身验证，M0 探针不计入客户端能力。没有共同方案时停止连接，不切换到 JPEG。连接就绪后在「会话信息」查看编解码器、编码和解码模式。
+每次连接时，被控端检查编码器、主控端检查解码器。Windows 被控端可用 NVIDIA NVENC，且主控端可用 Windows NVDEC 或 macOS VideoToolbox 硬解时，优先使用 H.264 High 4.2。Windows 目前只检查 CUDA 设备 0。仅有集显的 Windows 端、Mac 测试图发送端或硬件探测失败时，双方支持 VP8 就使用 libvpx 软件编解码。无需安装 FFmpeg。
+
+在「会话信息」查看选定的编解码器、编码和解码模式。无共同方案时停止连接，不切换到 JPEG。硬件运行中发生不可恢复的错误会结束会话，不会静默改用 VP8；重连时重新检测。当前硬件路径仍经 CPU 回读和像素转换，不是 GPU 零拷贝，Windows 硬件链路待真机验证。两端需要同一提交的新版 WebRTC 库，详见[联测步骤](docs/lab.md#M1-视频编解码协商)。
 
 在主控会话窗口点「画质」，无需断开即可切换流畅（默认 720p30）、标准（1080p30）或高清（1080p60）。只在支持切档的 WebRTC 会话提供，切换不改变被控端的显示设置。打开菜单会停止键鼠转发。被控端确认后更新目标，无法应用时回退，重连恢复流畅档。
 
@@ -94,7 +96,7 @@ CTest 的 `m1-video` 在 Windows `full` 和 macOS `macos-rtc` 构建使用真实
 
 **安全回环（可同机）**：Windows `full` 或 macOS `macos-rtc` 被控端用 `--test-picture` 启动，在开启协助前点击「控制通道 → 授权下次连接」，勾选「同时测试键盘」并确认。主控开启相应转发后，鼠标操作显示圆点、按钮和滚轮值；按住键盘按键显示绿色方块和按住的键数，不显示输入内容，不操作系统桌面。
 
-详见[双控制通道回环](docs/lab.md#M1-双控制通道回环)。原生库需从同一提交重新构建，旧版库没有 `remoteVideoCreateV3` 接口。
+详见[双控制通道回环](docs/lab.md#M1-双控制通道回环)。原生库需从同一提交重新构建，旧版库没有 `remoteVideoCreateV4` 接口。
 
 ### 本机和局域网连接
 

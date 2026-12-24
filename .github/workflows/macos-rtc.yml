@@ -15,6 +15,7 @@ on:
       - apps/**
       - src/**
       - tests/M1Audio*
+      - tests/M1H*
       - tests/M1VideoTest.cpp
       - tests/M1ViewerTest.cpp
       - tests/PairingTest.cpp
@@ -105,7 +106,7 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: 'v0.16.0'
-      - name: Verify native VP8 loopback and application startup
+      - name: Verify native WebRTC loopback and application startup
         env:
           SCCACHE_GHA_ENABLED: 'true'
         run: |
@@ -116,7 +117,7 @@ jobs:
           for app in remote-host remote-viewer; do
             cmp "out/rtc-mac/$lib" "$build/$app.app/Contents/Frameworks/$lib"
           done
-          for exe in "$build"/remote-*.app/Contents/MacOS/remote-* "$build"/m1-*-tests "$build"/pairing-tests; do
+          for exe in "$build"/remote-*.app/Contents/MacOS/remote-* "$build"/m1-video-tests "$build"/m1-viewer-tests "$build"/pairing-tests; do
             otool -L "$exe" | awk '{print $1}' | grep -Fx "@rpath/$lib"
           done
           ctest --preset macos-rtc --output-on-failure --no-tests=error --output-junit "$PWD/out/ctest.xml"

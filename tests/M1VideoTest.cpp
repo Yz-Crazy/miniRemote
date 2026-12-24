@@ -4,6 +4,12 @@
 #include "M1AudioTone.h"
 #include "TestPeer.h"
 
+#ifdef MINIREMOTE_WEBRTC_VIDEO
+#include "M1H264Sample.h"
+#include "webrtc-m0/HardwareH264.h"
+#include "webrtc-m0/VideoBridge.h"
+#endif
+
 #ifdef Q_OS_MACOS
 #include "media/macos/SystemAudio.h"
 #endif
@@ -593,6 +599,92 @@ private slots:
         QCOMPARE(host.videoQuality().fps, 30);
     }
 
+#ifdef MINIREMOTE_WEBRTC_VIDEO
+    void nativeH264BridgeLoopback()
+    {
+        using Pixels = std::array<uint8_t, 320 * 180 * 3 / 2>;
+        const auto close = [](void *handle) { delete static_cast<Pixels *>(handle); };
+        const RemoteH264 fixture{
+            [](int width, int height, int, uint32_t) -> void * {
+                return width == 320 && height == 180 ? new Pixels{} : nullptr;
+            },
+            close,
+            [](void *handle, int, uint32_t, bool, void *context, FillNv12 fill, WriteH264 write) {
+                auto *luma = static_cast<Pixels *>(handle)->data();
+                auto *uv = luma + 320 * 180;
+                if (!fill(context, luma, 320, uv, 320) || luma[0] < 70 || luma[0] > 95 || uv[0] > 120 || uv[1] < 200)
+                    return false;
+                const auto key = test::redIdr320x180();
+                return write(context, reinterpret_cast<const uint8_t *>(key.constData()), size_t(key.size()), true);
+            },
+            []() -> void * { return new Pixels{}; },
+            close,
+            [](void *handle, const uint8_t *data, size_t size, void *context, WriteNv12 write) {
+                const QByteArrayView bytes(reinterpret_cast<const char *>(data), qsizetype(size));
+                const auto key = test::redIdr320x180();
+                if (!bytes.contains(key.sliced(key.indexOf(QByteArray::fromHex("00000165")))))
+                    return false;
+                auto &pixels = *static_cast<Pixels *>(handle);
+                pixels.fill(81);
+                for (size_t index = 320 * 180; index < pixels.size(); index += 2) {
+                    pixels[index] = 90;
+                    pixels[index + 1] = 240;
+                }
+                return write(context, 320, 180, pixels.data(), 320, pixels.data() + 320 * 180, 320);
+            }
+        };
+        using Peer = std::unique_ptr<RemoteVideo, decltype(&remoteVideoDestroy)>;
+        const auto loopback = QHostAddress(QHostAddress::LocalHost).toIPv4Address();
+        Peer host(remoteVideoCreateV4(true, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
+        Peer viewer(remoteVideoCreateV4(false, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
+        QVERIFY(host && viewer);
+        QImage input(321, 181, QImage::Format_RGB32);
+        input.fill(Qt::red);
+        QImage output;
+        QElapsedTimer timer;
+        timer.start();
+        while (output.isNull() && timer.elapsed() < 10000) {
+            const char *offer = nullptr;
+            const char *answer = nullptr;
+            const int sent = remoteVideoPoll(host.get(), &offer);
+            const int received = remoteVideoPoll(viewer.get(), &answer);
+            QVERIFY(sent >= 0 && received >= 0);
+            if (offer) {
+                QByteArray altered(offer);
+                QVERIFY(altered.contains("profile-level-id=64002a"));
+                altered.replace("profile-level-id=64002a", "profile-level-id=640033");
+                QVERIFY(!remoteVideoDescribe(viewer.get(), altered.constData()));
+                QVERIFY(remoteVideoDescribe(viewer.get(), offer));
+            }
+            if (answer) {
+                QVERIFY(QByteArrayView(answer).contains("profile-level-id=64002a"));
+                QVERIFY(remoteVideoDescribe(host.get(), answer));
+            }
+            if (sent && received) {
+                QVERIFY(remoteVideoSend(host.get(), input.constBits(), input.width(), input.height(), int(input.bytesPerLine())));
+                remoteVideoRead(viewer.get(), [](void *context, int width, int height) {
+                    auto &frame = *static_cast<QImage *>(context);
+                    frame = QImage(width, height, QImage::Format_RGB32);
+                    return frame.bits();
+                }, &output);
+            }
+            QTest::qWait(33);
+        }
+        QCOMPARE(output.size(), QSize(320, 180));
+        QVERIFY(output.pixelColor(50, 50).red() > 200);
+        input.fill(Qt::blue);
+        timer.restart();
+        int status = 1;
+        while (status == 1 && timer.elapsed() < 3000) {
+            QVERIFY(remoteVideoSend(host.get(), input.constBits(), input.width(), input.height(), int(input.bytesPerLine())));
+            QTest::qWait(33);
+            const char *description = nullptr;
+            status = remoteVideoPoll(host.get(), &description);
+        }
+        QCOMPARE(status, -1);
+    }
+#endif
+
     void authenticatedVideoAndStop()
     {
         QTemporaryDir data;
@@ -600,9 +692,13 @@ private slots:
         Session host(Session::Host, data.filePath("host"));
         Session viewer(Session::Viewer, data.filePath("viewer"));
 #ifdef MINIREMOTE_WEBRTC_VIDEO
+        const auto expected = selectVideoCodec(nativeVideoFactory.capabilities(true), nativeVideoFactory.capabilities(false));
+        QVERIFY(expected != VideoCodec::None);
+        const bool hardware = expected == VideoCodec::H264Hardware;
         host.setVideoFactory(nativeVideoFactory);
         viewer.setVideoFactory(nativeVideoFactory);
 #else
+        constexpr bool hardware = false;
         host.setVideoFactory(TestPeer::factory);
         viewer.setVideoFactory(TestPeer::factory);
 #endif
@@ -625,8 +721,9 @@ private slots:
         QCOMPARE(viewer.previewFrame().size(), QSize(640, 360));
         QVERIFY(viewer.previewFrame().pixelColor(50, 50).red() > 200);
         QVERIFY(viewer.sessionInfo().value("videoReady").toBool());
-        QCOMPARE(viewer.sessionInfo().value("videoCodec").toString(), QStringLiteral("VP8"));
-        QVERIFY(!viewer.sessionInfo().value("hardwareVideo").toBool());
+        QCOMPARE(viewer.sessionInfo().value("videoCodec").toString(),
+                 hardware ? QStringLiteral("H.264") : QStringLiteral("VP8"));
+        QCOMPARE(viewer.sessionInfo().value("hardwareVideo").toBool(), hardware);
         QTRY_VERIFY(viewer.liveStats().value("fps").toDouble() > 0);
 #ifdef MINIREMOTE_WEBRTC_VIDEO
         QTRY_COMPARE(viewer.liveStats().value("route").toString(), QStringLiteral("direct_udp"));

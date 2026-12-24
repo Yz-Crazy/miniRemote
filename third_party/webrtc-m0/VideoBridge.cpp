@@ -1,5 +1,6 @@
 #include "VideoBridge.h"
 
+#include "H264VideoCodec.h"
 #include "InputChannel.h"
 #include "SystemAudio.h"
 #include "VideoSource.h"
@@ -80,7 +81,7 @@ private:
 };
 
 bool allowed(const webrtc::SessionDescriptionInterface &description, const webrtc::IPAddress &address,
-             bool audio, bool input)
+             bool audio, bool input, bool hardware)
 {
     const auto &contents = description.description()->contents();
     if (contents.size() != 1u + unsigned(audio) + unsigned(input) || contents.front().rejected)
@@ -90,15 +91,16 @@ bool allowed(const webrtc::SessionDescriptionInterface &description, const webrt
         ? webrtc::RtpTransceiverDirection::kSendOnly : webrtc::RtpTransceiverDirection::kRecvOnly;
     if (!video || video->direction() != direction)
         return false;
-    bool hasVp8 = false;
+    bool hasVideo = false;
     for (const auto &codec : video->codecs()) {
         if (!codec.IsMediaCodec())
             continue;
-        if (codec.name != "VP8" || codec.clockrate != 90000)
+        if (codec.clockrate != 90000 || codec.name != (hardware ? "H264" : "VP8") ||
+            (hardware && !miniremote::matchesH264(codec.params)))
             return false;
-        hasVp8 = true;
+        hasVideo = true;
     }
-    if (!hasVp8)
+    if (!hasVideo)
         return false;
     if (audio || input) {
         const auto *bundle = description.description()->GetGroupByName("BUNDLE");
@@ -232,8 +234,13 @@ struct RemoteVideo {
         dependencies.adm = device;
         dependencies.audio_encoder_factory = webrtc::CreateOpusAudioEncoderFactory();
         dependencies.audio_decoder_factory = webrtc::CreateOpusAudioDecoderFactory();
-        dependencies.video_encoder_factory = std::make_unique<EncoderFactory>();
-        dependencies.video_decoder_factory = std::make_unique<DecoderFactory>();
+        if (hardware) {
+            dependencies.video_encoder_factory = std::make_unique<miniremote::H264EncoderFactory>(sending ? hardware : nullptr);
+            dependencies.video_decoder_factory = std::make_unique<miniremote::H264DecoderFactory>(sending ? nullptr : hardware);
+        } else {
+            dependencies.video_encoder_factory = std::make_unique<EncoderFactory>();
+            dependencies.video_decoder_factory = std::make_unique<DecoderFactory>();
+        }
         webrtc::EnableMedia(dependencies);
         factory = webrtc::CreateModularPeerConnectionFactory(std::move(dependencies));
         if (!factory)
@@ -289,7 +296,7 @@ struct RemoteVideo {
             return false;
         auto description = webrtc::CreateSessionDescription(
             sending ? webrtc::SdpType::kAnswer : webrtc::SdpType::kOffer, sdp);
-        if (!description || !allowed(*description, peerIp, withAudio, withInput))
+        if (!description || !allowed(*description, peerIp, withAudio, withInput, bool(hardware)))
             return false;
         remoteSet = webrtc::make_ref_counted<miniremote::SetDescription>();
         peer->SetRemoteDescription(remoteSet.get(), description.release());
@@ -299,6 +306,8 @@ struct RemoteVideo {
     int poll(const char **description)
     {
         using State = PeerConnectionInterface::PeerConnectionState;
+        if (hardware && hardware->failed)
+            return -1;
         const auto state = peer->peer_connection_state();
         if (observer.unexpectedChannel || state == State::kFailed || state == State::kClosed || state == State::kDisconnected)
             return -1;
@@ -342,7 +351,7 @@ struct RemoteVideo {
             if (peer->ice_gathering_state() != PeerConnectionInterface::kIceGatheringComplete)
                 return 0;
             const auto *local = peer->local_description();
-            if (!local || !allowed(*local, localIp, withAudio, withInput))
+            if (!local || !allowed(*local, localIp, withAudio, withInput, bool(hardware)))
                 return -1;
             localSdp = local->ToString();
             *description = localSdp.c_str();
@@ -379,6 +388,7 @@ struct RemoteVideo {
     const webrtc::IPAddress peerIp;
     const bool withAudio;
     const bool withInput;
+    std::shared_ptr<miniremote::H264Backend> hardware;
 #ifdef WEBRTC_WIN
     webrtc::WinsockInitializer winsock;
 #endif
@@ -406,9 +416,17 @@ bool remoteVideoSupportsVp8(bool sending)
     return sending ? supportsVp8<EncoderFactory>() : supportsVp8<DecoderFactory>();
 }
 
-RemoteVideo *remoteVideoCreateV3(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input)
+RemoteVideo *remoteVideoCreateV4(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
+                                 const RemoteH264 *hardware)
 {
     auto video = std::make_unique<RemoteVideo>(sending, localIp, peerIp, audio, input);
+    if (hardware) {
+        if (sending ? (!hardware->openEncoder || !hardware->closeEncoder || !hardware->encode)
+                    : (!hardware->openDecoder || !hardware->closeDecoder || !hardware->decode))
+            return nullptr;
+        video->hardware = std::make_shared<miniremote::H264Backend>();
+        video->hardware->api = *hardware;
+    }
 #ifdef WEBRTC_WIN
     if (video->winsock.error())
         return nullptr;
@@ -510,6 +528,12 @@ bool remoteVideoSend(RemoteVideo *video, const uint8_t *pixels, int width, int h
     if (!video->sending || !video->ready || !pixels || width <= 0 || width > 1920 || height <= 0 || height > 1080
         || stride < width * 4)
         return false;
+    if (video->hardware) {
+        width -= width % 2;
+        height -= height % 2;
+        if (!validH264Size(width, height))
+            return false;
+    }
     const auto buffer = webrtc::I420Buffer::Create(width, height);
     if (libyuv::ARGBToI420(pixels, stride, buffer->MutableDataY(), buffer->StrideY(),
                            buffer->MutableDataU(), buffer->StrideU(), buffer->MutableDataV(), buffer->StrideV(),
