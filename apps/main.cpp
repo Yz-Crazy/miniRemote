@@ -126,7 +126,7 @@ int main(int argc, char *argv[])
     remote::Session session(mode, smoke ? profile->path()
                                         : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
 #ifdef MINIREMOTE_WEBRTC_VIDEO
-    session.setVideoFactory(remote::createVideoPeer);
+    session.setVideoFactory(remote::nativeVideoFactory);
 #ifdef Q_OS_WIN
     session.setAudioDriver(mode == remote::Session::Host ? remote::captureSystemAudio : remote::playSystemAudio);
 #elif defined(Q_OS_MACOS)

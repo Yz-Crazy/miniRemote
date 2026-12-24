@@ -1,5 +1,7 @@
 #pragma once
 
+#include "rtc/VideoCodec.h"
+
 #include <QByteArray>
 #include <QHostAddress>
 #include <QJsonObject>
@@ -8,21 +10,21 @@
 namespace remote {
 
 inline constexpr int ProtocolVersion = 3;
-inline constexpr auto VideoProfile = "rtc-vp8-v1";
-inline constexpr auto AudioVideoProfile = "rtc-vp8-opus-v1";
-inline constexpr auto InputVideoProfile = "rtc-vp8-input-v1";
-inline constexpr auto InputAudioVideoProfile = "rtc-vp8-opus-input-v1";
-inline constexpr auto KeyboardVideoProfile = "rtc-vp8-keyboard-mouse-v1";
-inline constexpr auto KeyboardAudioVideoProfile = "rtc-vp8-opus-keyboard-mouse-v1";
+inline constexpr int CodecVersion = 1;
 
-inline const char *videoProfile(bool audio, bool input, bool keyboard = false)
-{
-    if (input && keyboard)
-        return audio ? KeyboardAudioVideoProfile : KeyboardVideoProfile;
-    if (input)
-        return audio ? InputAudioVideoProfile : InputVideoProfile;
-    return audio ? AudioVideoProfile : VideoProfile;
-}
+struct VideoProfile {
+    VideoCodec codec = VideoCodec::None;
+    bool audio = false;
+    bool input = false;
+    bool keyboard = false;
+
+    QByteArray name() const;
+    static VideoProfile parse(const QString &name, VideoCodec codec);
+};
+
+VideoCodecs readVideoCodecs(const QJsonValue &value);
+QByteArray requestPurpose(VideoCodecs decoders);
+QByteArray approvalPurpose(const VideoProfile &profile, VideoCodecs decoders, VideoCodecs encoders);
 
 inline constexpr int MaxMessageBytes = 4096;
 inline constexpr int MaxSdpBytes = 16 * 1024;
@@ -56,8 +58,7 @@ struct Transcript {
     QByteArray viewerKey;
 
     QByteArray bytes(const QByteArray &purpose) const;
-    QByteArray videoBytes(const QString &type, int sequence, const QByteArray &sdp, bool audio = false,
-                          bool input = false, bool keyboard = false) const;
+    QByteArray videoBytes(const QString &type, int sequence, const QByteArray &sdp, const VideoProfile &profile) const;
     QByteArray passwordProof(const QByteArray &password) const;
     QJsonObject message(const QString &type) const;
     bool matches(const QJsonObject &message) const;

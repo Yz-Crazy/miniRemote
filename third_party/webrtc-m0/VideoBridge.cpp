@@ -43,6 +43,19 @@ namespace {
 
 using webrtc::PeerConnectionInterface;
 using webrtc::scoped_refptr;
+using EncoderFactory = webrtc::VideoEncoderFactoryTemplate<webrtc::LibvpxVp8EncoderTemplateAdapter>;
+using DecoderFactory = webrtc::VideoDecoderFactoryTemplate<webrtc::LibvpxVp8DecoderTemplateAdapter>;
+
+template <typename Factory>
+bool supportsVp8()
+{
+    Factory factory;
+    for (const auto &format : factory.GetSupportedFormats()) {
+        if (format.name == "VP8" && factory.Create(webrtc::CreateEnvironment(), format))
+            return true;
+    }
+    return false;
+}
 
 class SelectedNetwork final : public webrtc::NetworkManagerBase {
 public:
@@ -76,6 +89,16 @@ bool allowed(const webrtc::SessionDescriptionInterface &description, const webrt
     const auto direction = description.GetType() == webrtc::SdpType::kOffer
         ? webrtc::RtpTransceiverDirection::kSendOnly : webrtc::RtpTransceiverDirection::kRecvOnly;
     if (!video || video->direction() != direction)
+        return false;
+    bool hasVp8 = false;
+    for (const auto &codec : video->codecs()) {
+        if (!codec.IsMediaCodec())
+            continue;
+        if (codec.name != "VP8" || codec.clockrate != 90000)
+            return false;
+        hasVp8 = true;
+    }
+    if (!hasVp8)
         return false;
     if (audio || input) {
         const auto *bundle = description.description()->GetGroupByName("BUNDLE");
@@ -209,10 +232,8 @@ struct RemoteVideo {
         dependencies.adm = device;
         dependencies.audio_encoder_factory = webrtc::CreateOpusAudioEncoderFactory();
         dependencies.audio_decoder_factory = webrtc::CreateOpusAudioDecoderFactory();
-        dependencies.video_encoder_factory =
-            std::make_unique<webrtc::VideoEncoderFactoryTemplate<webrtc::LibvpxVp8EncoderTemplateAdapter>>();
-        dependencies.video_decoder_factory =
-            std::make_unique<webrtc::VideoDecoderFactoryTemplate<webrtc::LibvpxVp8DecoderTemplateAdapter>>();
+        dependencies.video_encoder_factory = std::make_unique<EncoderFactory>();
+        dependencies.video_decoder_factory = std::make_unique<DecoderFactory>();
         webrtc::EnableMedia(dependencies);
         factory = webrtc::CreateModularPeerConnectionFactory(std::move(dependencies));
         if (!factory)
@@ -379,6 +400,11 @@ struct RemoteVideo {
     std::string localSdp;
     bool ready = false;
 };
+
+bool remoteVideoSupportsVp8(bool sending)
+{
+    return sending ? supportsVp8<EncoderFactory>() : supportsVp8<DecoderFactory>();
+}
 
 RemoteVideo *remoteVideoCreateV3(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input)
 {

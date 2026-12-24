@@ -139,12 +139,17 @@ Popup {
                 Detail {
                     name: qsTr("编解码器")
                     value: !panel.session.previewAvailable ? "—" : !panel.rtc ? "JPEG"
-                           : panel.info.videoReady ? (panel.info.audio ? "VP8 + Opus" : "VP8") : "—"
+                           : panel.info.videoReady ? panel.info.videoCodec + (panel.info.audio ? " + Opus" : "") : "—"
                 }
                 Detail {
                     name: qsTr("编码模式")
-                    value: panel.info.videoReady ? qsTr("软件编码 · libvpx")
+                    value: panel.info.videoReady ? (panel.info.hardwareVideo ? qsTr("硬件编码") : qsTr("软件编码 · libvpx"))
                            : !panel.rtc && panel.session.previewAvailable ? qsTr("软件编码 · Qt") : "—"
+                }
+                Detail {
+                    visible: panel.rtc
+                    name: qsTr("解码模式")
+                    value: !panel.info.videoReady ? "—" : panel.info.hardwareVideo ? qsTr("硬件解码") : qsTr("软件解码 · libvpx")
                 }
                 Detail { name: qsTr("采集方式"); value: panel.capture }
                 Section { text: qsTr("被控端") }

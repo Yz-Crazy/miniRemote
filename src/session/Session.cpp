@@ -550,6 +550,8 @@ void Session::acceptConnections()
         auto message = transcript_.message("hello");
         message.insert("host_nonce", encode(transcript_.hostNonce));
         message.insert("host_key", encode(transcript_.hostKey));
+        if (previewEnabled_ && usesVideo())
+            message.insert("codec_version", CodecVersion);
         if (transcript_.session.isEmpty() || transcript_.attempt.isEmpty() || transcript_.hostNonce.isEmpty() ||
             !sendSigned(message, "hello")) {
             finish(tr("无法生成设备验证挑战。"));
@@ -741,6 +743,8 @@ void Session::receive(const QString &text)
         receiveAuthorization(message);
     } else if (role_ == Viewer && state_ == Waiting && type == "denied") {
         finish(tr("被控端拒绝连接，请检查验证码后重试。"));
+    } else if (role_ == Viewer && state_ == Waiting && requestedDecoders_ && type == "codec_mismatch") {
+        finish(tr("两端没有共同可用的视频编解码器。"));
     } else if (state_ == Connected && type == "heartbeat" && !heartbeatDeadline_.hasExpired()) {
         refreshHeartbeat();
         if (role_ == Viewer && videoReady_)
@@ -749,7 +753,7 @@ void Session::receive(const QString &text)
                type == (role_ == Host ? "video_quality" : "video_quality_ack")) {
         if (!receiveQuality(message))
             finish(tr("画质协商失败。"), "close");
-    } else if (role_ == Viewer && state_ == Connected && inputNegotiated_ && controlAllowed_ &&
+    } else if (role_ == Viewer && state_ == Connected && videoProfile_.input && controlAllowed_ &&
                type == "input_revoked" && !heartbeatDeadline_.hasExpired()) {
         const auto signature = field(message, "signature", 1, MaxSignatureBytes);
         if (!Identity::verify(transcript_.hostKey, transcript_.bytes("input_revoked"), signature)) {
@@ -838,7 +842,11 @@ QVariantMap Session::sessionInfo() const
     info.insert("qualityIndex", qualityIndex_);
     info.insert("qualityPending", pendingQuality_ >= 0);
     info.insert("qualityRejected", qualityRejected_);
-    info.insert("audio", audioNegotiated_);
+    info.insert("audio", videoProfile_.audio);
+    if (videoReady_) {
+        info.insert("videoCodec", videoProfile_.codec == VideoCodec::Vp8Libvpx ? "VP8" : "H.264");
+        info.insert("hardwareVideo", videoProfile_.codec == VideoCodec::H264Hardware);
+    }
     return info;
 }
 
@@ -911,7 +919,7 @@ void Session::grantControl(bool keyboard)
         transition(Idle, tr("上次未能释放键鼠，请检查本机按键状态并重启被控端。"));
         return;
     }
-    keyboardNegotiated_ = keyboard;
+    videoProfile_.keyboard = keyboard;
     inputReleaseReport_.clear();
     controlAllowed_ = true;
     emit changed();
@@ -925,7 +933,7 @@ void Session::setControlAllowed(bool allowed)
         grantControl(false);
         return;
     }
-    const bool notifyPeer = inputNegotiated_ && state_ == Connected;
+    const bool notifyPeer = videoProfile_.input && state_ == Connected;
     if (!stopInput("control_revoked")) {
         finish(tr("键鼠释放失败，请在本机检查按键状态。"), "close");
         return;
@@ -939,7 +947,7 @@ void Session::setControlAllowed(bool allowed)
 
 bool Session::sendInput(const InputEvent &event)
 {
-    if (role_ != Viewer || state_ != Connected || !controlAllowed_ || !inputNegotiated_ || !videoReady_ ||
+    if (role_ != Viewer || state_ != Connected || !controlAllowed_ || !videoProfile_.input || !videoReady_ ||
         !video_ || heartbeatDeadline_.hasExpired())
         return false;
     if (event.isKey() && (!keyboardAllowed() || !DesktopKeyboard::supported(event.value)))
@@ -956,7 +964,7 @@ bool Session::sendInput(const InputEvent &event)
 
 bool Session::stopInput(const char *trigger, QDeadlineTimer started)
 {
-    const bool release = controlAllowed_ && inputNegotiated_ && videoReady_;
+    const bool release = controlAllowed_ && videoProfile_.input && videoReady_;
     controlAllowed_ = false;
     inputStream_ = {};
     if (!release || role_ != Host || (!desktopInput() && !inputReceiver_))
@@ -1023,15 +1031,14 @@ void Session::stopAudio()
         audioThread_->wait();
         audioThread_.reset();
     }
-    audioNegotiated_ = false;
 }
 
 void Session::startVideo()
 {
     if (!socket_ || state_ != Connected)
         return;
-    video_ = videoFactory_(role_ == Host, socket_->localAddress(), socket_->peerAddress(),
-                           audioNegotiated_, inputNegotiated_);
+    video_ = videoFactory_.create(role_ == Host, socket_->localAddress(), socket_->peerAddress(),
+                                  videoProfile_.audio, videoProfile_.input, videoProfile_.codec);
     if (!video_) {
         finish(tr("无法初始化 WebRTC 视频。"), "close");
         return;
@@ -1052,8 +1059,7 @@ bool Session::receiveVideoDescription(const QJsonObject &message)
     const auto sdp = field(message, "sdp", 1, MaxSdpBytes);
     const auto signature = field(message, "signature", 1, MaxSignatureBytes);
     const auto &key = role_ == Viewer ? transcript_.hostKey : transcript_.viewerKey;
-    const auto payload = transcript_.videoBytes(message.value("type").toString(), sequence, sdp,
-                                                audioNegotiated_, inputNegotiated_, keyboardNegotiated_);
+    const auto payload = transcript_.videoBytes(message.value("type").toString(), sequence, sdp, videoProfile_);
     if (sdp.isEmpty() || !Identity::verify(key, payload, signature) || !video_->setRemoteDescription(sdp))
         return false;
     remoteDescriptionSet_ = true;
@@ -1146,8 +1152,7 @@ void Session::pollVideo()
         const QString type = role_ == Host ? "offer" : "answer";
         const int sequence = role_ == Host ? 1 : 2;
         auto message = transcript_.message(type);
-        const auto signature = identity_.sign(transcript_.videoBytes(type, sequence, sdp, audioNegotiated_,
-                                                                      inputNegotiated_, keyboardNegotiated_));
+        const auto signature = identity_.sign(transcript_.videoBytes(type, sequence, sdp, videoProfile_));
         message.insert("seq", sequence);
         message.insert("sdp", encode(sdp));
         message.insert("signature", encode(signature));
@@ -1170,13 +1175,14 @@ void Session::pollVideo()
         video_->sampleStats();
         statsClock_.start();
         statsTimer_.start();
-        if (audioNegotiated_)
+        if (videoProfile_.audio)
             startAudio();
-        transition(Connected, audioNegotiated_ ? tr("WebRTC 视频已连接（VP8 + Opus 系统声音）。")
-                                               : tr("WebRTC 视频已连接（VP8 软件编解码）。"));
+        const auto codec = videoProfile_.codec == VideoCodec::Vp8Libvpx ? tr("VP8 软件编解码") : tr("H.264 硬件编解码");
+        transition(Connected, videoProfile_.audio ? tr("WebRTC 视频已连接（%1 + Opus 系统声音）。").arg(codec)
+                                                  : tr("WebRTC 视频已连接（%1）。").arg(codec));
         return;
     }
-    if (role_ == Host && inputNegotiated_) {
+    if (role_ == Host && videoProfile_.input) {
         InputPacket packet;
         for (int remaining = 64; remaining > 0 && video_ && !heartbeatDeadline_.hasExpired(); --remaining) {
             if (!video_->readInput(packet))
@@ -1260,11 +1266,23 @@ void Session::receiveHello(const QJsonObject &message)
     transcript_.viewerNonce = randomBytes(NonceBytes);
     transcript_.viewerKey = identity_.publicKey;
     auto request = transcript_.message("request");
+    if (usesVideo() && message.contains("codec_version")) {
+        if (message.value("codec_version").toInt() != CodecVersion) {
+            finish(tr("两端视频协商版本不匹配。"), "close");
+            return;
+        }
+        requestedDecoders_ = videoFactory_.capabilities(false);
+        if (!requestedDecoders_) {
+            finish(tr("主控端没有可用的视频解码器。"), "close");
+            return;
+        }
+        request.insert("video_decoders", requestedDecoders_.toInt());
+    }
     request.insert("viewer_nonce", encode(transcript_.viewerNonce));
     request.insert("viewer_key", encode(transcript_.viewerKey));
     request.insert("proof", encode(transcript_.passwordProof(viewerVerificationKey_)));
     viewerVerificationKey_.clear();
-    if (transcript_.viewerNonce.isEmpty() || !sendSigned(request, "request")) {
+    if (transcript_.viewerNonce.isEmpty() || !sendSigned(request, requestPurpose(requestedDecoders_))) {
         finish(tr("无法签署连接请求。"));
         return;
     }
@@ -1278,12 +1296,14 @@ void Session::receiveRequest(const QJsonObject &message)
     transcript_.viewerKey = field(message, "viewer_key", 1, MaxKeyBytes);
     const auto signature = field(message, "signature", 1, MaxSignatureBytes);
     const auto proof = field(message, "proof", PinBytes, PinBytes);
+    const auto decoders = readVideoCodecs(message.value("video_decoders"));
     bool validProof = false;
     for (const auto &key : activeVerificationKeys())
         validProof |= sameSecret(proof, transcript_.passwordProof(key));
     if (!validProof || transcript_.viewerNonce.isEmpty() ||
         (siteMode() && fingerprint(transcript_.viewerKey) != sitePeers_.value(socket_->peerAddress().toString()).fingerprint) ||
-        !Identity::verify(transcript_.viewerKey, transcript_.bytes("request"), signature)) {
+        (message.contains("video_decoders") && (!decoders || !previewEnabled_ || !usesVideo())) ||
+        !Identity::verify(transcript_.viewerKey, transcript_.bytes(requestPurpose(decoders)), signature)) {
         finish(tr("主控身份或验证码验证失败。"), "denied");
         return;
     }
@@ -1298,16 +1318,22 @@ void Session::receiveRequest(const QJsonObject &message)
     auto authorization = transcript_.message("approve");
     QByteArray purpose = "approve";
     if (previewEnabled_ && usesVideo()) {
-        audioNegotiated_ = shareSystemAudio_ && audioSupported();
+        const auto encoders = videoFactory_.capabilities(true);
+        videoProfile_.codec = selectVideoCodec(encoders, decoders ? decoders : VideoCodecs(VideoCodec::Vp8Libvpx));
+        if (videoProfile_.codec == VideoCodec::None) {
+            finish(tr("两端没有共同可用的视频编解码器。"), decoders ? "codec_mismatch" : "denied");
+            return;
+        }
+        if (decoders)
+            authorization.insert("video_encoders", encoders.toInt());
+        videoProfile_.audio = shareSystemAudio_ && audioSupported();
         if (desktopMouse_ && controlAllowed_ &&
             (socket_->peerAddress().isLoopback() || QNetworkInterface::allAddresses().contains(socket_->peerAddress())))
             controlAllowed_ = false;
-        inputNegotiated_ = controlAllowed_;
-        keyboardNegotiated_ = inputNegotiated_ && keyboardNegotiated_;
-        const auto profile = videoProfile(audioNegotiated_, inputNegotiated_, keyboardNegotiated_);
-        authorization.insert("video", profile);
-        purpose += '/';
-        purpose += profile;
+        videoProfile_.input = controlAllowed_;
+        videoProfile_.keyboard = keyboardAllowed();
+        authorization.insert("video", QString::fromLatin1(videoProfile_.name()));
+        purpose = approvalPurpose(videoProfile_, decoders, encoders);
     } else if (previewEnabled_) {
         authorization.insert("preview", PreviewVersion);
     }
@@ -1331,23 +1357,31 @@ void Session::receiveRequest(const QJsonObject &message)
 
 void Session::receiveAuthorization(const QJsonObject &message)
 {
-    const auto profile = message.value("video").toString();
-    const bool keyboard = profile == KeyboardVideoProfile || profile == KeyboardAudioVideoProfile;
-    const bool audio = profile == AudioVideoProfile || profile == InputAudioVideoProfile ||
-                       profile == KeyboardAudioVideoProfile;
-    const bool input = profile == InputVideoProfile || profile == InputAudioVideoProfile || keyboard;
-    const bool rtc = profile == VideoProfile || audio || input;
-    if ((message.contains("video") && (!rtc || !usesVideo())) || (usesVideo() && message.contains("preview"))) {
+    const bool rtc = message.contains("video");
+    if ((rtc && !usesVideo()) || (usesVideo() && message.contains("preview")) ||
+        (requestedDecoders_ && !rtc) || (!requestedDecoders_ && message.contains("video_encoders"))) {
         finish(tr("两端视频版本不匹配，请使用同一版本的客户端。"), "close");
         return;
     }
+    QByteArray purpose = "approve";
+    VideoProfile profile;
+    if (rtc) {
+        const auto encoders = requestedDecoders_ ? readVideoCodecs(message.value("video_encoders"))
+                                                 : VideoCodecs(VideoCodec::Vp8Libvpx);
+        const auto decoders = requestedDecoders_ ? requestedDecoders_ : videoFactory_.capabilities(false);
+        profile = VideoProfile::parse(message.value("video").toString(), selectVideoCodec(encoders, decoders));
+        if (profile.codec == VideoCodec::None) {
+            finish(tr("视频编解码能力或协商结果不匹配。"), "close");
+            return;
+        }
+        purpose = approvalPurpose(profile, requestedDecoders_, encoders);
+    }
     const auto signature = field(message, "signature", 1, MaxSignatureBytes);
-    const auto purpose = rtc ? "approve/" + profile.toLatin1() : QByteArray("approve");
     if (!Identity::verify(transcript_.hostKey, transcript_.bytes(purpose), signature)) {
         finish(tr("被控端授权签名无效。"), "close");
         return;
     }
-    if (audio && !audioSupported()) {
+    if (profile.audio && !audioSupported()) {
         finish(tr("此主控端不支持系统声音，请在被控端关闭声音共享后重试。"), "close");
         return;
     }
@@ -1360,10 +1394,8 @@ void Session::receiveAuthorization(const QJsonObject &message)
         hostInfo_.insert("capture", info.value("capture").toString().left(16));
         hostInfo_.insert("qualitySupported", rtc && info.value("quality_version").toInt() == 1);
     }
-    audioNegotiated_ = audio;
-    inputNegotiated_ = input;
-    keyboardNegotiated_ = keyboard;
-    controlAllowed_ = input;
+    videoProfile_ = profile;
+    controlAllowed_ = profile.input;
     if (rtc) {
         previewAvailable_ = true;
     } else if (message.value("preview").toInt() == PreviewVersion) {
@@ -1440,8 +1472,8 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     const bool released = stopInput(trigger, started);
     desktopFrameSent_ = false;
     inputReceiver_ = {};
-    inputNegotiated_ = false;
-    keyboardNegotiated_ = false;
+    videoProfile_ = {};
+    requestedDecoders_ = {};
     phaseTimer_.stop();
     if (role_ == Viewer) {
         discoveryTimer_.stop();

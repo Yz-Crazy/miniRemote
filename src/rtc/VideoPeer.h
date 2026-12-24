@@ -3,6 +3,7 @@
 #include "input/InputStream.h"
 #include "media/AudioFrames.h"
 #include "media/VideoQuality.h"
+#include "rtc/VideoCodec.h"
 #include "webrtc-m0/VideoStats.h"
 
 #include <QHostAddress>
@@ -15,8 +16,11 @@ namespace remote {
 class VideoPeer {
 public:
     enum class State { Negotiating, Ready, Failed };
-    using Factory = std::unique_ptr<VideoPeer> (*)(bool sending, const QHostAddress &local,
-                                                   const QHostAddress &remote, bool audio, bool input);
+    struct Factory {
+        VideoCodecs (*capabilities)(bool sending) = nullptr;
+        std::unique_ptr<VideoPeer> (*create)(bool sending, const QHostAddress &local, const QHostAddress &remote,
+                                             bool audio, bool input, VideoCodec codec) = nullptr;
+    };
 
     virtual ~VideoPeer() = default;
     virtual State poll(QByteArray &localDescription) = 0;
@@ -31,7 +35,6 @@ public:
     virtual bool readInput(InputPacket &packet) = 0;
 };
 
-std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &local, const QHostAddress &remote,
-                                           bool audio, bool input);
+extern const VideoPeer::Factory nativeVideoFactory;
 
 }

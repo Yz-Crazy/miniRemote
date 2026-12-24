@@ -98,7 +98,7 @@ public:
     bool desktopInput() const { return desktopMouse_.has_value(); }
     bool controlSupported() const { return role_ == Host && usesVideo() && previewEnabled_; }
     bool controlAllowed() const { return controlAllowed_; }
-    bool keyboardAllowed() const { return controlAllowed_ && keyboardNegotiated_; }
+    bool keyboardAllowed() const { return controlAllowed_ && videoProfile_.keyboard; }
     QString inputReleaseReport() const { return inputReleaseReport_; }
     Q_INVOKABLE void grantControl(bool keyboard);
     void setControlAllowed(bool allowed);
@@ -108,7 +108,7 @@ public:
     bool audioSupported() const { return usesVideo() && bool(audioDriver_); }
     bool shareSystemAudio() const { return shareSystemAudio_; }
     void setShareSystemAudio(bool enabled);
-    bool usesVideo() const { return videoFactory_ != nullptr; }
+    bool usesVideo() const { return videoFactory_.capabilities && videoFactory_.create; }
     const VideoQuality &videoQuality() const { return VideoQualities[qualityIndex_]; }
     Q_INVOKABLE bool requestQuality(int index);
     void submitVideo(const QImage &image);
@@ -205,7 +205,9 @@ private:
     qint64 jpegBytes_ = 0;
     qint64 jpegDecodeNs_ = 0;
     qint64 pongMs_ = -1;
-    VideoPeer::Factory videoFactory_ = nullptr;
+    VideoPeer::Factory videoFactory_;
+    VideoCodecs requestedDecoders_;
+    VideoProfile videoProfile_;
     std::unique_ptr<VideoPeer> video_;
     InputReceiver inputReceiver_;
     std::optional<DesktopMouse> desktopMouse_;
@@ -213,12 +215,9 @@ private:
     bool desktopFrameSent_ = false;
     InputStream inputStream_;
     bool controlAllowed_ = false;
-    bool inputNegotiated_ = false;
-    bool keyboardNegotiated_ = false;
     QString inputReleaseReport_;
     AudioDriver audioDriver_;
     bool shareSystemAudio_ = false;
-    bool audioNegotiated_ = false;
     std::unique_ptr<QThread> audioThread_;
     std::atomic<qint64> audioDeadline_{0};
     QString audioError_;

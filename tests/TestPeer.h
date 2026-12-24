@@ -10,7 +10,7 @@ namespace remote::test {
 
 class TestPeer final : public VideoPeer {
 public:
-    explicit TestPeer(bool sender) : sending(sender) {}
+    explicit TestPeer(bool sender, VideoCodec selected) : sending(sender), codec(selected) {}
     ~TestPeer() override
     {
         latest = {};
@@ -20,7 +20,7 @@ public:
     State poll(QByteArray &description) override
     {
         if (!sent && (sending || received)) {
-            description = QByteArray(6000, sending ? 'o' : 'a');
+            description = QByteArray(6000, sending ? 'o' : 'a') + QByteArray::number(int(codec));
             sent = true;
         }
         return received && sent ? State::Ready : State::Negotiating;
@@ -28,7 +28,7 @@ public:
 
     bool setRemoteDescription(const QByteArray &description) override
     {
-        received = description == QByteArray(6000, sending ? 'a' : 'o');
+        received = description == QByteArray(6000, sending ? 'a' : 'o') + QByteArray::number(int(codec));
         return received;
     }
 
@@ -82,12 +82,15 @@ public:
         return true;
     }
 
+    static VideoCodecs capabilities(bool sending) { return sending ? encoders : decoders; }
+
     static std::unique_ptr<VideoPeer> create(bool sending, const QHostAddress &local, const QHostAddress &peer,
-                                              bool audio, bool input)
+                                              bool audio, bool input, VideoCodec codec)
     {
-        if (!local.isLoopback() || !peer.isLoopback())
+        if (!local.isLoopback() || !peer.isLoopback() || codec == VideoCodec::None ||
+            !capabilities(sending).testFlag(codec))
             return {};
-        auto result = std::make_unique<TestPeer>(sending);
+        auto result = std::make_unique<TestPeer>(sending, codec);
         result->audioEnabled = audio;
         result->inputEnabled = input;
         if (sending) {
@@ -97,12 +100,16 @@ public:
         return result;
     }
 
+    inline static constexpr Factory factory{capabilities, create};
+    inline static VideoCodecs encoders = VideoCodec::Vp8Libvpx;
+    inline static VideoCodecs decoders = VideoCodec::Vp8Libvpx;
     inline static QImage latest;
     inline static bool failInput = false;
     inline static bool rejectHighFps = false;
 
 private:
     const bool sending;
+    const VideoCodec codec;
     bool audioEnabled = false;
     bool inputEnabled = false;
     inline static std::deque<InputPacket> packets;

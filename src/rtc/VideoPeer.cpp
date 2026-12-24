@@ -92,17 +92,25 @@ private:
     RemoteVideo *peer_;
 };
 
+VideoCodecs videoCapabilities(bool sending)
+{
+    return remoteVideoSupportsVp8(sending) ? VideoCodec::Vp8Libvpx : VideoCodec::None;
 }
 
 std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &local, const QHostAddress &remote,
-                                           bool audio, bool input)
+                                           bool audio, bool input, VideoCodec codec)
 {
-    if (local.protocol() != QAbstractSocket::IPv4Protocol || remote.protocol() != QAbstractSocket::IPv4Protocol)
+    if (codec != VideoCodec::Vp8Libvpx || local.protocol() != QAbstractSocket::IPv4Protocol ||
+        remote.protocol() != QAbstractSocket::IPv4Protocol)
         return {};
     auto *peer = remoteVideoCreateV3(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input);
     if (!peer)
         return {};
     return std::make_unique<NativeVideoPeer>(peer);
 }
+
+}
+
+const VideoPeer::Factory nativeVideoFactory{videoCapabilities, createVideoPeer};
 
 }

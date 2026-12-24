@@ -21,6 +21,7 @@ struct RemoteInputPacket {
 using VideoPixels = uint8_t *(*)(void *context, int width, int height);
 
 extern "C" {
+MINIREMOTE_VIDEO_API bool remoteVideoSupportsVp8(bool sending);
 MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateV3(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input);
 MINIREMOTE_VIDEO_API bool remoteInputSend(RemoteVideo *video, const RemoteInputPacket *packet);
 MINIREMOTE_VIDEO_API bool remoteInputRead(RemoteVideo *video, RemoteInputPacket *packet);

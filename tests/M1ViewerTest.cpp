@@ -44,9 +44,7 @@ private slots:
             Session host(Session::Host, data.filePath("host"));
             QVERIFY2(host.ready(), qPrintable(host.status()));
             if (launch == 0) {
-                host.setVideoFactory([](bool, const QHostAddress &, const QHostAddress &, bool, bool) {
-                    return std::unique_ptr<VideoPeer>{};
-                });
+                host.setVideoFactory(test::TestPeer::factory);
                 host.setAudioDriver([](VideoPeer &, const QHostAddress &, const auto &) { return QString{}; });
                 host.enablePreview();
             }
@@ -146,7 +144,7 @@ private slots:
         QTemporaryDir data;
         QVERIFY(data.isValid());
         Session host(Session::Host, data.filePath("host"));
-        host.setVideoFactory(test::TestPeer::create);
+        host.setVideoFactory(test::TestPeer::factory);
         host.enablePreview();
         QVERIFY(host.setDesktopInput([](const InputEvent &, bool, unsigned) { return false; },
                                      [](qint16, bool) { return false; }));
@@ -188,8 +186,8 @@ private slots:
         QList<InputEvent> moves;
         Session host(Session::Host, data.filePath("host"));
         Session viewer(Session::Viewer, data.filePath("viewer"));
-        host.setVideoFactory(test::TestPeer::create);
-        viewer.setVideoFactory(test::TestPeer::create);
+        host.setVideoFactory(test::TestPeer::factory);
+        viewer.setVideoFactory(test::TestPeer::factory);
         QImage picture(640, 360, QImage::Format_RGB32);
         picture.fill(Qt::blue);
         PreviewSource source(host, [&] { return picture; });
@@ -308,8 +306,8 @@ private slots:
         QList<InputEvent> events;
         Session host(Session::Host, data.filePath("host"));
         Session viewer(Session::Viewer, data.filePath("viewer"));
-        host.setVideoFactory(test::TestPeer::create);
-        viewer.setVideoFactory(test::TestPeer::create);
+        host.setVideoFactory(test::TestPeer::factory);
+        viewer.setVideoFactory(test::TestPeer::factory);
         PreviewSource source(host, [] {
             QImage frame(320, 180, QImage::Format_RGB32);
             frame.fill(Qt::blue);
@@ -441,8 +439,8 @@ private slots:
         QVERIFY(data.isValid());
         Session host(Session::Host, data.filePath("host"));
         Session viewer(Session::Viewer, data.filePath("viewer"));
-        host.setVideoFactory(test::TestPeer::create);
-        viewer.setVideoFactory(test::TestPeer::create);
+        host.setVideoFactory(test::TestPeer::factory);
+        viewer.setVideoFactory(test::TestPeer::factory);
         QString description;
         PreviewSource source(host, PreviewSource::forHost(host, true, description));
         QQmlApplicationEngine engine;
@@ -504,8 +502,8 @@ private slots:
         Session host(Session::Host, data.filePath("host"));
         Session viewer(Session::Viewer, data.filePath("viewer"));
 #ifdef MINIREMOTE_WEBRTC_VIDEO
-        host.setVideoFactory(createVideoPeer);
-        viewer.setVideoFactory(createVideoPeer);
+        host.setVideoFactory(nativeVideoFactory);
+        viewer.setVideoFactory(nativeVideoFactory);
 #endif
         bool blue = false;
         PreviewSource source(host, [&] {

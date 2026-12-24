@@ -9,6 +9,56 @@
 
 namespace remote {
 
+QByteArray VideoProfile::name() const
+{
+    if (codec == VideoCodec::None || (keyboard && !input))
+        return {};
+    QByteArray result = codec == VideoCodec::Vp8Libvpx ? "rtc-vp8" : "rtc-h264";
+    if (audio)
+        result += "-opus";
+    if (input)
+        result += keyboard ? "-keyboard-mouse" : "-input";
+    return result + "-v1";
+}
+
+VideoProfile VideoProfile::parse(const QString &name, VideoCodec codec)
+{
+    if (name.isEmpty() || codec == VideoCodec::None)
+        return {};
+    for (const bool audio : {false, true}) {
+        for (int control = 0; control <= 2; ++control) {
+            const VideoProfile candidate{codec, audio, control > 0, control == 2};
+            if (name == QString::fromLatin1(candidate.name()))
+                return candidate;
+        }
+    }
+    return {};
+}
+
+VideoCodecs readVideoCodecs(const QJsonValue &value)
+{
+    constexpr auto known = VideoCodec::Vp8Libvpx | VideoCodec::H264Hardware;
+    const int mask = value.toInt();
+    if (mask <= 0 || (mask & ~known.toInt()))
+        return {};
+    return VideoCodecs::fromInt(mask);
+}
+
+QByteArray requestPurpose(VideoCodecs decoders)
+{
+    if (!decoders)
+        return "request";
+    return "request/codecs-v1/" + QByteArray::number(decoders.toInt());
+}
+
+QByteArray approvalPurpose(const VideoProfile &profile, VideoCodecs decoders, VideoCodecs encoders)
+{
+    QByteArray purpose = "approve/" + profile.name();
+    if (decoders)
+        purpose += "/codecs-v1/" + QByteArray::number(decoders.toInt()) + '/' + QByteArray::number(encoders.toInt());
+    return purpose;
+}
+
 QJsonObject readMessage(const QString &text, int limit)
 {
     if (text.size() > limit)
@@ -55,10 +105,9 @@ QByteArray Transcript::bytes(const QByteArray &purpose) const
     return result;
 }
 
-QByteArray Transcript::videoBytes(const QString &type, int sequence, const QByteArray &sdp, bool audio, bool input,
-                                  bool keyboard) const
+QByteArray Transcript::videoBytes(const QString &type, int sequence, const QByteArray &sdp, const VideoProfile &profile) const
 {
-    QByteArray data = bytes(videoProfile(audio, input, keyboard));
+    QByteArray data = bytes(profile.name());
     QDataStream stream(&data, QIODevice::Append);
     stream.setVersion(QDataStream::Qt_6_0);
     stream << type.toLatin1() << qint32(sequence) << sdp;

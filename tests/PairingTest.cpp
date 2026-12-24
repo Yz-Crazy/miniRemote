@@ -1,6 +1,7 @@
 #include "media/PreviewCodec.h"
 #include "media/PreviewSource.h"
 #include "session/Session.h"
+#include "TestPeer.h"
 
 #include <QBuffer>
 #include <QDateTime>
@@ -40,6 +41,7 @@ private slots:
     void mismatchedDiscoveryAndIdentityAreRejected_data();
     void mismatchedDiscoveryAndIdentityAreRejected();
     void staleSignatureCannotAuthenticateAFreshAttempt();
+    void legacyVideoRequestCannotAddUnsignedCapabilities();
     void silenceClosesAnAuthenticatedSession();
     void profileLockPreventsConcurrentTrustChanges();
     void previewCodecBoundsAndFormat();
@@ -530,6 +532,46 @@ static QString requestMessage(const Transcript &request, const QByteArray &passw
     message.insert("proof", encode(request.passwordProof(password)));
     message.insert("signature", encode(signature));
     return writeMessage(message);
+}
+
+void PairingTest::legacyVideoRequestCannotAddUnsignedCapabilities()
+{
+    QTemporaryDir data;
+    QVERIFY(data.isValid());
+    Session host(Session::Host, data.filePath("host"));
+    host.setVideoFactory(test::TestPeer::factory);
+    host.enablePreview();
+    const auto viewer = Identity::load(data.filePath("viewer.pem"));
+    const auto pin = fingerprint(TlsIdentity::load(data.filePath("host")).certificate.toDer());
+    QVERIFY(host.startListening(0));
+    for (const bool modified : {true, false}) {
+        QWebSocket socket;
+        QSignalSpy messages(&socket, &QWebSocket::textMessageReceived);
+        openTestPeer(socket, host.endpoint(), pin);
+        QTRY_COMPARE(messages.count(), 1);
+        const auto hello = readMessage(messages.first().first().toString());
+        QCOMPARE(hello.value("codec_version").toInt(), CodecVersion);
+        const auto request = requestFor(hello, pin, viewer);
+        const auto password = verificationKey(host.deviceId(), host.temporaryPassword());
+        auto message = readMessage(requestMessage(request, password, viewer.sign(request.bytes("request"))));
+        if (modified)
+            message.insert("video_decoders", 1);
+        socket.sendTextMessage(writeMessage(message));
+        QTRY_VERIFY(messages.count() >= 2);
+        const auto reply = readMessage(messages[1].first().toString());
+        if (modified) {
+            QCOMPARE(reply.value("type").toString(), QStringLiteral("denied"));
+        } else {
+            QCOMPARE(reply.value("type").toString(), QStringLiteral("approve"));
+            QCOMPARE(reply.value("video").toString(), QStringLiteral("rtc-vp8-v1"));
+            QVERIFY(!reply.contains("video_encoders"));
+            QVERIFY(Identity::verify(request.hostKey, request.bytes("approve/rtc-vp8-v1"),
+                                     field(reply, "signature", 1, MaxSignatureBytes)));
+        }
+        QVERIFY(!host.previewRequested());
+        socket.close();
+        QTRY_COMPARE(host.state(), Session::Idle);
+    }
 }
 
 void PairingTest::rotatingCodeRejectsAnInFlightProof()
