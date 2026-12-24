@@ -4,6 +4,7 @@
 #include "session/Session.h"
 
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_WEBRTC_VIDEO)
+#include "input/windows/WindowsMouse.h"
 #include "media/windows/SystemAudio.h"
 #endif
 
@@ -125,9 +126,14 @@ int main(int argc, char *argv[])
 #endif
     remote::PreviewSource::OpenStream capture;
     QString previewDescription;
-    if (mode == remote::Session::Host)
-        capture = remote::PreviewSource::forHost(session, smoke || app.arguments().contains("--test-picture"),
-                                                 previewDescription);
+    if (mode == remote::Session::Host) {
+        const bool testPicture = smoke || app.arguments().contains("--test-picture");
+        capture = remote::PreviewSource::forHost(session, testPicture, previewDescription);
+#if defined(Q_OS_WIN) && defined(MINIREMOTE_WEBRTC_VIDEO)
+        if (capture && !testPicture)
+            remote::installWindowsMouse(session);
+#endif
+    }
     remote::PreviewSource previewSource(session, std::move(capture));
     qmlRegisterUncreatableType<remote::Session>("MiniRemote.Session", 1, 0, "Session",
                                                "The application owns its session.");

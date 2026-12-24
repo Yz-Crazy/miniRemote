@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Identity.h"
+#include "input/DesktopMouse.h"
 #include "rtc/VideoPeer.h"
 #include "signaling/Protocol.h"
 
@@ -40,6 +41,7 @@ class Session : public QObject {
     Q_PROPERTY(bool previewAvailable READ previewAvailable NOTIFY changed)
     Q_PROPERTY(bool previewRequested READ previewRequested NOTIFY changed)
     Q_PROPERTY(bool controlSupported READ controlSupported NOTIFY changed)
+    Q_PROPERTY(bool desktopMouse READ desktopMouse CONSTANT)
     Q_PROPERTY(bool controlAllowed READ controlAllowed WRITE setControlAllowed NOTIFY changed)
     Q_PROPERTY(bool audioSupported READ audioSupported NOTIFY changed)
     Q_PROPERTY(bool shareSystemAudio READ shareSystemAudio WRITE setShareSystemAudio NOTIFY changed)
@@ -82,6 +84,8 @@ public:
     void setVideoFactory(VideoPeer::Factory factory);
     using InputReceiver = std::function<void(const InputEvent &)>;
     bool setInputReceiver(InputReceiver receiver);
+    bool setDesktopMouse(DesktopMouse::Send send);
+    bool desktopMouse() const { return desktopMouse_.has_value(); }
     bool controlSupported() const { return role_ == Host && usesVideo() && previewEnabled_; }
     bool controlAllowed() const { return controlAllowed_; }
     void setControlAllowed(bool allowed);
@@ -145,7 +149,7 @@ private:
     void receive(const QString &text);
     void receivePreview(const QByteArray &jpeg);
     void startVideo();
-    void stopInput();
+    bool stopInput();
     void startAudio();
     void stopAudio();
     void pollVideo();
@@ -174,6 +178,8 @@ private:
     VideoPeer::Factory videoFactory_ = nullptr;
     std::unique_ptr<VideoPeer> video_;
     InputReceiver inputReceiver_;
+    std::optional<DesktopMouse> desktopMouse_;
+    bool desktopFrameSent_ = false;
     InputStream inputStream_;
     bool controlAllowed_ = false;
     bool inputNegotiated_ = false;

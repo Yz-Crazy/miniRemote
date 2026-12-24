@@ -68,6 +68,102 @@ private slots:
         QVERIFY(sender.encode(session, {InputEvent::Wheel, 0}).bytes.isEmpty());
     }
 
+    void desktopMouseTracksOnlyAcceptedButtons()
+    {
+        QList<InputEvent> positioned;
+        QList<int> released;
+        QList<unsigned> masks;
+        DesktopMouse mouse([&](const InputEvent &event, bool position, unsigned held) {
+            masks.append(held);
+            if (position) {
+                positioned.append(event);
+                return event.value != 4;
+            }
+            released.append(event.value);
+            return event.type == InputEvent::ButtonUp && released.size() > 1;
+        });
+        QVERIFY(mouse.receive({InputEvent::KeyDown, 65}));
+        QVERIFY(mouse.receive({InputEvent::KeyUp, 65}));
+        QVERIFY(mouse.receive({InputEvent::ButtonUp, 1}));
+        QVERIFY(!mouse.receive({InputEvent::ButtonDown, 6}));
+        QVERIFY(positioned.isEmpty());
+        const InputEvent down{InputEvent::ButtonDown, 1, 0, 65535};
+        const InputEvent move{InputEvent::Move, 0, 32768, 0};
+        const InputEvent wheel{InputEvent::Wheel, -120, 65535, 32768};
+        const InputEvent up{InputEvent::ButtonUp, 1, 123, 456};
+        QVERIFY(mouse.receive(down));
+        QVERIFY(mouse.receive(down));
+        QVERIFY(mouse.receive(move));
+        QVERIFY(mouse.receive(wheel));
+        QVERIFY(mouse.receive(up));
+        QVERIFY(mouse.receive(up));
+        QVERIFY(positioned == QList<InputEvent>({down, move, wheel, up}));
+        QVERIFY(!mouse.hasHeldButtons());
+        QVERIFY(mouse.receive({InputEvent::ButtonDown, 2}));
+        QVERIFY(mouse.receive({InputEvent::ButtonDown, 5}));
+        QVERIFY(!mouse.receive({InputEvent::ButtonDown, 4}));
+        QVERIFY(mouse.hasHeldButtons());
+        QVERIFY(mouse.receive({InputEvent::ReleaseAll}));
+        QVERIFY(mouse.release());
+        QVERIFY(!mouse.hasHeldButtons());
+        QCOMPARE(released, QList<int>({5, 5, 2}));
+        QCOMPARE(masks, QList<unsigned>({0, 1, 1, 1, 0, 2, 18, 18, 18, 2}));
+    }
+
+    void desktopMouseRetainsFailedReleases()
+    {
+        int retries = 0;
+        bool blocked = true;
+        {
+            DesktopMouse mouse([&](const InputEvent &event, bool position, unsigned) {
+                if (!position)
+                    ++retries;
+                return event.type == InputEvent::ButtonDown || !blocked;
+            });
+            QVERIFY(mouse.receive({InputEvent::ButtonDown, 3}));
+            QVERIFY(!mouse.receive({InputEvent::ButtonUp, 3}));
+            QVERIFY(!mouse.release());
+            QCOMPARE(retries, 3);
+            QVERIFY(mouse.hasHeldButtons());
+            blocked = false;
+        }
+        QCOMPARE(retries, 4);
+    }
+
+    void desktopMouseLoopbackIsReadOnly()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        int calls = 0;
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        const auto send = [&](const InputEvent &, bool, unsigned) { ++calls; return true; };
+        QVERIFY(!host.setDesktopMouse(send));
+        host.setVideoFactory(TestPeer::create);
+        viewer.setVideoFactory(TestPeer::create);
+        QVERIFY(!viewer.setDesktopMouse(send));
+        QVERIFY(host.setDesktopMouse(send));
+        QVERIFY(!host.setDesktopMouse(send));
+        QVERIFY(!host.setInputReceiver([](const InputEvent &) {}));
+        QVERIFY(!host.controlAllowed());
+        PreviewSource source(host, [] {
+            QImage frame(320, 180, QImage::Format_RGB32);
+            frame.fill(Qt::blue);
+            return frame;
+        });
+        host.setControlAllowed(true);
+        QVERIFY(host.controlAllowed());
+        QVERIFY2(host.startListening(0), qPrintable(host.status()));
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY(viewer.hasPreviewFrame());
+        QVERIFY(!host.controlAllowed());
+        QVERIFY(!viewer.controlAllowed());
+        QVERIFY(!viewer.sendInput({InputEvent::ButtonDown, 1}));
+        host.stopListening();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QCOMPARE(calls, 0);
+    }
+
     void authenticatedInputAndStop_data()
     {
         QTest::addColumn<bool>("revoke");

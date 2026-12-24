@@ -14,7 +14,8 @@ ApplicationWindow {
     minimumWidth: 490
     minimumHeight: session.controlSupported ? 620 : 570
     visible: true
-    title: qsTr("miniRemote · 被控端")
+    title: session.desktopMouse && session.controlAllowed && session.previewRequested
+           ? qsTr("miniRemote · 远程鼠标已授权 · 按住 Esc 撤销") : qsTr("miniRemote · 被控端")
     color: Theme.background
     palette.windowText: Theme.text
     palette.text: Theme.text
@@ -26,6 +27,22 @@ ApplicationWindow {
     palette.accent: Theme.accent
     readonly property bool showRandomCode: session.verificationMode !== Session.CustomOnly
     readonly property bool canEditVerification: session.ready && session.state === Session.Idle
+
+    Dialog {
+        id: mouseConsent
+        objectName: "mouseConsent"
+        anchors.centerIn: parent
+        width: Math.min(window.width - 48, 410)
+        modal: true
+        title: qsTr("允许远程操作本机鼠标？")
+        standardButtons: Dialog.Cancel | Dialog.Ok
+        onAccepted: window.session.controlAllowed = true
+        Label {
+            width: parent.width
+            wrapMode: Text.Wrap
+            text: qsTr("下一台通过验证的其他设备可以在主屏移动、点击、拖动和滚动鼠标。仅向可信人员提供验证码。按住本机 Esc 或点击「撤销授权」可停止控制。同机连接保持只读。")
+        }
+    }
 
     Dialog {
         id: fingerprintDialog
@@ -178,7 +195,7 @@ ApplicationWindow {
                     columns: 2
                     Label {
                         visible: window.session.controlSupported
-                        text: qsTr("控制通道")
+                        text: window.session.desktopMouse ? qsTr("桌面鼠标") : qsTr("控制通道")
                         color: Theme.text
                     }
                     RowLayout {
@@ -189,14 +206,23 @@ ApplicationWindow {
                             text: window.session.controlAllowed ? qsTr("撤销授权") : qsTr("授权下次连接")
                             enabled: window.session.controlAllowed ||
                                      (window.canEditVerification && !window.session.listening)
-                            onClicked: window.session.controlAllowed = !window.session.controlAllowed
+                            onClicked: {
+                                if (window.session.controlAllowed)
+                                    window.session.controlAllowed = false
+                                else if (window.session.desktopMouse)
+                                    mouseConsent.open()
+                                else
+                                    window.session.controlAllowed = true
+                            }
                         }
                         Label {
                             objectName: "hostControlStatus"
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
                             color: window.session.controlAllowed ? Theme.accent : Theme.muted
-                            text: window.session.controlAllowed ? qsTr("仅限一次，不执行键鼠")
+                            text: window.session.controlAllowed && window.session.desktopMouse
+                                  ? (window.session.previewRequested ? qsTr("已授权，按住 Esc 撤销") : qsTr("仅授权下次异机连接"))
+                                  : window.session.controlAllowed ? qsTr("仅测试图，不操作桌面")
                                   : window.session.listening ? qsTr("只读，关闭协助后可授权")
                                   : qsTr("只读预览")
                         }

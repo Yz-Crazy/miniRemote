@@ -787,9 +787,18 @@ void Session::setVideoFactory(VideoPeer::Factory factory)
 
 bool Session::setInputReceiver(InputReceiver receiver)
 {
-    if (role_ != Host || !ready_ || !usesVideo() || state_ != Idle || listening())
+    if (role_ != Host || !ready_ || !usesVideo() || state_ != Idle || listening() || desktopMouse_)
         return false;
     inputReceiver_ = std::move(receiver);
+    return true;
+}
+
+bool Session::setDesktopMouse(DesktopMouse::Send send)
+{
+    if (!send || role_ != Host || !ready_ || !usesVideo() || state_ != Idle || listening() ||
+        controlAllowed_ || desktopMouse_ || inputReceiver_)
+        return false;
+    desktopMouse_.emplace(std::move(send));
     return true;
 }
 
@@ -800,10 +809,17 @@ void Session::setControlAllowed(bool allowed)
     if (allowed) {
         if (!ready_ || !controlSupported() || state_ != Idle || listening())
             return;
+        if (desktopMouse_ && desktopMouse_->hasHeldButtons()) {
+            transition(Idle, tr("上次未能释放鼠标，请检查本机按键状态并重启被控端。"));
+            return;
+        }
         controlAllowed_ = true;
     } else {
         const bool notifyPeer = inputNegotiated_ && state_ == Connected;
-        stopInput();
+        if (!stopInput()) {
+            finish(tr("鼠标释放失败，请在本机检查鼠标按键。"), "close");
+            return;
+        }
         if (notifyPeer && !sendSigned(transcript_.message("input_revoked"), "input_revoked")) {
             finish(tr("无法通知对端撤销控制权限，已结束会话。"), "close");
             return;
@@ -827,15 +843,18 @@ bool Session::sendInput(const InputEvent &event)
     return false;
 }
 
-void Session::stopInput()
+bool Session::stopInput()
 {
-    const bool release = controlAllowed_ && inputNegotiated_ && videoReady_ && inputReceiver_;
+    const bool release = controlAllowed_ && inputNegotiated_ && videoReady_;
     controlAllowed_ = false;
     inputStream_ = {};
-    if (release) {
+    if (release && desktopMouse_)
+        return desktopMouse_->release();
+    if (release && inputReceiver_) {
         const auto receiver = inputReceiver_;
         receiver({InputEvent::ReleaseAll});
     }
+    return true;
 }
 
 void Session::setAudioDriver(AudioDriver driver)
@@ -959,10 +978,19 @@ void Session::pollVideo()
         for (int remaining = 64; remaining > 0 && video_ && !heartbeatDeadline_.hasExpired(); --remaining) {
             if (!video_->readInput(packet))
                 break;
-            if (!controlAllowed_ || !inputReceiver_)
+            if (!controlAllowed_ || (!inputReceiver_ && !desktopMouse_))
                 continue;
             const auto event = inputStream_.decode(transcript_, packet);
-            if (event && !heartbeatDeadline_.hasExpired()) {
+            if (!event || heartbeatDeadline_.hasExpired())
+                continue;
+            if (desktopMouse_) {
+                if (desktopFrameSent_ && !desktopMouse_->receive(*event)) {
+                    setControlAllowed(false);
+                    if (state_ == Connected)
+                        transition(Connected, tr("本机已停止鼠标控制，请检查本地操作或系统权限。画面仍在共享。"));
+                    return;
+                }
+            } else {
                 const auto receiver = inputReceiver_;
                 receiver(*event);
             }
@@ -979,8 +1007,12 @@ void Session::pollVideo()
 
 void Session::submitVideo(const QImage &image)
 {
-    if (video_ && canSendPreview() && !image.isNull() && !video_->submit(image))
+    if (!video_ || !canSendPreview() || image.isNull())
+        return;
+    if (!video_->submit(image))
         finish(tr("无法提交视频画面。"), "close");
+    else
+        desktopFrameSent_ = true;
 }
 
 void Session::captureFailed(const QString &reason)
@@ -1053,6 +1085,9 @@ void Session::receiveRequest(const QJsonObject &message)
     QByteArray purpose = "approve";
     if (previewEnabled_ && usesVideo()) {
         audioNegotiated_ = shareSystemAudio_ && audioSupported();
+        if (desktopMouse_ && controlAllowed_ &&
+            (socket_->peerAddress().isLoopback() || QNetworkInterface::allAddresses().contains(socket_->peerAddress())))
+            controlAllowed_ = false;
         inputNegotiated_ = controlAllowed_;
         const auto profile = videoProfile(audioNegotiated_, inputNegotiated_);
         authorization.insert("video", profile);
@@ -1157,7 +1192,8 @@ void Session::refreshHeartbeat()
 
 void Session::finish(const QString &status, const QString &peerMessage)
 {
-    stopInput();
+    const bool released = stopInput();
+    desktopFrameSent_ = false;
     inputReceiver_ = {};
     inputNegotiated_ = false;
     phaseTimer_.stop();
@@ -1203,12 +1239,13 @@ void Session::finish(const QString &status, const QString &peerMessage)
     transcript_ = {};
     expectedHostId_.clear();
     clearPreviewFrame();
+    const QString result = released ? status : status + tr(" 鼠标释放失败，请在本机检查鼠标按键。");
     if (role_ == Host && verification_.refreshAfterSession && !renewPassword()) {
         verification_.temporaryKey.clear();
-        transition(Idle, status + u' ' + tr("无法生成新的临时验证码。"));
+        transition(Idle, result + u' ' + tr("无法生成新的临时验证码。"));
         return;
     }
-    transition(Idle, status);
+    transition(Idle, result);
 }
 
 } // namespace remote

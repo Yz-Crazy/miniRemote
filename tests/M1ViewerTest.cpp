@@ -135,6 +135,37 @@ private slots:
         }
     }
 
+    void desktopMouseNeedsExplicitConsent()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        Session host(Session::Host, data.filePath("host"));
+        host.setVideoFactory(test::TestPeer::create);
+        host.enablePreview();
+        QVERIFY(host.setDesktopMouse([](const InputEvent &, bool, unsigned) { return false; }));
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{"session", QVariant::fromValue(&host)}, {"monospaceFamily", "Monospace"},
+                                     {"previewDescription", QStringLiteral("主屏幕")}});
+        engine.load(QUrl("qrc:/host/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = engine.rootObjects().first();
+        auto *permission = window->findChild<QQuickItem *>("controlPermissionButton");
+        auto *dialog = window->findChild<QObject *>("mouseConsent");
+        QVERIFY(permission && dialog);
+        QVERIFY(QMetaObject::invokeMethod(permission, "click"));
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        QVERIFY(!host.controlAllowed());
+        QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY(!host.controlAllowed());
+        QVERIFY(QMetaObject::invokeMethod(permission, "click"));
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
+        QTRY_VERIFY(host.controlAllowed());
+        QVERIFY(QMetaObject::invokeMethod(permission, "click"));
+        QVERIFY(!host.controlAllowed());
+    }
+
     void mouseForwarding()
     {
         QTemporaryDir data;
