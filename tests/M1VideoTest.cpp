@@ -1,4 +1,5 @@
 #include "media/PreviewSource.h"
+#include "media/LatestCapture.h"
 #include "rtc/VideoMetrics.h"
 #include "session/Session.h"
 #include "M1AudioTone.h"
@@ -729,6 +730,7 @@ private slots:
         Peer host(remoteVideoCreateV5(true, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
         Peer viewer(remoteVideoCreateV5(false, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
         QVERIFY(host && viewer);
+        QVERIFY(!remoteVideoCanSubmit(host.get(), nullptr, nullptr));
         QImage input(321, 181, QImage::Format_RGB32);
         input.fill(Qt::red);
         QImage output;
@@ -752,7 +754,9 @@ private slots:
                 QVERIFY(remoteVideoDescribe(host.get(), answer));
             }
             if (sent && received) {
-                QVERIFY(remoteVideoSend(host.get(), input.constBits(), input.width(), input.height(), int(input.bytesPerLine())));
+                QVERIFY(!remoteVideoCanSubmit(viewer.get(), nullptr, nullptr));
+                if (remoteVideoCanSubmit(host.get(), nullptr, nullptr))
+                    QVERIFY(remoteVideoSend(host.get(), input.constBits(), input.width(), input.height(), int(input.bytesPerLine())));
                 RemoteFrame frame{};
                 if (remoteVideoTakeFrame(viewer.get(), &frame)) {
                     std::unique_ptr<void, void (*)(void *)> lease(frame.handle, frame.release);
@@ -774,6 +778,7 @@ private slots:
             status = remoteVideoPoll(host.get(), &description);
         }
         QCOMPARE(status, -1);
+        QVERIFY(!remoteVideoCanSubmit(host.get(), nullptr, nullptr));
     }
 #endif
 
@@ -1039,6 +1044,8 @@ private slots:
 
     void asyncDesktopDeliversLatestFrameAndStopsOnFailure()
     {
+        QScopedValueRollback<VideoCodecs> encoders(TestPeer::encoders, VideoCodec::H264Hardware);
+        QScopedValueRollback<VideoCodecs> decoders(TestPeer::decoders, VideoCodec::H264Hardware);
         QTemporaryDir data;
         QVERIFY(data.isValid());
         Session host(Session::Host, data.filePath("host"));
@@ -1048,7 +1055,8 @@ private slots:
         int reads = 0;
         int fps = 0;
         int opened = 0;
-        QImage latest;
+        LatestCapture latest;
+        const auto start = LatestCapture::Clock::now();
         bool failed = false;
         std::weak_ptr<PreviewSource::Ready> producer;
         PreviewSource source(host, [&](PreviewSource::Ready ready) -> PreviewSource::Stream {
@@ -1056,13 +1064,13 @@ private slots:
             auto notify = std::make_shared<PreviewSource::Ready>(std::move(ready));
             producer = notify;
             return {[&, notify](QString &error, const VideoQuality &, CaptureTiming &timing) {
-                        timing = {1500, 3200, 4500, 99};
                         ++reads;
                         if (failed)
                             error = "desktop_failed";
-                        return std::exchange(latest, QImage{});
+                        return latest.take(timing, start + std::chrono::microseconds(994500));
                     },
-                    [&](const VideoQuality &quality) { fps = quality.fps; }};
+                    [&](const VideoQuality &quality) { fps = quality.fps; },
+                    [&] { return failed ? QStringLiteral("desktop_failed") : QString{}; }};
         });
         QVERIFY(host.startListening(0));
         viewer.connectTo(host.deviceId(), host.temporaryPassword());
@@ -1070,14 +1078,27 @@ private slots:
         QVERIFY(!producer.expired());
         QTest::qWait(80);
         QCOMPARE(reads, 0);
-        std::thread worker([&] {
-            for (int n = 0; n < 100; ++n) {
-                latest = QImage(32, 24, QImage::Format_RGB32);
-                latest.fill(n == 99 ? Qt::blue : Qt::red);
+        auto busy = std::make_unique<miniremote::EncoderAvailability::Encoding>(TestPeer::encoder);
+        int notifications = 0;
+        const auto publish = [&](int n) {
+            QImage image(32, 24, QImage::Format_RGB32);
+            image.fill(n == 99 ? Qt::blue : Qt::red);
+            if (latest.publish(image, {1401 + n, 3101 + n}, start + std::chrono::milliseconds(10 * n))) {
+                ++notifications;
                 (*producer.lock())();
             }
+        };
+        publish(0);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        QCOMPARE(reads, 0);
+        QVERIFY(!viewer.hasPreviewFrame());
+        std::thread worker([&] {
+            for (int n = 1; n < 100; ++n)
+                publish(n);
+            busy.reset();
         });
         worker.join();
+        QCOMPARE(notifications, 1);
         QCOMPARE(reads, 0);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
         QCOMPARE(reads, 1);
@@ -1096,10 +1117,13 @@ private slots:
         QTRY_VERIFY(!viewer.liveStats().contains("captureQueueMs"));
         QCOMPARE(viewer.state(), Session::Connected);
         QCOMPARE(reads, 1);
+        busy = std::make_unique<miniremote::EncoderAvailability::Encoding>(TestPeer::encoder);
         failed = true;
         (*producer.lock())();
         QTRY_COMPARE(host.state(), Session::Idle);
         QCOMPARE(host.status(), QStringLiteral("desktop_failed"));
+        QCOMPARE(reads, 1);
+        busy.reset();
         QVERIFY(producer.expired());
         QTRY_COMPARE(viewer.state(), Session::Idle);
         failed = false;
@@ -1110,9 +1134,59 @@ private slots:
         host.stopListening();
         QVERIFY(producer.expired());
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-        QCOMPARE(reads, 2);
+        QCOMPARE(reads, 1);
         QTRY_COMPARE(viewer.state(), Session::Idle);
         QVERIFY(!viewer.hasPreviewFrame());
+    }
+
+    void encoderWakeupDoesNotCrossSessions()
+    {
+        QScopedValueRollback<VideoCodecs> encoders(TestPeer::encoders, VideoCodec::H264Hardware);
+        QScopedValueRollback<VideoCodecs> decoders(TestPeer::decoders, VideoCodec::H264Hardware);
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(TestPeer::factory);
+        viewer.setVideoFactory(TestPeer::factory);
+        int reads = 0;
+        int opened = 0;
+        std::weak_ptr<PreviewSource::Ready> producer;
+        PreviewSource source(host, [&](PreviewSource::Ready ready) -> PreviewSource::Stream {
+            ++opened;
+            auto notify = std::make_shared<PreviewSource::Ready>(std::move(ready));
+            producer = notify;
+            return {[&, notify](QString &, const VideoQuality &, CaptureTiming &) {
+                        ++reads;
+                        QImage image(32, 24, QImage::Format_RGB32);
+                        image.fill(Qt::green);
+                        return image;
+                    }, [](const VideoQuality &) {}};
+        });
+        QVERIFY(host.startListening(0));
+        QSignalSpy resumes(&host, &Session::resumeCapture);
+        for (int round = 1; round <= 2; ++round) {
+            viewer.connectTo(host.deviceId(), host.temporaryPassword());
+            QTRY_COMPARE(opened, round);
+            auto busy = std::make_unique<miniremote::EncoderAvailability::Encoding>(TestPeer::encoder);
+            (*producer.lock())();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+            QCOMPARE(reads, 0);
+            if (round == 1)
+                busy.reset(); // wakeup queued but not yet delivered
+            host.disconnectPeer();
+            busy.reset(); // second round finishes encoding after peer destruction
+            QTRY_COMPARE(viewer.state(), Session::Idle);
+            QVERIFY(producer.expired());
+            QCOMPARE(resumes.count(), 0);
+            QCOMPARE(reads, 0);
+        }
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_COMPARE(opened, 3);
+        (*producer.lock())();
+        QTRY_VERIFY(viewer.hasPreviewFrame());
+        QCOMPARE(reads, 1);
+        QCOMPARE(viewer.previewFrame().pixelColor(0, 0), QColor(Qt::green));
     }
 
     void inputBurstDrainsWithoutTimerAndHonorsRevocation()

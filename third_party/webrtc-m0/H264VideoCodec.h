@@ -1,5 +1,6 @@
 #pragma once
 
+#include "EncoderAvailability.h"
 #include "HardwareH264.h"
 #include "api/make_ref_counted.h"
 #include "api/video/encoded_image.h"
@@ -36,6 +37,7 @@ inline bool matchesH264(const webrtc::CodecParameterMap &parameters)
 
 struct H264Backend {
     RemoteH264 api;
+    EncoderAvailability availability;
     std::atomic_bool failed{false};
     std::atomic_int badKeys{0};
     std::mutex timingMutex;
@@ -99,6 +101,7 @@ public:
             return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
         if (!bitrate_)
             return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
+        const EncoderAvailability::Encoding encoding(backend_->availability);
         // Source::tick stamps the frame on this same monotonic clock after I420 conversion.
         const auto now = webrtc::TimeMicros();
         if (frame.timestamp_us() > 0 && frame.timestamp_us() <= now) {

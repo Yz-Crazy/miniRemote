@@ -92,6 +92,7 @@ public:
     void enablePreview();
     bool previewRequested() const { return state_ == Connected && previewRequested_; }
     bool canSendPreview() const;
+    bool canTakeCapture();
     void sendPreview(const QByteArray &jpeg);
     void setVideoFactory(VideoPeer::Factory factory);
     using InputReceiver = std::function<void(const InputEvent &)>;
@@ -130,6 +131,7 @@ public:
 
 signals:
     void stopCapture();
+    void resumeCapture();
     void listenPortChanged();
     void changed();
     void previewFrameChanged();
@@ -232,6 +234,7 @@ private:
     std::optional<DesktopMouse> desktopMouse_;
     std::optional<DesktopKeyboard> desktopKeyboard_;
     bool desktopFrameSent_ = false;
+    bool waitingForEncoder_ = false;
     InputStream inputStream_;
     enum class ControlGrant { None, Mouse, KeyboardAndMouse };
     ControlGrant assistanceGrant_ = ControlGrant::None;

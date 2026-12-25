@@ -321,6 +321,8 @@ struct RemoteVideo {
 
     void close()
     {
+        if (hardware)
+            hardware->availability.cancel();
         control.close();
         motion.close();
         if (incoming)
@@ -496,6 +498,12 @@ void remoteVideoSetWakeup(RemoteVideo *video, RemoteVideoWakeup wakeup, void *co
             video->motion.setWakeup(wakeup, context);
         });
     }
+}
+
+bool remoteVideoCanSubmit(RemoteVideo *video, RemoteVideoWakeup wakeup, void *context)
+{
+    return video->sending && video->ready && (!video->hardware ||
+        (!video->hardware->failed && video->hardware->availability.ready(wakeup, context)));
 }
 
 bool remoteInputSend(RemoteVideo *video, const RemoteInputPacket *packet)

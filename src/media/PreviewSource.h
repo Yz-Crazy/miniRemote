@@ -21,6 +21,8 @@ public:
         std::function<QImage(QString &error, const VideoQuality &quality, CaptureTiming &timing)> take;
         // Self-paced sources notify Ready and receive quality changes immediately.
         std::function<void(const VideoQuality &)> setQuality;
+        // A terminal error must still reach the session when taking a frame is deferred.
+        std::function<QString()> pendingError = {};
     };
     using OpenStream = std::function<Stream(Ready)>;
     PreviewSource(Session &session, Capture capture);

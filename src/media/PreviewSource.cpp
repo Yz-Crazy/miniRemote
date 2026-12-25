@@ -128,6 +128,7 @@ PreviewSource::PreviewSource(Session &session, OpenStream open)
         timer_.stop();
         stream_ = {};
     });
+    QObject::connect(&session, &Session::resumeCapture, &timer_, [this, &session] { deliver(session); });
     QObject::connect(&session, &Session::changed, &timer_, [this, &session, open = std::move(open)] {
         if (!session.previewRequested())
             return;
@@ -152,8 +153,16 @@ PreviewSource::PreviewSource(Session &session, OpenStream open)
 
 void PreviewSource::deliver(Session &session)
 {
-    if (!stream_.take || !session.canSendPreview())
+    if (!stream_.take)
         return;
+    if (!session.canTakeCapture()) {
+        if (stream_.pendingError) {
+            const auto error = stream_.pendingError();
+            if (!error.isEmpty())
+                session.captureFailed(error);
+        }
+        return;
+    }
     QString error;
     CaptureTiming timing;
     const auto frame = stream_.take(error, session.videoQuality(), timing);

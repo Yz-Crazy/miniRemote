@@ -28,8 +28,10 @@ public:
     virtual State poll(QByteArray &localDescription) = 0;
     virtual bool setRemoteDescription(const QByteArray &description) = 0;
     virtual bool configure(const VideoQuality &quality) = 0;
+    // False leaves the latest capture in the producer slot until the next wakeup.
+    virtual bool canSubmit() = 0;
     virtual bool submit(const QImage &image) = 0;
-    virtual void setWakeup(std::function<void()> ready) = 0;
+    virtual void setWakeup(std::function<void()> ready, std::function<void()> resumeCapture) = 0;
     virtual PreviewFrame takeFrame() = 0;
     virtual std::optional<RemoteVideoStats> sampleStats() { return {}; }
     virtual bool sendAudio(const AudioFrames::Block &block) = 0;

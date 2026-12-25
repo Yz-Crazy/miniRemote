@@ -40,6 +40,8 @@ MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateV5(bool sending, uint32_t loc
 MINIREMOTE_VIDEO_API bool remoteInputSend(RemoteVideo *video, const RemoteInputPacket *packet);
 MINIREMOTE_VIDEO_API bool remoteInputRead(RemoteVideo *video, RemoteInputPacket *packet);
 MINIREMOTE_VIDEO_API void remoteVideoSetWakeup(RemoteVideo *video, RemoteVideoWakeup wakeup, void *context);
+// If busy, enqueue one wakeup when the hardware encoder finishes. Same lifetime as remoteVideoSetWakeup.
+MINIREMOTE_VIDEO_API bool remoteVideoCanSubmit(RemoteVideo *video, RemoteVideoWakeup wakeup, void *context);
 MINIREMOTE_VIDEO_API bool remoteAudioSend(RemoteVideo *video, const int16_t *samples, int count);
 MINIREMOTE_VIDEO_API bool remoteAudioRead(RemoteVideo *video, int16_t *samples, int count);
 MINIREMOTE_VIDEO_API void remoteVideoDestroy(RemoteVideo *video);

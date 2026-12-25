@@ -796,6 +796,14 @@ bool Session::canSendPreview() const
     return usesVideo() ? videoReady_ : (!previewInFlight_ && socket_->bytesToWrite() == 0);
 }
 
+bool Session::canTakeCapture()
+{
+    if (!canSendPreview())
+        return false;
+    waitingForEncoder_ = video_ && !video_->canSubmit();
+    return !waitingForEncoder_;
+}
+
 void Session::sendPreview(const QByteArray &jpeg)
 {
     if (usesVideo() || !canSendPreview() || jpeg.isEmpty() || jpeg.size() > PreviewMaxBytes)
@@ -1211,7 +1219,10 @@ void Session::pollVideo()
             return;
         }
         videoReady_ = true;
-        video_->setWakeup(mediaWakeup(*this, [this] { receiveMedia(); }));
+        video_->setWakeup(mediaWakeup(*this, [this] { receiveMedia(); }), mediaWakeup(*this, [this] {
+            if (std::exchange(waitingForEncoder_, false))
+                emit resumeCapture();
+        }));
         previewRequested_ = role_ == Host;
         video_->sampleStats();
         statsClock_.start();
@@ -1530,6 +1541,7 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
 {
     const bool released = stopInput(trigger, started);
     desktopFrameSent_ = false;
+    waitingForEncoder_ = false;
     if (!listening() || !released) {
         assistanceGrant_ = ControlGrant::None;
         inputReceiver_ = {};

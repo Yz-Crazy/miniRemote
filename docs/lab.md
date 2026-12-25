@@ -29,7 +29,11 @@
 
 ### Windows 双机卡顿复测
 
-两端使用同一构建的 Windows `full`，同时更新含 `remoteVideoSetWakeup` 和 `remoteVideoStatsV3` 的原生库。每轮固定同一组设备、网络、显示器刷新率和窗口大小，保留构建号、显卡和驱动版本。
+两端使用同一构建的 Windows `full`，同时更新含 `remoteVideoSetWakeup`、`remoteVideoCanSubmit` 和 `remoteVideoStatsV3` 的原生库。每轮固定同一组设备、网络、显示器刷新率和窗口大小，保留构建号、显卡和驱动版本。
+
+Windows 被控端取帧时若 NVENC 正在编码，DXGI 继续采集和回读，应用只保留最新一帧。编码完成后会话线程再取帧、转换并提交。每次覆盖都从新帧就绪时重新计时。已提交给 WebRTC 的帧仍由 WebRTC 调度。VP8 和 JPEG 沿用原有发送策略。
+
+`m1-video` 的 `asyncDesktopDeliversLatestFrameAndStopsOnFailure` 模拟硬编繁忙期间连续发布 100 帧，核对一次采集通知、99 次替换、恢复后只取最后一帧及繁忙期间的采集错误上报。`encoderWakeupDoesNotCrossSessions` 检查断开前已排队和断开后才完成的通知。双机复测时，用优化前后的构建分别跑同一段 1080p60 动态画面，对比替换数、采集后排队、提交至硬编入口及 A2 输入反馈。替换数增加本身不能说明延迟改善。
 
 「会话信息 → 视频分段耗时」每秒刷新。分别记录流畅时和卡顿时的读数，结合 RTT、丢包率和帧率比较。各阶段使用本机时钟，异步报告和心跳存在采样偏移，以下区间均值不能相加或用来推算单向网络延迟。
 
@@ -58,7 +62,7 @@
 
 Windows `full` 使用已锁定的 `MINIREMOTE_NV_HEADERS` 编译，运行时从系统目录加载驱动，只检查 CUDA 设备 0。发送端试建 1080p60 NVENC，接收端检查 NVDEC H.264 8 位 4:2:0 能力及解析器。Mac 接收端试建强制硬解的 VideoToolbox 会话。探测不等于实际吞吐。硬编不使用 B 帧，按 RTC 分配调整码率，关键帧带 SPS/PPS。奇数尺寸裁掉最右一列或最下一行。硬件运行失败不在已签名的会话内切换编码器；编码器失败或连续三次关键帧解码失败时关闭会话。
 
-1. 重新构建原生库（含 `remoteVideoCreateV5`、`remoteVideoTakeFrame`、`remoteVideoSetWakeup` 和 `remoteVideoStatsV3`），运行 `m1-video` 和 `pairing`，核对双端能力匹配、回退、无交集、签名绑定、旧版请求及重连清理。原生构建的 `nativeH264BridgeLoopback` 用固定 IDR 和编解码替身检查真实 PeerConnection、错误 profile 拒绝、奇数裁边、NV12 转换和编码失败上报，不能代替硬件验收。
+1. 重新构建原生库（含 `remoteVideoCreateV5`、`remoteVideoTakeFrame`、`remoteVideoSetWakeup`、`remoteVideoCanSubmit` 和 `remoteVideoStatsV3`），运行 `m1-video` 和 `pairing`，核对双端能力匹配、回退、无交集、签名绑定、旧版请求及重连清理。原生构建的 `nativeH264BridgeLoopback` 用固定 IDR 和编解码替身检查真实 PeerConnection、发送端可提交状态、错误 profile 拒绝、奇数裁边、NV12 转换和编码失败上报，不能代替硬件验收。
 2. 源码构建可运行 `ctest --preset windows-release -R m1-h264-hardware -V`（Mac 换成 `macos-rtc`）。检查红色 IDR/P 帧和 320×180 → 640×360 → 320×180 切换。无硬解时跳过，记 `NOT_RUN`；仅在同时可用 NVENC 时额外检查编解码回环和码率切换。测试程序不放入发布包。
 3. 使用同提交 Windows `full` 被控端和 Windows `full` 或 macOS `macos-rtc` 主控端，先用测试图，再用实际主屏。Windows 仅有集显时确认 VP8 软件编解码。换用能运行 NVENC 的被控端搭配 NVDEC 或 VideoToolbox 主控端，确认「会话信息」为 H.264 硬件编解码，同时核对系统 GPU 视频引擎活动。记录两端版本、显卡、驱动、所选模式及出画情况。
 4. 两种模式都按下节切档、开启声音验证 Opus、断开重连，核对画面更新、控制授权和清屏。Windows 主控用 D3D11 且与 CUDA 设备匹配时，检查「会话信息 → 画面传递」显示「GPU · D3D11 纹理」。用 Qt 软件后端复测，核对「CPU · 图像转换」及颜色、比例和鼠标映射。Mac 主控使用硬解和 Qt Metal 后端时核对「GPU · Metal 纹理」，切到软件后端或 VP8 后应显示「CPU · 图像转换」。以上不计为 A2 性能通过。

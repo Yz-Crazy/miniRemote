@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rtc/VideoPeer.h"
+#include "webrtc-m0/EncoderAvailability.h"
 
 #include <deque>
 #include <mutex>
@@ -13,6 +14,8 @@ public:
     explicit TestPeer(bool sender, VideoCodec selected) : sending(sender), codec(selected) {}
     ~TestPeer() override
     {
+        if (sending)
+            encoder.cancel();
         (sending ? inputReady : frameReady) = {};
         latest = {};
         packets.clear();
@@ -38,6 +41,12 @@ public:
         return sending && received && (!rejectHighFps || quality.fps == 30);
     }
 
+    bool canSubmit() override
+    {
+        return codec != VideoCodec::H264Hardware ||
+               encoder.ready([](void *context) { (*static_cast<std::function<void()> *>(context))(); }, &resumeCapture_);
+    }
+
     bool submit(const QImage &frame) override
     {
         if (!sending || !received)
@@ -48,8 +57,9 @@ public:
         return true;
     }
 
-    void setWakeup(std::function<void()> ready) override
+    void setWakeup(std::function<void()> ready, std::function<void()> resumeCapture) override
     {
+        resumeCapture_ = std::move(resumeCapture);
         (sending ? inputReady : frameReady) = std::move(ready);
     }
 
@@ -116,8 +126,10 @@ public:
     inline static QImage latest;
     inline static bool failInput = false;
     inline static bool rejectHighFps = false;
+    inline static miniremote::EncoderAvailability encoder;
 
 private:
+    std::function<void()> resumeCapture_;
     const bool sending;
     const VideoCodec codec;
     bool audioEnabled = false;

@@ -14,13 +14,14 @@ public:
     explicit NativeVideoPeer(RemoteVideo *peer) : peer_(peer) {}
     ~NativeVideoPeer() override { remoteVideoDestroy(peer_); }
 
-    void setWakeup(std::function<void()> ready) override
+    void setWakeup(std::function<void()> ready, std::function<void()> resumeCapture) override
     {
         ready_ = std::move(ready);
-        remoteVideoSetWakeup(peer_, [](void *context) {
-            (*static_cast<std::function<void()> *>(context))();
-        }, &ready_);
+        resumeCapture_ = std::move(resumeCapture);
+        remoteVideoSetWakeup(peer_, wakeup, &ready_);
     }
+
+    bool canSubmit() override { return remoteVideoCanSubmit(peer_, wakeup, &resumeCapture_); }
 
     State poll(QByteArray &localDescription) override
     {
@@ -99,8 +100,11 @@ public:
     }
 
 private:
+    static void wakeup(void *context) { (*static_cast<std::function<void()> *>(context))(); }
+
     RemoteVideo *peer_;
     std::function<void()> ready_;
+    std::function<void()> resumeCapture_;
 };
 
 VideoCodecs videoCapabilities(bool sending)

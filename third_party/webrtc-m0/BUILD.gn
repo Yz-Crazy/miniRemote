@@ -97,6 +97,7 @@ rtc_shared_library("miniremote_m0_rtc") {
   ]
   defines = [ "MINIREMOTE_M0_RTC_EXPORTS" ]
   sources = [
+    "EncoderAvailability.h",
     "H264VideoCodec.h",
     "HardwareH264.h",
     "InputChannel.h",
