@@ -46,9 +46,9 @@ Popup {
     width: Math.min(398, parent.width - 20)
     height: Math.min(parent.height - y - 10, rows.implicitHeight + heading.implicitHeight + 48)
     padding: 16
-    modal: true
+    modal: false
     dim: false
-    focus: true
+    focus: false
     background: Rectangle {
         radius: 12
         color: Theme.surface
@@ -91,10 +91,16 @@ Popup {
             }
             Item { Layout.fillWidth: true }
             Label { text: qsTr("每秒刷新"); color: Theme.muted }
-            Button { text: qsTr("关闭"); onClicked: panel.close() }
+            Button {
+                objectName: "closeSessionInfo"
+                focusPolicy: Qt.NoFocus
+                text: qsTr("关闭")
+                onClicked: panel.close()
+            }
         }
         ScrollView {
             id: scroll
+            focusPolicy: Qt.NoFocus
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumHeight: 0

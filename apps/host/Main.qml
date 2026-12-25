@@ -271,11 +271,11 @@ ApplicationWindow {
                             color: window.session.controlAllowed ? Theme.accent : Theme.muted
                             text: window.session.controlAllowed && window.session.desktopInput
                                   ? (window.session.keyboardAllowed ? qsTr("键鼠已授权") : qsTr("仅鼠标已授权"))
-                                    + (window.session.previewRequested ? qsTr("，按住 Esc 撤销") : qsTr("，仅限一次"))
+                                    + (window.session.previewRequested ? qsTr("，按住 Esc 撤销") : qsTr("，重连仍有效"))
                                   : window.session.controlAllowed ? qsTr("仅测试图，不操作桌面")
-                                  : window.session.listening ? qsTr("只读，关闭协助后可授权")
+                                  : window.session.listening ? qsTr("当前只读")
                                   : !allowMouse.checked ? qsTr("只读预览")
-                                  : window.session.desktopInput ? qsTr("仅限下次连接") : qsTr("仅测试图")
+                                  : window.session.desktopInput ? qsTr("协助开启期间有效") : qsTr("仅测试图")
                         }
                     }
                     Label {

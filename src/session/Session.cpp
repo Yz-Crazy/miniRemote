@@ -920,6 +920,7 @@ void Session::grantControl(bool keyboard)
         transition(Idle, tr("上次未能释放键鼠，请检查本机按键状态并重启被控端。"));
         return;
     }
+    assistanceGrant_ = keyboard ? ControlGrant::KeyboardAndMouse : ControlGrant::Mouse;
     videoProfile_.keyboard = keyboard;
     inputReleaseReport_.clear();
     controlAllowed_ = true;
@@ -934,6 +935,7 @@ void Session::setControlAllowed(bool allowed)
         grantControl(false);
         return;
     }
+    assistanceGrant_ = ControlGrant::None;
     const bool notifyPeer = videoProfile_.input && state_ == Connected;
     if (!stopInput("control_revoked")) {
         finish(tr("键鼠释放失败，请在本机检查按键状态。"), "close");
@@ -1483,7 +1485,10 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
 {
     const bool released = stopInput(trigger, started);
     desktopFrameSent_ = false;
-    inputReceiver_ = {};
+    if (!listening() || !released) {
+        assistanceGrant_ = ControlGrant::None;
+        inputReceiver_ = {};
+    }
     videoProfile_ = {};
     requestedDecoders_ = {};
     phaseTimer_.stop();
@@ -1540,6 +1545,10 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     transcript_ = {};
     expectedHostId_.clear();
     clearPreviewFrame();
+    // Only the local choice survives. Each connection authenticates and
+    // negotiates its own channels, including the desktop loopback restriction.
+    controlAllowed_ = assistanceGrant_ != ControlGrant::None;
+    videoProfile_.keyboard = assistanceGrant_ == ControlGrant::KeyboardAndMouse;
     const QString result = released ? status : status + tr(" 键鼠释放失败，请在本机检查按键状态。");
     if (role_ == Host && verification_.refreshAfterSession && !renewPassword()) {
         verification_.temporaryKey.clear();

@@ -272,7 +272,8 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(host.state(), Session::Idle, 3000);
         QCOMPARE(releases, 1);
         QVERIFY(!mouse.hasHeldButtons() && !keyboard.hasHeldKeys());
-        QVERIFY(!host.controlAllowed());
+        QCOMPARE(host.controlAllowed(), trigger != "assistance_off");
+        QCOMPARE(host.keyboardAllowed(), trigger != "assistance_off");
         const auto report = QJsonDocument::fromJson(host.inputReleaseReport().toUtf8()).object();
         QCOMPARE(report.value("trigger").toString(), trigger);
         QCOMPARE(report.value("target").toString(), "test_picture");
@@ -378,19 +379,57 @@ private slots:
         viewer.disconnectPeer();
         QVERIFY(!viewer.sendInput(move));
         QTRY_COMPARE(host.state(), Session::Idle);
-        QVERIFY(!host.controlAllowed());
+        QCOMPARE(host.controlAllowed(), !revoke);
+        QCOMPARE(host.keyboardAllowed(), !revoke);
         QVERIFY(!viewer.controlAllowed());
         QCOMPARE(received.size(), events.size() + 2);
         QCOMPARE(received.last().type, InputEvent::ReleaseAll);
 
         viewer.connectTo(host.deviceId(), host.temporaryPassword());
         QTRY_VERIFY_WITH_TIMEOUT(viewer.hasPreviewFrame(), 15000);
-        QVERIFY(!viewer.controlAllowed());
-        QVERIFY(!viewer.keyboardAllowed());
-        QVERIFY(!viewer.sendInput(down));
+        QCOMPARE(viewer.controlAllowed(), !revoke);
+        QCOMPARE(viewer.keyboardAllowed(), !revoke);
+        QCOMPARE(received.size(), events.size() + 2);
+        QCOMPARE(viewer.sendInput(down), !revoke);
+        if (!revoke) {
+            QTRY_COMPARE(received.size(), events.size() + 3);
+            QVERIFY(received.last() == down);
+        }
         host.stopListening();
         QTRY_COMPARE(viewer.state(), Session::Idle);
-        QCOMPARE(received.size(), events.size() + 2);
+        QVERIFY(!host.controlAllowed() && !host.keyboardAllowed());
+        QCOMPARE(received.size(), events.size() + (revoke ? 2 : 4));
+        QCOMPARE(received.last().type, InputEvent::ReleaseAll);
+    }
+
+    void mouseOnlySurvivesReconnectAndRejectsKeyboard()
+    {
+        QTemporaryDir data;
+        QList<InputEvent> received;
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(TestPeer::factory);
+        viewer.setVideoFactory(TestPeer::factory);
+        PreviewSource source(host, [] { return QImage(32, 24, QImage::Format_RGB32); });
+        QVERIFY(host.setInputReceiver([&](const InputEvent &event) { received.append(event); }));
+        host.grantControl(false);
+        QVERIFY(host.startListening(0));
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            viewer.connectTo(host.deviceId(), host.temporaryPassword());
+            QTRY_VERIFY(viewer.hasPreviewFrame());
+            QVERIFY(viewer.controlAllowed() && !viewer.keyboardAllowed());
+            QVERIFY(!viewer.sendInput({InputEvent::KeyDown, 65}));
+            QVERIFY(viewer.sendInput({InputEvent::ButtonDown, 1, 12, 34}));
+            QTRY_COMPARE(received.size(), 1);
+            QCOMPARE(received.first().type, InputEvent::ButtonDown);
+            viewer.disconnectPeer();
+            QTRY_COMPARE(host.state(), Session::Idle);
+            QCOMPARE(received.size(), 2);
+            QCOMPARE(received.last().type, InputEvent::ReleaseAll);
+            received.clear();
+        }
+        host.stopListening();
+        QVERIFY(!host.controlAllowed());
     }
 
     void reliableInputFailureStopsSession()

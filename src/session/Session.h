@@ -216,6 +216,8 @@ private:
     std::optional<DesktopKeyboard> desktopKeyboard_;
     bool desktopFrameSent_ = false;
     InputStream inputStream_;
+    enum class ControlGrant { None, Mouse, KeyboardAndMouse };
+    ControlGrant assistanceGrant_ = ControlGrant::None;
     bool controlAllowed_ = false;
     QString inputReleaseReport_;
     AudioDriver audioDriver_;

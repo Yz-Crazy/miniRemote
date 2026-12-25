@@ -146,7 +146,7 @@ ApplicationWindow {
                 objectName: "sessionInfoButton"
                 focusPolicy: Qt.TabFocus
                 text: qsTr("会话信息")
-                onClicked: sessionInfo.open()
+                onClicked: sessionInfo.visible ? sessionInfo.close() : sessionInfo.open()
             }
             Button {
                 objectName: "endSessionButton"
@@ -165,20 +165,17 @@ ApplicationWindow {
         parent: Overlay.overlay
         x: parent.width - width - 10
         y: toolbar.height + 6
-        onClosed: {
-            if (forwardKeyboard.enabled && forwardKeyboard.checked)
-                preview.forceActiveFocus()
-        }
+        closePolicy: forwardMouse.checked || forwardKeyboard.checked ? Popup.NoAutoClose
+                                                                      : Popup.CloseOnPressOutside | Popup.CloseOnEscape
     }
 
     PreviewItem {
         id: preview
         anchors.fill: parent
         visible: remoteWindow.session.hasPreviewFrame
-        mouseSession: forwardMouse.enabled && forwardMouse.checked && !sessionInfo.visible ? remoteWindow.session : null
-        keyboardSession: forwardKeyboard.enabled && forwardKeyboard.checked && activeFocus
-                         && !sessionInfo.visible ? remoteWindow.session : null
-        onActiveFocusChanged: if (!activeFocus && !sessionInfo.visible) forwardKeyboard.checked = false
+        mouseSession: forwardMouse.enabled && forwardMouse.checked ? remoteWindow.session : null
+        keyboardSession: forwardKeyboard.enabled && forwardKeyboard.checked && activeFocus ? remoteWindow.session : null
+        onActiveFocusChanged: if (!activeFocus) forwardKeyboard.checked = false
         onStopForwarding: {
             forwardKeyboard.checked = false
             forwardMouse.checked = false
