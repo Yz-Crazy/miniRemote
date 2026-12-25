@@ -816,7 +816,7 @@ void Session::receivePreview(const QByteArray &jpeg)
     }
     ++receivedFrames_;
     jpegBytes_ += jpeg.size();
-    previewFrame_ = image;
+    previewFrame_ = {image, {}};
     previewFrameTimer_.start();
     emit previewFrameChanged();
 }

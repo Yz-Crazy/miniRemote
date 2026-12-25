@@ -32,34 +32,6 @@ ApplicationWindow {
     readonly property bool canEditVerification: session.ready && session.state === Session.Idle
 
     Dialog {
-        id: mouseConsent
-        objectName: "mouseConsent"
-        anchors.centerIn: parent
-        width: Math.min(window.width - 48, 410)
-        modal: true
-        title: window.session.desktopInput ? qsTr("允许下次连接操作本机？") : qsTr("授权测试画面交互")
-        standardButtons: Dialog.Cancel | Dialog.Ok
-        onAboutToShow: allowKeyboard.checked = false
-        onAccepted: window.session.grantControl(allowKeyboard.checked)
-        ColumnLayout {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            Label {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                text: window.session.desktopInput
-                      ? qsTr("下一台通过验证的其他设备可以操作主屏鼠标。仅向可信人员提供验证码。按住本机 Esc 或点击「撤销授权」可停止控制。同机连接保持只读。")
-                      : qsTr("仅在测试图中显示鼠标位置和按键数量，不操作本机桌面。")
-            }
-            CheckBox {
-                id: allowKeyboard
-                objectName: "allowKeyboard"
-                text: window.session.desktopInput ? qsTr("同时允许键盘输入到前台应用") : qsTr("同时测试键盘")
-            }
-        }
-    }
-
-    Dialog {
         id: releaseDialog
         anchors.centerIn: parent
         width: Math.min(window.width - 48, 490)
@@ -243,8 +215,14 @@ ApplicationWindow {
                         checked: window.session.listening
                         onToggled: {
                             if (checked) {
-                                if (!window.session.startListening(bindAddress.currentText, listenPort.text))
+                                const grant = window.session.controlSupported && allowMouse.checked
+                                if (grant)
+                                    window.session.grantControl(allowKeyboard.checked)
+                                if ((grant && !window.session.controlAllowed)
+                                        || !window.session.startListening(bindAddress.currentText, listenPort.text)) {
+                                    window.session.controlAllowed = false
                                     checked = Qt.binding(() => window.session.listening)
+                                }
                             } else {
                                 window.session.stopListening()
                                 revealCode.checked = false
@@ -264,17 +242,27 @@ ApplicationWindow {
                     RowLayout {
                         Layout.fillWidth: true
                         visible: window.session.controlSupported
+                        CheckBox {
+                            id: allowMouse
+                            objectName: "allowMouse"
+                            visible: !window.session.listening
+                            text: qsTr("允许鼠标")
+                            checked: true
+                        }
+                        CheckBox {
+                            id: allowKeyboard
+                            objectName: "allowKeyboard"
+                            visible: !window.session.listening
+                            text: qsTr("允许键盘")
+                            enabled: allowMouse.checked
+                            checked: true
+                        }
                         Button {
                             objectName: "controlPermissionButton"
-                            text: window.session.controlAllowed ? qsTr("撤销授权") : qsTr("授权下次连接")
-                            enabled: window.session.controlAllowed ||
-                                     (window.canEditVerification && !window.session.listening)
-                            onClicked: {
-                                if (window.session.controlAllowed)
-                                    window.session.controlAllowed = false
-                                else
-                                    mouseConsent.open()
-                            }
+                            text: qsTr("撤销授权")
+                            visible: window.session.listening
+                            enabled: window.session.controlAllowed
+                            onClicked: window.session.controlAllowed = false
                         }
                         Label {
                             objectName: "hostControlStatus"
@@ -286,7 +274,8 @@ ApplicationWindow {
                                     + (window.session.previewRequested ? qsTr("，按住 Esc 撤销") : qsTr("，仅限一次"))
                                   : window.session.controlAllowed ? qsTr("仅测试图，不操作桌面")
                                   : window.session.listening ? qsTr("只读，关闭协助后可授权")
-                                  : qsTr("只读预览")
+                                  : !allowMouse.checked ? qsTr("只读预览")
+                                  : window.session.desktopInput ? qsTr("仅限下次连接") : qsTr("仅测试图")
                         }
                     }
                     Label {

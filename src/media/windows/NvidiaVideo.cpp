@@ -1,13 +1,16 @@
 #include "media/HardwareVideo.h"
 
 #ifdef _WIN32
+#include "Nv12Rgba.h"
 #include <d3d11.h>
+#include <wrl/client.h>
 #define FFNV_LOAD_FUNC(path) LoadLibraryExA(path, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)
 #define FFNV_SYM_FUNC(lib, sym) GetProcAddress(lib, sym)
 #define FFNV_FREE_FUNC(lib) FreeLibrary(lib)
 #endif
 #include <ffnvcodec/dynlink_loader.h>
 
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -190,11 +193,141 @@ private:
     uint32_t index_ = 0;
 };
 
+// NVDEC output mappings belong to the decoder and cannot survive a resize.
+// A bounded pool keeps NV12 on the device until Qt selects a frame to display.
+struct Surface {
+    std::shared_ptr<Cuda> cuda;
+    int width;
+    int height;
+    CUdeviceptr nv12{};
+    size_t pitch{};
+#ifdef _WIN32
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> image;
+    CUgraphicsResource resource{};
+    CUmodule module{};
+    CUfunction kernel{};
+    CUdeviceptr rgba{};
+    size_t stride{};
+    bool unavailable = false;
+#endif
+
+    Surface(std::shared_ptr<Cuda> owner, int w, int h) : cuda(std::move(owner)), width(w), height(h) {}
+
+    ~Surface()
+    {
+        CurrentContext current(*cuda);
+        if (!current.active)
+            return;
+#ifdef _WIN32
+        if (resource)
+            cuda->api->cuGraphicsUnregisterResource(resource);
+        if (rgba)
+            cuda->api->cuMemFree(rgba);
+        if (module)
+            cuda->api->cuModuleUnload(module);
+#endif
+        if (nv12)
+            cuda->api->cuMemFree(nv12);
+    }
+
+    bool store(CUdeviceptr source, unsigned sourcePitch)
+    {
+        if (!nv12 && cuda->api->cuMemAllocPitch(&nv12, &pitch, width, height * 3 / 2, 4) != CUDA_SUCCESS)
+            return false;
+        CUDA_MEMCPY2D copy{};
+        copy.srcMemoryType = copy.dstMemoryType = CU_MEMORYTYPE_DEVICE;
+        copy.srcDevice = source;
+        copy.srcPitch = sourcePitch;
+        copy.dstDevice = nv12;
+        copy.dstPitch = pitch;
+        copy.WidthInBytes = width;
+        copy.Height = height * 3 / 2;
+        return cuda->api->cuMemcpy2D(&copy) == CUDA_SUCCESS &&
+               cuda->api->cuStreamSynchronize(nullptr) == CUDA_SUCCESS;
+    }
+
+    bool read(void *context, WriteNv12 write) const
+    {
+        CurrentContext current(*cuda);
+        if (!current.active || !write)
+            return false;
+        std::vector<uint8_t> pixels(size_t(width) * height * 3 / 2);
+        CUDA_MEMCPY2D copy{};
+        copy.srcMemoryType = CU_MEMORYTYPE_DEVICE;
+        copy.srcDevice = nv12;
+        copy.srcPitch = pitch;
+        copy.dstMemoryType = CU_MEMORYTYPE_HOST;
+        copy.dstHost = pixels.data();
+        copy.dstPitch = copy.WidthInBytes = width;
+        copy.Height = height * 3 / 2;
+        return cuda->api->cuMemcpy2D(&copy) == CUDA_SUCCESS &&
+               write(context, width, height, pixels.data(), width, pixels.data() + width * height, width);
+    }
+
+#ifdef _WIN32
+    bool initialize(ID3D11Device *device)
+    {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = width;
+        desc.Height = height;
+        desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        auto *api = cuda->api;
+        return SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &image)) &&
+               api->cuGraphicsD3D11RegisterResource(&resource, image.Get(), 0) == CUDA_SUCCESS &&
+               api->cuModuleLoadData(&module, Nv12RgbaKernel) == CUDA_SUCCESS &&
+               api->cuModuleGetFunction(&kernel, module, "nv12_rgba") == CUDA_SUCCESS &&
+               api->cuMemAllocPitch(&rgba, &stride, width * 4, height, 4) == CUDA_SUCCESS;
+    }
+
+    ID3D11Texture2D *texture(ID3D11Device *device)
+    {
+        if (!device || unavailable)
+            return nullptr;
+        CurrentContext current(*cuda);
+        if (!current.active)
+            return nullptr;
+        if (image) {
+            Microsoft::WRL::ComPtr<ID3D11Device> owner;
+            image->GetDevice(&owner);
+            if (owner.Get() != device)
+                return nullptr;
+        } else if (!initialize(device)) {
+            unavailable = true;
+            return nullptr;
+        }
+        auto *api = cuda->api;
+        // Mapping waits for prior D3D use. Unmapping orders Qt sampling after
+        // the kernel and the device-to-array copy on the same CUDA stream.
+        if (api->cuGraphicsMapResources(1, &resource, nullptr) != CUDA_SUCCESS) {
+            unavailable = true;
+            return nullptr;
+        }
+        CUDA_MEMCPY2D copy{};
+        copy.srcMemoryType = CU_MEMORYTYPE_DEVICE;
+        copy.srcDevice = rgba;
+        copy.srcPitch = stride;
+        copy.dstMemoryType = CU_MEMORYTYPE_ARRAY;
+        copy.WidthInBytes = width * 4;
+        copy.Height = height;
+        unsigned inputPitch = unsigned(pitch);
+        unsigned outputPitch = unsigned(stride);
+        void *args[]{&nv12, &inputPitch, &rgba, &outputPitch, &height, &width};
+        const bool converted = api->cuGraphicsSubResourceGetMappedArray(&copy.dstArray, resource, 0, 0) == CUDA_SUCCESS &&
+            api->cuLaunchKernel(kernel, (width + 31) / 32, (height + 7) / 8, 1, 32, 8, 1, 0, nullptr, args, nullptr) == CUDA_SUCCESS &&
+            api->cuMemcpy2D(&copy) == CUDA_SUCCESS;
+        unavailable = api->cuGraphicsUnmapResources(1, &resource, nullptr) != CUDA_SUCCESS || !converted;
+        return unavailable ? nullptr : image.Get();
+    }
+#endif
+};
+
 class Decoder {
 public:
     ~Decoder()
     {
-        CurrentContext current(cuda_);
+        CurrentContext current(*cuda_);
         if (parser_)
             api_->cuvidDestroyVideoParser(parser_);
         if (decoder_)
@@ -204,9 +337,9 @@ public:
 
     bool open()
     {
-        if (!cuda_.open() || cuvid_load_functions(&api_, nullptr) || !api_->cuvidGetDecoderCaps)
+        if (!cuda_->open() || cuvid_load_functions(&api_, nullptr) || !api_->cuvidGetDecoderCaps)
             return false;
-        CurrentContext current(cuda_);
+        CurrentContext current(*cuda_);
         CUVIDDECODECAPS caps{};
         caps.eCodecType = cudaVideoCodec_H264;
         caps.eChromaFormat = cudaVideoChromaFormat_420;
@@ -223,11 +356,11 @@ public:
         return api_->cuvidCreateVideoParser(&parser_, &params) == CUDA_SUCCESS;
     }
 
-    bool decode(const uint8_t *data, size_t size, void *context, WriteNv12 write)
+    bool decode(const uint8_t *data, size_t size, RemoteSurface *output)
     {
-        if (!data || !size || size > MaxH264FrameBytes || !write)
+        if (!data || !size || size > MaxH264FrameBytes || !output)
             return false;
-        CurrentContext current(cuda_);
+        CurrentContext current(*cuda_);
         index_ = -1;
         CUVIDSOURCEDATAPACKET packet{};
         packet.flags = CUVID_PKT_ENDOFPICTURE;
@@ -235,27 +368,40 @@ public:
         packet.payload_size = static_cast<unsigned long>(size);
         if (!current.active || api_->cuvidParseVideoData(parser_, &packet) != CUDA_SUCCESS || index_ < 0)
             return false;
-        pixels_.resize(size_t(width_) * height_ * 3 / 2);
+        using Lease = std::shared_ptr<Surface>;
+        Lease slot;
+        for (auto &candidate : surfaces_) {
+            if (candidate && candidate.use_count() != 1)
+                continue;
+            if (!candidate || candidate->width != width_ || candidate->height != height_)
+                candidate = std::make_shared<Surface>(cuda_, width_, height_);
+            slot = candidate;
+            break;
+        }
+        if (!slot)
+            return true; // References decoded, no free presentation slot.
         CUVIDPROCPARAMS processing{};
         processing.progressive_frame = 1;
         unsigned long long nv12 = 0;
         unsigned pitch = 0;
         if (api_->cuvidMapVideoFrame(decoder_, index_, &nv12, &pitch, &processing) != CUDA_SUCCESS)
             return false;
-        CUDA_MEMCPY2D copy{};
-        copy.srcMemoryType = CU_MEMORYTYPE_DEVICE;
-        copy.srcDevice = nv12;
-        copy.srcPitch = pitch;
-        copy.dstMemoryType = CU_MEMORYTYPE_HOST;
-        copy.dstHost = pixels_.data();
-        copy.dstPitch = copy.WidthInBytes = width_;
-        copy.Height = height_ * 3 / 2;
         CUVIDGETDECODESTATUS status{};
         const bool copied = api_->cuvidGetDecodeStatus(decoder_, index_, &status) == CUDA_SUCCESS &&
-                            status.decodeStatus == cuvidDecodeStatus_Success &&
-                            cuda_.api->cuMemcpy2D(&copy) == CUDA_SUCCESS;
-        return api_->cuvidUnmapVideoFrame(decoder_, nv12) == CUDA_SUCCESS && copied &&
-               write(context, width_, height_, pixels_.data(), width_, pixels_.data() + width_ * height_, width_);
+                            status.decodeStatus == cuvidDecodeStatus_Success && slot->store(nv12, pitch);
+        if (api_->cuvidUnmapVideoFrame(decoder_, nv12) != CUDA_SUCCESS || !copied)
+            return false;
+        *output = {width_, height_, new Lease(std::move(slot)),
+                   [](void *handle) { delete static_cast<Lease *>(handle); },
+                   [](void *handle, void *context, WriteNv12 write) {
+                       return (*static_cast<Lease *>(handle))->read(context, write);
+                   }};
+#ifdef _WIN32
+        output->texture = [](void *handle, void *device) -> void * {
+            return (*static_cast<Lease *>(handle))->texture(static_cast<ID3D11Device *>(device));
+        };
+#endif
+        return true;
     }
 
 private:
@@ -301,14 +447,14 @@ private:
         return 1;
     }
 
-    Cuda cuda_;
+    std::shared_ptr<Cuda> cuda_ = std::make_shared<Cuda>();
     CuvidFunctions *api_ = nullptr;
     CUvideoparser parser_ = nullptr;
     CUvideodecoder decoder_ = nullptr;
     int index_ = -1;
     int width_ = 0;
     int height_ = 0;
-    std::vector<uint8_t> pixels_;
+    std::array<std::shared_ptr<Surface>, 5> surfaces_;
 };
 
 }
@@ -329,8 +475,8 @@ const RemoteH264 &hardwareVideo()
             return decoder->open() ? decoder.release() : nullptr;
         },
         [](void *decoder) { delete static_cast<Decoder *>(decoder); },
-        [](void *decoder, const uint8_t *data, size_t size, void *context, WriteNv12 write) {
-            return decoder && static_cast<Decoder *>(decoder)->decode(data, size, context, write);
+        [](void *decoder, const uint8_t *data, size_t size, RemoteSurface *output) {
+            return decoder && static_cast<Decoder *>(decoder)->decode(data, size, output);
         }
     };
     return api;

@@ -41,15 +41,15 @@ public:
                                                   int(frame.bytesPerLine()));
     }
 
-    QImage takeFrame() override
+    PreviewFrame takeFrame() override
     {
-        QImage frame;
-        remoteVideoRead(peer_, [](void *context, int width, int height) -> uint8_t * {
-            auto &image = *static_cast<QImage *>(context);
-            image = QImage(width, height, QImage::Format_RGB32);
-            return image.bits();
-        }, &frame);
-        return frame;
+        RemoteFrame frame{};
+        if (!remoteVideoTakeFrame(peer_, &frame))
+            return {};
+        return {{}, std::shared_ptr<const RemoteFrame>(new RemoteFrame(frame), [](const RemoteFrame *held) {
+            held->release(held->handle);
+            delete held;
+        })};
     }
 
     std::optional<RemoteVideoStats> sampleStats() override
@@ -117,7 +117,7 @@ std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &loc
 #endif
     if (!hardware && codec != VideoCodec::Vp8Libvpx)
         return {};
-    auto *peer = remoteVideoCreateV4(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, hardware);
+    auto *peer = remoteVideoCreateV5(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, hardware);
     if (!peer)
         return {};
     return std::make_unique<NativeVideoPeer>(peer);

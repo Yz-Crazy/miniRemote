@@ -7,13 +7,25 @@ using FillNv12 = bool (*)(void *, uint8_t *, int, uint8_t *, int);
 using WriteH264 = bool (*)(void *, const uint8_t *, size_t, bool);
 using WriteNv12 = bool (*)(void *, int, int, const uint8_t *, int, const uint8_t *, int);
 
+// The decoder transfers one reference. A surface can outlive both the decoder
+// and the peer. Only the Qt render thread requests a D3D11 texture.
+struct RemoteSurface {
+    int width = 0;
+    int height = 0;
+    void *handle = nullptr;
+    void (*release)(void *) = nullptr;
+    bool (*read)(void *, void *, WriteNv12) = nullptr;
+    void *(*texture)(void *, void *device) = nullptr;
+};
+
 struct RemoteH264 {
     void *(*openEncoder)(int width, int height, int fps, uint32_t bitrate);
     void (*closeEncoder)(void *);
     bool (*encode)(void *, int fps, uint32_t bitrate, bool keyFrame, void *, FillNv12, WriteH264);
     void *(*openDecoder)();
     void (*closeDecoder)(void *);
-    bool (*decode)(void *, const uint8_t *, size_t, void *, WriteNv12);
+    // Success with an empty output means the decoded frame missed a free display slot.
+    bool (*decode)(void *, const uint8_t *, size_t, RemoteSurface *);
 };
 
 inline constexpr size_t MaxH264FrameBytes = 4 * 1024 * 1024;

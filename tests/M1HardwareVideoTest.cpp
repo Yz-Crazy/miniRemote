@@ -3,6 +3,9 @@
 
 #ifdef __APPLE__
 #include <VideoToolbox/VideoToolbox.h>
+#elif defined(_WIN32)
+#include <d3d11.h>
+#include <wrl/client.h>
 #endif
 #include <QByteArray>
 #include <QDebug>
@@ -11,6 +14,53 @@
 #include <memory>
 
 namespace {
+
+#ifdef _WIN32
+bool checkD3D11(const RemoteSurface &surface)
+{
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDXGIFactory1> factory;
+    if (!surface.texture || FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
+        return false;
+    ComPtr<IDXGIAdapter1> adapter;
+    for (UINT i = 0; ; ++i) {
+        DXGI_ADAPTER_DESC1 desc{};
+        if (FAILED(factory->EnumAdapters1(i, adapter.ReleaseAndGetAddressOf())) || FAILED(adapter->GetDesc1(&desc)))
+            return false;
+        if (desc.VendorId == 0x10de && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
+            break;
+    }
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                 &device, nullptr, &context)))
+        return false;
+    auto *texture = static_cast<ID3D11Texture2D *>(surface.texture(surface.handle, device.Get()));
+    if (!texture)
+        return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    if (desc.Width != UINT(surface.width) || desc.Height != UINT(surface.height) ||
+        desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM)
+        return false;
+    // Test-only readback checks the final partial thread block as well as the origin.
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging)))
+        return false;
+    context->CopyResource(staging.Get(), texture);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+        return false;
+    const auto red = [](const uint8_t *p) { return p[0] > 200 && p[1] < 40 && p[2] < 40 && p[3] == 255; };
+    const auto *pixels = static_cast<const uint8_t *>(mapped.pData);
+    const bool valid = red(pixels) && red(pixels + (desc.Height - 1) * mapped.RowPitch + (desc.Width - 1) * 4);
+    context->Unmap(staging.Get(), 0);
+    return valid;
+}
+#endif
 
 bool checkRed(void *context, int width, int height, const uint8_t *luma, int stride, const uint8_t *uv, int uvStride)
 {
@@ -57,8 +107,13 @@ int main()
         return 77;
     }
     const auto decode = [&](const QByteArray &bytes, QSize expected = QSize(320, 180)) {
-        return api.decode(decoder.get(), reinterpret_cast<const uint8_t *>(bytes.constData()),
-                          size_t(bytes.size()), &expected, checkRed);
+        RemoteSurface surface;
+        if (!api.decode(decoder.get(), reinterpret_cast<const uint8_t *>(bytes.constData()),
+                        size_t(bytes.size()), &surface))
+            return false;
+        Handle lease(surface.handle, surface.release);
+        return lease && QSize(surface.width, surface.height) == expected &&
+               surface.read(lease.get(), &expected, checkRed);
     };
     const auto key = remote::test::redIdr320x180();
     const auto larger = QByteArray::fromHex("000000010910000000016764002aacb201405ff2e0220000030002000003"
@@ -72,6 +127,10 @@ int main()
         return 1;
     }
     qInfo() << "PASS: H.264 High 4.2 320x180 red IDR/P/IDR";
+    RemoteSurface first;
+    if (!api.decode(decoder.get(), reinterpret_cast<const uint8_t *>(key.constData()), size_t(key.size()), &first))
+        return 1;
+    Handle lease(first.handle, first.release);
     if (!decode(larger, QSize(640, 360)) || !decode(key) || !decode(delta)) {
         qCritical() << "FAIL: hardware decoder resolution change";
         return 1;
@@ -88,5 +147,19 @@ int main()
         }
         qInfo() << "PASS: NVENC/NVDEC loopback and rate update";
     }
+    decoder.reset();
+#ifdef _WIN32
+    if (!checkD3D11(first)) {
+        qCritical() << "FAIL: CUDA to D3D11 RGBA texture";
+        return 1;
+    }
+    qInfo() << "PASS: CUDA to D3D11 RGBA texture";
+#endif
+    QSize original(320, 180);
+    if (!first.read(lease.get(), &original, checkRed)) {
+        qCritical() << "FAIL: retained surface lost after resize and decoder shutdown";
+        return 1;
+    }
+    qInfo() << "PASS: retained surface after resize and decoder shutdown";
     return 0;
 }

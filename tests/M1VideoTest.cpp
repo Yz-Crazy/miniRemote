@@ -619,24 +619,29 @@ private slots:
             },
             []() -> void * { return new Pixels{}; },
             close,
-            [](void *handle, const uint8_t *data, size_t size, void *context, WriteNv12 write) {
+            [](void *, const uint8_t *data, size_t size, RemoteSurface *surface) {
                 const QByteArrayView bytes(reinterpret_cast<const char *>(data), qsizetype(size));
                 const auto key = test::redIdr320x180();
                 if (!bytes.contains(key.sliced(key.indexOf(QByteArray::fromHex("00000165")))))
                     return false;
-                auto &pixels = *static_cast<Pixels *>(handle);
+                auto &pixels = *new Pixels{};
                 pixels.fill(81);
                 for (size_t index = 320 * 180; index < pixels.size(); index += 2) {
                     pixels[index] = 90;
                     pixels[index + 1] = 240;
                 }
-                return write(context, 320, 180, pixels.data(), 320, pixels.data() + 320 * 180, 320);
+                *surface = {320, 180, &pixels, [](void *p) { delete static_cast<Pixels *>(p); },
+                            [](void *p, void *context, WriteNv12 write) {
+                                const auto *y = static_cast<Pixels *>(p)->data();
+                                return write(context, 320, 180, y, 320, y + 320 * 180, 320);
+                            }};
+                return true;
             }
         };
         using Peer = std::unique_ptr<RemoteVideo, decltype(&remoteVideoDestroy)>;
         const auto loopback = QHostAddress(QHostAddress::LocalHost).toIPv4Address();
-        Peer host(remoteVideoCreateV4(true, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
-        Peer viewer(remoteVideoCreateV4(false, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
+        Peer host(remoteVideoCreateV5(true, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
+        Peer viewer(remoteVideoCreateV5(false, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
         QVERIFY(host && viewer);
         QImage input(321, 181, QImage::Format_RGB32);
         input.fill(Qt::red);
@@ -662,11 +667,12 @@ private slots:
             }
             if (sent && received) {
                 QVERIFY(remoteVideoSend(host.get(), input.constBits(), input.width(), input.height(), int(input.bytesPerLine())));
-                remoteVideoRead(viewer.get(), [](void *context, int width, int height) {
-                    auto &frame = *static_cast<QImage *>(context);
-                    frame = QImage(width, height, QImage::Format_RGB32);
-                    return frame.bits();
-                }, &output);
+                RemoteFrame frame{};
+                if (remoteVideoTakeFrame(viewer.get(), &frame)) {
+                    std::unique_ptr<void, void (*)(void *)> lease(frame.handle, frame.release);
+                    output = QImage(frame.width, frame.height, QImage::Format_RGB32);
+                    QVERIFY(frame.readArgb(lease.get(), output.bits()));
+                }
             }
             QTest::qWait(33);
         }

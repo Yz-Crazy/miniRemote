@@ -1,6 +1,7 @@
 #pragma once
 
 #include "HardwareH264.h"
+#include "api/make_ref_counted.h"
 #include "api/video/encoded_image.h"
 #include "api/video/i420_buffer.h"
 #include "api/video_codecs/video_decoder_factory.h"
@@ -150,6 +151,34 @@ private:
     bool needKey_ = true;
 };
 
+class SurfaceBuffer : public webrtc::VideoFrameBuffer {
+public:
+    explicit SurfaceBuffer(RemoteSurface surface) : surface_(surface) {}
+    ~SurfaceBuffer() override { surface_.release(surface_.handle); }
+    Type type() const override { return Type::kNative; }
+    int width() const override { return surface_.width; }
+    int height() const override { return surface_.height; }
+    const RemoteSurface &surface() const { return surface_; }
+
+    webrtc::scoped_refptr<webrtc::I420BufferInterface> ToI420() override
+    {
+        auto pixels = webrtc::I420Buffer::Create(width(), height());
+        const auto write = [](void *context, int w, int h, const uint8_t *y, int stride,
+                              const uint8_t *uv, int uvStride) {
+            auto &out = *static_cast<webrtc::I420Buffer *>(context);
+            return w == out.width() && h == out.height() && y && uv && stride >= w && uvStride >= w &&
+                   libyuv::NV12ToI420(y, stride, uv, uvStride, out.MutableDataY(), out.StrideY(),
+                                      out.MutableDataU(), out.StrideU(), out.MutableDataV(), out.StrideV(), w, h) == 0;
+        };
+        if (!surface_.read(surface_.handle, pixels.get(), write))
+            return nullptr;
+        return pixels;
+    }
+
+private:
+    RemoteSurface surface_;
+};
+
 class H264Decoder final : public webrtc::VideoDecoder {
 public:
     explicit H264Decoder(std::shared_ptr<H264Backend> backend) : backend_(std::move(backend)) {}
@@ -192,24 +221,20 @@ public:
     {
         if (!decoder_ || !callback_)
             return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
-        webrtc::scoped_refptr<webrtc::I420Buffer> pixels;
-        const auto write = [](void *context, int width, int height, const uint8_t *luma, int stride,
-                              const uint8_t *uv, int uvStride) {
-            if (!validH264Size(width, height) || !luma || !uv || stride < width || uvStride < width)
-                return false;
-            auto &output = *static_cast<webrtc::scoped_refptr<webrtc::I420Buffer> *>(context);
-            output = webrtc::I420Buffer::Create(width, height);
-            return libyuv::NV12ToI420(luma, stride, uv, uvStride, output->MutableDataY(), output->StrideY(),
-                                      output->MutableDataU(), output->StrideU(), output->MutableDataV(),
-                                      output->StrideV(), width, height) == 0;
-        };
-        if (!image.size() || image.size() > MaxH264FrameBytes ||
-            !backend_->api.decode(decoder_, image.data(), image.size(), &pixels, write) || !pixels) {
+        RemoteSurface surface;
+        const bool decoded = image.size() && image.size() <= MaxH264FrameBytes &&
+                             backend_->api.decode(decoder_, image.data(), image.size(), &surface);
+        if (decoded && !surface.handle)
+            return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
+        if (!decoded || !validH264Size(surface.width, surface.height) || !surface.handle || !surface.release || !surface.read) {
+            if (surface.handle && surface.release)
+                surface.release(surface.handle);
             if (image.IsKey() && ++backend_->badKeys >= 3)
                 backend_->failed = true;
             return WEBRTC_VIDEO_CODEC_ERROR;
         }
         backend_->badKeys = 0;
+        auto pixels = webrtc::make_ref_counted<SurfaceBuffer>(surface);
         auto frame = webrtc::VideoFrame::Builder().set_video_frame_buffer(pixels)
                          .set_rtp_timestamp(image.RtpTimestamp()).build();
         return callback_->Decoded(frame);

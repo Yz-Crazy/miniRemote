@@ -5,40 +5,45 @@
 #include <QElapsedTimer>
 #include <QImage>
 #include <QPointer>
-#include <QQuickPaintedItem>
+#include <QQuickItem>
 #include <QSet>
 
-class PreviewItem : public QQuickPaintedItem {
+class PreviewItem : public QQuickItem {
     Q_OBJECT
-    Q_PROPERTY(QImage frame READ frame WRITE setFrame NOTIFY frameChanged)
+    Q_PROPERTY(remote::PreviewFrame frame READ displayFrame WRITE setFrame NOTIFY frameChanged)
+    Q_PROPERTY(bool gpuTexture READ gpuTexture NOTIFY gpuTextureChanged)
     Q_PROPERTY(QSize frameSize READ frameSize NOTIFY frameChanged)
     Q_PROPERTY(remote::Session *mouseSession READ mouseSession WRITE setMouseSession NOTIFY mouseSessionChanged)
     Q_PROPERTY(remote::Session *keyboardSession READ keyboardSession WRITE setKeyboardSession NOTIFY keyboardSessionChanged)
     Q_PROPERTY(qint64 clickToFirstSwapMs READ clickToFirstSwapMs NOTIFY firstSwapChanged)
 
 public:
-    using QQuickPaintedItem::QQuickPaintedItem;
-    QImage frame() const { return frame_; }
+    explicit PreviewItem(QQuickItem *parent = nullptr) : QQuickItem(parent) { setFlag(ItemHasContents); }
+    remote::PreviewFrame displayFrame() const { return frame_; }
+    bool gpuTexture() const { return gpuTexture_; }
+    QImage frame() const { return frame_.image(); }
     QSize frameSize() const { return frame_.size(); }
     qint64 clickToFirstSwapMs() const { return firstSwapMs_; }
     Q_INVOKABLE void beginAttempt();
     Q_INVOKABLE void resetAttempt();
     Q_INVOKABLE double samplePresentationFps();
-    void setFrame(const QImage &frame);
+    void setFrame(const remote::PreviewFrame &frame);
     remote::Session *mouseSession() const { return mouseSession_; }
     void setMouseSession(remote::Session *session);
     remote::Session *keyboardSession() const { return keyboardSession_; }
     void setKeyboardSession(remote::Session *session);
-    void paint(QPainter *painter) override;
 
 signals:
     void frameChanged();
+    void gpuTextureChanged();
     void firstSwapChanged();
     void mouseSessionChanged();
     void keyboardSessionChanged();
     void stopForwarding();
 
 protected:
+    QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override;
+    void geometryChange(const QRectF &next, const QRectF &previous) override;
     void keyPressEvent(QKeyEvent *event) override;
     void keyReleaseEvent(QKeyEvent *event) override;
     void hoverMoveEvent(QHoverEvent *event) override;
@@ -59,10 +64,12 @@ private:
     QPointer<remote::Session> mouseSession_;
     Qt::MouseButtons heldButtons_;
     bool forwardedMouse_ = false;
-    QImage frame_;
+    remote::PreviewFrame frame_;
+    bool gpuTexture_ = false;
     QElapsedTimer clickTimer_;
     QElapsedTimer presentationClock_;
-    qint64 lastPaintedKey_ = 0;
+    quint64 revision_ = 0;
+    quint64 lastPainted_ = 0;
     int presentedFrames_ = 0;
     quint64 attempt_ = 0;
     qint64 firstSwapMs_ = -1;

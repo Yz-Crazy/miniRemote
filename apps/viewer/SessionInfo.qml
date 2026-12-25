@@ -9,6 +9,7 @@ Popup {
     objectName: "sessionInfoPanel"
     required property Session session
     required property size frameSize
+    required property bool gpuTexture
     required property string qualityName
     property real presentationFps: -1
     readonly property var info: session.sessionInfo
@@ -150,6 +151,11 @@ Popup {
                     visible: panel.rtc
                     name: qsTr("解码模式")
                     value: !panel.info.videoReady ? "—" : panel.info.hardwareVideo ? qsTr("硬件解码") : qsTr("软件解码 · libvpx")
+                }
+                Detail {
+                    visible: panel.info.hardwareVideo === true
+                    name: qsTr("画面传递")
+                    value: !panel.session.hasPreviewFrame ? "—" : panel.gpuTexture ? qsTr("GPU · D3D11 纹理") : qsTr("CPU · 图像转换")
                 }
                 Detail { name: qsTr("采集方式"); value: panel.capture }
                 Section { text: qsTr("被控端") }

@@ -144,6 +144,7 @@ ApplicationWindow {
             }
             Button {
                 objectName: "sessionInfoButton"
+                focusPolicy: Qt.TabFocus
                 text: qsTr("会话信息")
                 onClicked: sessionInfo.open()
             }
@@ -159,24 +160,25 @@ ApplicationWindow {
         id: sessionInfo
         session: remoteWindow.session
         frameSize: preview.frameSize
+        gpuTexture: preview.gpuTexture
         qualityName: remoteWindow.qualityNames[remoteWindow.info.qualityIndex] || "—"
         parent: Overlay.overlay
         x: parent.width - width - 10
         y: toolbar.height + 6
-        onAboutToShow: {
-            forwardKeyboard.checked = false
-            forwardMouse.checked = false
+        onClosed: {
+            if (forwardKeyboard.enabled && forwardKeyboard.checked)
+                preview.forceActiveFocus()
         }
     }
 
     PreviewItem {
         id: preview
         anchors.fill: parent
-        fillColor: remoteWindow.color
         visible: remoteWindow.session.hasPreviewFrame
-        mouseSession: forwardMouse.enabled && forwardMouse.checked ? remoteWindow.session : null
-        keyboardSession: forwardKeyboard.enabled && forwardKeyboard.checked && activeFocus ? remoteWindow.session : null
-        onActiveFocusChanged: if (!activeFocus) forwardKeyboard.checked = false
+        mouseSession: forwardMouse.enabled && forwardMouse.checked && !sessionInfo.visible ? remoteWindow.session : null
+        keyboardSession: forwardKeyboard.enabled && forwardKeyboard.checked && activeFocus
+                         && !sessionInfo.visible ? remoteWindow.session : null
+        onActiveFocusChanged: if (!activeFocus && !sessionInfo.visible) forwardKeyboard.checked = false
         onStopForwarding: {
             forwardKeyboard.checked = false
             forwardMouse.checked = false

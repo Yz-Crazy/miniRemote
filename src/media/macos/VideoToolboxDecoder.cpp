@@ -57,28 +57,30 @@ struct AccessUnit {
     }
 };
 
-struct Output {
-    void *context;
-    WriteNv12 write;
-    bool delivered = false;
-};
-
-void receive(void *, void *reference, OSStatus status, VTDecodeInfoFlags, CVImageBufferRef image, CMTime, CMTime)
+bool readPixels(void *handle, void *context, WriteNv12 write)
 {
-    if (status != noErr || !image || CVPixelBufferGetPlaneCount(image) != 2 ||
-        CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
-        return;
-    const int width = int(CVPixelBufferGetWidth(image));
-    const int height = int(CVPixelBufferGetHeight(image));
-    if (!validH264Size(width, height) || CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
-        return;
-    auto &output = *static_cast<Output *>(reference);
-    output.delivered = output.write(output.context, width, height,
+    auto image = static_cast<CVPixelBufferRef>(handle);
+    if (!write || CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
+        return false;
+    const bool delivered = write(context, int(CVPixelBufferGetWidth(image)), int(CVPixelBufferGetHeight(image)),
         static_cast<const uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(image, 0)),
         int(CVPixelBufferGetBytesPerRowOfPlane(image, 0)),
         static_cast<const uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(image, 1)),
         int(CVPixelBufferGetBytesPerRowOfPlane(image, 1)));
-    CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+    return CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess && delivered;
+}
+
+void receive(void *, void *reference, OSStatus status, VTDecodeInfoFlags, CVImageBufferRef image, CMTime, CMTime)
+{
+    auto &output = *static_cast<RemoteSurface *>(reference);
+    if (status != noErr || !image || output.handle || CVPixelBufferGetPlaneCount(image) != 2 ||
+        CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        return;
+    const int width = int(CVPixelBufferGetWidth(image));
+    const int height = int(CVPixelBufferGetHeight(image));
+    if (validH264Size(width, height))
+        output = {width, height, CVPixelBufferRetain(image),
+                  [](void *handle) { CVPixelBufferRelease(static_cast<CVPixelBufferRef>(handle)); }, readPixels};
 }
 
 class Decoder {
@@ -94,7 +96,7 @@ public:
         return VTIsHardwareDecodeSupported(kCMVideoCodecType_H264) && configure(sps1080p60, pps);
     }
 
-    bool decode(Bytes bytes, void *context, WriteNv12 write)
+    bool decode(Bytes bytes, RemoteSurface &output)
     {
         AccessUnit unit;
         if (!unit.parse(bytes) || (unit.sps.empty() && !hasStream_) ||
@@ -110,10 +112,13 @@ public:
         CFRelease(block);
         if (created != noErr)
             return false;
-        Output output{context, write};
         const auto status = VTDecompressionSessionDecodeFrame(session_, sample, 0, &output, nullptr);
         CFRelease(sample);
-        if (status != noErr || !output.delivered) {
+        if (status != noErr || !output.handle) {
+            if (output.handle) {
+                output.release(output.handle);
+                output = {};
+            }
             reset();
             return false;
         }
@@ -190,9 +195,9 @@ const RemoteH264 &hardwareVideo()
             return decoder->open() ? decoder.release() : nullptr;
         },
         [](void *decoder) { delete static_cast<Decoder *>(decoder); },
-        [](void *decoder, const uint8_t *data, size_t size, void *context, WriteNv12 write) {
-            return decoder && data && size && size <= MaxH264FrameBytes && write &&
-                   static_cast<Decoder *>(decoder)->decode({data, size}, context, write);
+        [](void *decoder, const uint8_t *data, size_t size, RemoteSurface *output) {
+            return decoder && data && size && size <= MaxH264FrameBytes && output &&
+                   static_cast<Decoder *>(decoder)->decode({data, size}, *output);
         }
     };
     return api;

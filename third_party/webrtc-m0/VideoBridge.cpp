@@ -416,7 +416,7 @@ bool remoteVideoSupportsVp8(bool sending)
     return sending ? supportsVp8<EncoderFactory>() : supportsVp8<DecoderFactory>();
 }
 
-RemoteVideo *remoteVideoCreateV4(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
+RemoteVideo *remoteVideoCreateV5(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
                                  const RemoteH264 *hardware)
 {
     auto video = std::make_unique<RemoteVideo>(sending, localIp, peerIp, audio, input);
@@ -543,17 +543,43 @@ bool remoteVideoSend(RemoteVideo *video, const uint8_t *pixels, int width, int h
     return true;
 }
 
-void remoteVideoRead(RemoteVideo *video, VideoPixels allocate, void *context)
+bool remoteVideoTakeFrame(RemoteVideo *video, RemoteFrame *out)
 {
-    const auto frame = video->sink.take();
+    if (!video || !out)
+        return false;
+    auto frame = video->sink.take();
     if (!frame || frame->width() <= 0 || frame->width() > 1920 || frame->height() <= 0 || frame->height() > 1080)
-        return;
-    const auto buffer = frame->ToI420();
-    if (!buffer)
-        return;
-    auto *pixels = allocate(context, buffer->width(), buffer->height());
-    if (pixels && libyuv::I420ToARGB(buffer->DataY(), buffer->StrideY(), buffer->DataU(), buffer->StrideU(),
-                                    buffer->DataV(), buffer->StrideV(), pixels, buffer->width() * 4,
-                                    buffer->width(), buffer->height()) != 0)
-        allocate(context, 0, 0);
+        return false;
+    using Buffer = webrtc::VideoFrameBuffer;
+    *out = {frame->width(), frame->height(), frame.get(),
+            [](void *handle) { static_cast<Buffer *>(handle)->Release(); }, nullptr, nullptr};
+    // The only native producer in this peer is our hardware H.264 decoder.
+    if (video->hardware && frame->type() == Buffer::Type::kNative) {
+        const auto &surface = static_cast<miniremote::SurfaceBuffer *>(frame.get())->surface();
+        if (surface.texture) {
+            out->texture = [](void *handle, void *device) {
+                const auto &input = static_cast<miniremote::SurfaceBuffer *>(static_cast<Buffer *>(handle))->surface();
+                return input.texture(input.handle, device);
+            };
+        }
+        out->readArgb = [](void *handle, uint8_t *pixels) {
+            const auto &input = static_cast<miniremote::SurfaceBuffer *>(static_cast<Buffer *>(handle))->surface();
+            struct Target { const RemoteSurface &source; uint8_t *pixels; } target{input, pixels};
+            return input.read(input.handle, &target, [](void *context, int w, int h, const uint8_t *y, int stride,
+                                                       const uint8_t *uv, int uvStride) {
+                const auto &dst = *static_cast<Target *>(context);
+                return w == dst.source.width && h == dst.source.height && y && uv && stride >= w && uvStride >= w &&
+                       libyuv::NV12ToARGB(y, stride, uv, uvStride, dst.pixels, w * 4, w, h) == 0;
+            });
+        };
+    } else {
+        out->readArgb = [](void *handle, uint8_t *pixels) {
+            const auto buffer = static_cast<Buffer *>(handle)->ToI420();
+            return buffer && libyuv::I420ToARGB(buffer->DataY(), buffer->StrideY(), buffer->DataU(), buffer->StrideU(),
+                                                buffer->DataV(), buffer->StrideV(), pixels, buffer->width() * 4,
+                                                buffer->width(), buffer->height()) == 0;
+        };
+    }
+    frame.release();
+    return true;
 }

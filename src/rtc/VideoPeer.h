@@ -2,6 +2,7 @@
 
 #include "input/InputStream.h"
 #include "media/AudioFrames.h"
+#include "media/PreviewFrame.h"
 #include "media/VideoQuality.h"
 #include "rtc/VideoCodec.h"
 #include "webrtc-m0/VideoStats.h"
@@ -27,7 +28,7 @@ public:
     virtual bool setRemoteDescription(const QByteArray &description) = 0;
     virtual bool configure(const VideoQuality &quality) = 0;
     virtual bool submit(const QImage &image) = 0;
-    virtual QImage takeFrame() = 0;
+    virtual PreviewFrame takeFrame() = 0;
     virtual std::optional<RemoteVideoStats> sampleStats() { return {}; }
     virtual bool sendAudio(const AudioFrames::Block &block) = 0;
     virtual bool readAudio(AudioFrames::Block &block) = 0;

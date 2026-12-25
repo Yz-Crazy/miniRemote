@@ -19,11 +19,20 @@ struct RemoteInputPacket {
     bool motion;
     std::array<uint8_t, 48> bytes;
 };
-using VideoPixels = uint8_t *(*)(void *context, int width, int height);
+// Release the frame after the last use of the borrowed texture. readArgb
+// writes width * height * 4 bytes into a tightly packed destination.
+struct RemoteFrame {
+    int width;
+    int height;
+    void *handle;
+    void (*release)(void *);
+    bool (*readArgb)(void *, uint8_t *);
+    void *(*texture)(void *, void *device);
+};
 
 extern "C" {
 MINIREMOTE_VIDEO_API bool remoteVideoSupportsVp8(bool sending);
-MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateV4(bool sending, uint32_t localIp, uint32_t peerIp, bool audio,
+MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateV5(bool sending, uint32_t localIp, uint32_t peerIp, bool audio,
                                                       bool input, const RemoteH264 *hardware);
 MINIREMOTE_VIDEO_API bool remoteInputSend(RemoteVideo *video, const RemoteInputPacket *packet);
 MINIREMOTE_VIDEO_API bool remoteInputRead(RemoteVideo *video, RemoteInputPacket *packet);
@@ -35,5 +44,5 @@ MINIREMOTE_VIDEO_API bool remoteVideoSetQuality(RemoteVideo *video, int fps, int
 MINIREMOTE_VIDEO_API bool remoteVideoStatsV2(RemoteVideo *video, RemoteVideoStats *stats);
 MINIREMOTE_VIDEO_API bool remoteVideoDescribe(RemoteVideo *video, const char *sdp);
 MINIREMOTE_VIDEO_API bool remoteVideoSend(RemoteVideo *video, const uint8_t *pixels, int width, int height, int stride);
-MINIREMOTE_VIDEO_API void remoteVideoRead(RemoteVideo *video, VideoPixels allocate, void *context);
+MINIREMOTE_VIDEO_API bool remoteVideoTakeFrame(RemoteVideo *video, RemoteFrame *out);
 }

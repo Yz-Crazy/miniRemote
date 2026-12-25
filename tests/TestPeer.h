@@ -45,7 +45,7 @@ public:
         return true;
     }
 
-    QImage takeFrame() override { return std::exchange(latest, QImage{}); }
+    PreviewFrame takeFrame() override { return {std::exchange(latest, QImage{}), {}}; }
 
     bool sendAudio(const AudioFrames::Block &block) override
     {

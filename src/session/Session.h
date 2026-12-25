@@ -50,7 +50,7 @@ class Session : public QObject {
     Q_PROPERTY(bool controlAllowed READ controlAllowed WRITE setControlAllowed NOTIFY changed)
     Q_PROPERTY(bool audioSupported READ audioSupported NOTIFY changed)
     Q_PROPERTY(bool shareSystemAudio READ shareSystemAudio WRITE setShareSystemAudio NOTIFY changed)
-    Q_PROPERTY(QImage previewFrame READ previewFrame NOTIFY previewFrameChanged)
+    Q_PROPERTY(remote::PreviewFrame previewFrame READ displayFrame NOTIFY previewFrameChanged)
     Q_PROPERTY(bool hasPreviewFrame READ hasPreviewFrame NOTIFY previewFrameChanged)
     Q_PROPERTY(QVariantMap sessionInfo READ sessionInfo NOTIFY changed)
     Q_PROPERTY(QVariantMap liveStats READ liveStats NOTIFY statsChanged)
@@ -82,7 +82,8 @@ public:
     bool ready() const { return ready_; }
     bool siteMode() const { return !sitePeers_.isEmpty(); }
     bool previewAvailable() const { return previewAvailable_; }
-    QImage previewFrame() const { return previewFrame_; }
+    PreviewFrame displayFrame() const { return previewFrame_; }
+    QImage previewFrame() const { return previewFrame_.image(); }
     bool hasPreviewFrame() const { return !previewFrame_.isNull(); }
     QVariantMap sessionInfo() const;
     QVariantMap liveStats() const { return liveStats_; }
@@ -193,7 +194,7 @@ private:
     bool previewAvailable_ = false;
     bool previewRequested_ = false;
     bool previewInFlight_ = false;
-    QImage previewFrame_;
+    PreviewFrame previewFrame_;
     QTimer previewFrameTimer_;
     QString captureMethod_;
     QVariantMap hostInfo_;

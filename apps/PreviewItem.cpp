@@ -1,7 +1,12 @@
 #include "PreviewItem.h"
 
 #include <QMouseEvent>
-#include <QPainter>
+#include <QSGSimpleTextureNode>
+#include <QSGTexture>
+#ifdef Q_OS_WIN
+#include <QtQuick/qsgtexture_platform.h>
+#include <d3d11.h>
+#endif
 #include <QQuickWindow>
 #include <limits>
 
@@ -31,7 +36,7 @@ void PreviewItem::resetAttempt()
     clickTimer_.invalidate();
     presentationClock_.invalidate();
     presentedFrames_ = 0;
-    lastPaintedKey_ = 0;
+    lastPainted_ = 0;
     if (firstSwapMs_ >= 0) {
         firstSwapMs_ = -1;
         emit firstSwapChanged();
@@ -48,13 +53,18 @@ double PreviewItem::samplePresentationFps()
     return 1000.0 * count / elapsed;
 }
 
-void PreviewItem::setFrame(const QImage &frame)
+void PreviewItem::setFrame(const remote::PreviewFrame &frame)
 {
-    if (frame.cacheKey() == frame_.cacheKey())
+    if (frame.native == frame_.native && frame.pixels.cacheKey() == frame_.pixels.cacheKey())
         return;
     if (frame.size() != frame_.size())
         releaseInput();
     frame_ = frame;
+    ++revision_;
+    if (frame.isNull() && gpuTexture_) {
+        gpuTexture_ = false;
+        emit gpuTextureChanged();
+    }
     if (!frame.isNull() && !presentationClock_.isValid())
         presentationClock_.start();
     update();
@@ -216,22 +226,79 @@ void PreviewItem::wheelEvent(QWheelEvent *event)
                        forwardMouse(event->position(), InputEvent::Wheel, qint16(delta)));
 }
 
-void PreviewItem::paint(QPainter *painter)
-{
-    const auto target = frameRect();
-    if (target.isEmpty())
-        return;
-    painter->setRenderHint(QPainter::SmoothPixmapTransform);
-    painter->drawImage(target, frame_);
-    if (!window() || lastPaintedKey_ == frame_.cacheKey())
-        return;
-    lastPaintedKey_ = frame_.cacheKey();
+namespace {
 
-    connect(window(), &QQuickWindow::frameSwapped, this, [this, timer = clickTimer_, attempt = attempt_] {
+// Destroy the scene graph wrapper before returning its surface to the decoder.
+struct PreviewNode final : QSGNode {
+    remote::PreviewFrame frame;
+    std::unique_ptr<QSGTexture> texture;
+    QSGSimpleTextureNode quad;
+    quint64 revision = 0;
+    bool gpu = false;
+
+    PreviewNode()
+    {
+        quad.setFlag(QSGNode::OwnedByParent, false);
+        quad.setFiltering(QSGTexture::Linear);
+        appendChildNode(&quad);
+    }
+};
+
+}
+
+void PreviewItem::geometryChange(const QRectF &next, const QRectF &previous)
+{
+    QQuickItem::geometryChange(next, previous);
+    if (next.size() != previous.size())
+        update();
+}
+
+QSGNode *PreviewItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
+{
+    std::unique_ptr<PreviewNode> node(static_cast<PreviewNode *>(old));
+    const auto target = frameRect();
+    if (target.isEmpty() || !window())
+        return nullptr;
+    if (!node)
+        node = std::make_unique<PreviewNode>();
+    if (node->revision != revision_) {
+        std::unique_ptr<QSGTexture> texture;
+#ifdef Q_OS_WIN
+        auto *renderer = window()->rendererInterface();
+        if (frame_.native && frame_.native->texture && renderer->graphicsApi() == QSGRendererInterface::Direct3D11) {
+            auto *device = renderer->getResource(window(), QSGRendererInterface::DeviceResource);
+            if (auto *image = static_cast<ID3D11Texture2D *>(frame_.native->texture(frame_.native->handle, device)))
+                texture.reset(QNativeInterface::QSGD3D11Texture::fromNative(image, window(), frameSize()));
+        }
+#endif
+        node->gpu = bool(texture);
+        if (!texture) {
+            const auto image = frame_.image();
+            if (image.isNull())
+                return nullptr;
+            texture.reset(window()->createTextureFromImage(image));
+        }
+        if (!texture)
+            return nullptr;
+        node->quad.setTexture(texture.get());
+        node->texture = std::move(texture);
+        node->frame = frame_;
+        node->revision = revision_;
+    }
+    node->quad.setRect(target);
+    if (lastPainted_ == revision_)
+        return node.release();
+    lastPainted_ = revision_;
+
+    connect(window(), &QQuickWindow::frameSwapped, this, [this, timer = clickTimer_, attempt = attempt_, gpu = node->gpu] {
         const auto elapsed = timer.isValid() ? timer.elapsed() : -1;
-        QMetaObject::invokeMethod(this, [this, attempt, elapsed] {
+        QMetaObject::invokeMethod(this, [this, attempt, elapsed, gpu] {
             if (attempt != attempt_)
                 return;
+            if (!frame_.isNull() && gpuTexture_ != gpu) {
+                gpuTexture_ = gpu;
+                emit gpuTextureChanged();
+            }
             ++presentedFrames_;
             if (elapsed < 0)
                 return;
@@ -240,4 +307,5 @@ void PreviewItem::paint(QPainter *painter)
         }, Qt::QueuedConnection);
     }, Qt::ConnectionType(Qt::DirectConnection | Qt::SingleShotConnection));
     clickTimer_.invalidate();
+    return node.release();
 }

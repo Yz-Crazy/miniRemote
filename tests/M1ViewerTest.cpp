@@ -60,7 +60,10 @@ private slots:
             auto *permission = window->findChild<QQuickItem *>("controlPermissionButton");
             auto *controlStatus = window->findChild<QQuickItem *>("hostControlStatus");
             QVERIFY(field && toggle && audio && permission && controlStatus);
-            QCOMPARE(permission->isVisible(), launch == 0);
+            auto *allowMouse = window->findChild<QQuickItem *>("allowMouse");
+            QVERIFY(allowMouse);
+            QCOMPARE(allowMouse->isVisible(), launch == 0);
+            QVERIFY(!permission->isVisible());
             QVERIFY(!host.controlAllowed());
             auto *fingerprintButton = window->findChild<QQuickItem *>("fingerprintButton");
             auto *dialog = window->findChild<QObject *>("fingerprintDialog");
@@ -99,16 +102,7 @@ private slots:
                 host.setControlAllowed(true);
                 QVERIFY(!host.controlAllowed());
             }
-            if (launch == 0) {
-                QVERIFY(QMetaObject::invokeMethod(permission, "click"));
-                auto *consent = window->findChild<QObject *>("mouseConsent");
-                QVERIFY(consent);
-                QTRY_VERIFY(consent->property("visible").toBool());
-                QVERIFY(QMetaObject::invokeMethod(consent, "accept"));
-                QVERIFY(host.controlAllowed());
-                QVERIFY(!host.keyboardAllowed());
-                QCOMPARE(permission->property("text").toString(), QStringLiteral("撤销授权"));
-            }
+            QVERIFY(!host.controlAllowed());
             QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
             QVERIFY2(host.listening(), qPrintable(host.status()));
             QVERIFY(toggle->property("checked").toBool());
@@ -116,6 +110,8 @@ private slots:
             QCOMPARE(host.endpoint(), endpoint);
             if (launch == 0) {
                 QVERIFY(!audio->isEnabled());
+                QVERIFY(host.controlAllowed() && host.keyboardAllowed());
+                QVERIFY(permission->isVisible());
                 QVERIFY(permission->isEnabled());
                 QVERIFY(QMetaObject::invokeMethod(permission, "click"));
                 QVERIFY(!host.controlAllowed());
@@ -125,7 +121,7 @@ private slots:
                 QVERIFY(!host.controlAllowed());
                 QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
                 QVERIFY(audio->isEnabled());
-                QVERIFY(permission->isEnabled());
+                QVERIFY(allowMouse->isVisible());
                 QVERIFY(!host.listening());
                 QVERIFY(field->isVisible());
             } else {
@@ -139,7 +135,7 @@ private slots:
         }
     }
 
-    void desktopMouseNeedsExplicitConsent()
+    void desktopControlDefaultsToBothOnLocalAssistance()
     {
         QTemporaryDir data;
         QVERIFY(data.isValid());
@@ -155,27 +151,30 @@ private slots:
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = engine.rootObjects().first();
         auto *permission = window->findChild<QQuickItem *>("controlPermissionButton");
-        auto *dialog = window->findChild<QObject *>("mouseConsent");
+        auto *toggle = window->findChild<QQuickItem *>("assistanceSwitch");
+        auto *mouse = window->findChild<QQuickItem *>("allowMouse");
         auto *keyboard = window->findChild<QQuickItem *>("allowKeyboard");
-        QVERIFY(permission && dialog && keyboard);
+        auto *port = window->findChild<QQuickItem *>("listenPortField");
+        QVERIFY(permission && toggle && mouse && keyboard && port);
+        QTcpServer freePort;
+        QVERIFY(freePort.listen(QHostAddress::LocalHost));
+        QVERIFY(port->setProperty("text", QString::number(freePort.serverPort())));
+        freePort.close();
+        QVERIFY(!host.controlAllowed() && !host.listening());
+        QVERIFY(mouse->property("checked").toBool() && keyboard->property("checked").toBool());
+        QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+        QVERIFY(host.listening() && host.controlAllowed() && host.keyboardAllowed());
         QVERIFY(QMetaObject::invokeMethod(permission, "click"));
-        QTRY_VERIFY(dialog->property("visible").toBool());
-        QVERIFY(!host.controlAllowed());
-        QVERIFY(!keyboard->property("checked").toBool());
+        QVERIFY(!host.controlAllowed() && !host.keyboardAllowed());
+        QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
         QVERIFY(QMetaObject::invokeMethod(keyboard, "click"));
-        QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
-        QTRY_VERIFY(!dialog->property("visible").toBool());
-        QVERIFY(!host.controlAllowed());
-        QVERIFY(QMetaObject::invokeMethod(permission, "click"));
-        QTRY_VERIFY(dialog->property("visible").toBool());
-        QVERIFY(!keyboard->property("checked").toBool());
-        QVERIFY(QMetaObject::invokeMethod(keyboard, "click"));
-        QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
-        QTRY_VERIFY(host.controlAllowed());
-        QVERIFY(host.keyboardAllowed());
-        QVERIFY(QMetaObject::invokeMethod(permission, "click"));
-        QVERIFY(!host.controlAllowed());
-        QVERIFY(!host.keyboardAllowed());
+        QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+        QVERIFY(host.listening() && host.controlAllowed() && !host.keyboardAllowed());
+        QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+        QVERIFY(QMetaObject::invokeMethod(mouse, "click"));
+        QVERIFY(!keyboard->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+        QVERIFY(host.listening() && !host.controlAllowed() && !host.keyboardAllowed());
     }
 
     void mouseForwarding()
@@ -353,16 +352,31 @@ private slots:
         QTRY_COMPARE(events.size(), 2);
         QCOMPARE(events.last().type, InputEvent::ReleaseAll);
         QVERIFY(!preview->keyboardSession() && !preview->mouseSession());
+        QVERIFY(toggle->property("checked").toBool() && mouse->property("checked").toBool());
         QTest::keyRelease(window, Qt::Key_A);
+        QTest::keyClick(window, Qt::Key_C);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!panel->property("visible").toBool());
+        QVERIFY(toggle->property("checked").toBool() && mouse->property("checked").toBool());
+        QTRY_VERIFY(preview->keyboardSession() && preview->mouseSession());
+        QTest::keyClick(window, Qt::Key_B);
+        QTRY_COMPARE(events.size(), 4);
+        QCOMPARE(events.last().type, InputEvent::KeyUp);
+        QCOMPARE(events.last().value, 66);
+        click(infoButton);
+        QTRY_VERIFY(panel->property("visible").toBool());
+        mainWindow->requestActivate();
+        QTRY_VERIFY(!window->isActive());
+        QVERIFY(QMetaObject::invokeMethod(panel, "close"));
+        window->requestActivate();
+        QTRY_VERIFY(toggle->isEnabled() && !panel->property("visible").toBool());
         QVERIFY(!toggle->property("checked").toBool() && !mouse->property("checked").toBool());
-        auto *quality = window->findChild<QQuickItem *>("qualityButton");
-        auto *menu = window->findChild<QObject *>("qualityMenu");
-        QVERIFY(quality && menu && quality->isEnabled());
         click(toggle);
         click(mouse);
         QTRY_VERIFY(preview->keyboardSession() && preview->mouseSession());
+        auto *quality = window->findChild<QQuickItem *>("qualityButton");
+        auto *menu = window->findChild<QObject *>("qualityMenu");
+        QVERIFY(quality && menu && quality->isEnabled());
         click(quality);
         QTRY_VERIFY(menu->property("visible").toBool());
         QVERIFY(!preview->keyboardSession() && !preview->mouseSession());

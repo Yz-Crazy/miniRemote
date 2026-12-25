@@ -28,6 +28,7 @@ add_library(remote-session STATIC
     src/input/InputStream.cpp
     src/input/InputStream.h
     src/media/PreviewCodec.cpp
+    src/media/PreviewFrame.h
     src/media/PreviewCodec.h
     src/media/PreviewSource.cpp
     src/media/PreviewSource.h
@@ -182,6 +183,9 @@ if(hardware_video_source)
     if(BUILD_TESTING)
         qt_add_executable(m1-h264-tests tests/M1HardwareVideoTest.cpp)
         target_link_libraries(m1-h264-tests PRIVATE remote-h264 Qt6::Core)
+        if(WIN32)
+            target_link_libraries(m1-h264-tests PRIVATE d3d11 dxgi)
+        endif()
         add_test(NAME m1-h264-hardware COMMAND m1-h264-tests)
         set_tests_properties(m1-h264-hardware PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
     endif()
