@@ -67,6 +67,12 @@ public:
 
     void OnStateChange() override {}
 
+    void setWakeup(RemoteVideoWakeup wakeup, void *context)
+    {
+        wakeup_ = wakeup;
+        context_ = context;
+    }
+
     void OnMessage(const webrtc::DataBuffer &buffer) override
     {
         RemoteInputPacket packet{motion_, {}};
@@ -79,6 +85,8 @@ public:
             pending_.pop_front();
         std::copy(buffer.data.begin(), buffer.data.end(), packet.bytes.begin());
         pending_.push_back(packet);
+        if (wakeup_)
+            wakeup_(context_);
     }
 
 private:
@@ -86,6 +94,8 @@ private:
     const bool motion_;
     bool receiving_ = false;
     bool failed_ = false;
+    RemoteVideoWakeup wakeup_ = nullptr;
+    void *context_ = nullptr;
     webrtc::scoped_refptr<webrtc::DataChannelInterface> channel_;
     std::deque<RemoteInputPacket> pending_;
 };

@@ -14,6 +14,9 @@
 #endif
 
 struct RemoteVideo;
+// Called from a WebRTC thread. Only enqueue work. The context must remain
+// alive until remoteVideoDestroy returns.
+using RemoteVideoWakeup = void (*)(void *);
 struct RemoteH264;
 struct RemoteInputPacket {
     bool motion;
@@ -36,6 +39,7 @@ MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateV5(bool sending, uint32_t loc
                                                       bool input, const RemoteH264 *hardware);
 MINIREMOTE_VIDEO_API bool remoteInputSend(RemoteVideo *video, const RemoteInputPacket *packet);
 MINIREMOTE_VIDEO_API bool remoteInputRead(RemoteVideo *video, RemoteInputPacket *packet);
+MINIREMOTE_VIDEO_API void remoteVideoSetWakeup(RemoteVideo *video, RemoteVideoWakeup wakeup, void *context);
 MINIREMOTE_VIDEO_API bool remoteAudioSend(RemoteVideo *video, const int16_t *samples, int count);
 MINIREMOTE_VIDEO_API bool remoteAudioRead(RemoteVideo *video, int16_t *samples, int count);
 MINIREMOTE_VIDEO_API void remoteVideoDestroy(RemoteVideo *video);

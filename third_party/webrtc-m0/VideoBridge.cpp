@@ -200,10 +200,20 @@ struct StatsCollector : webrtc::RTCStatsCollectorCallback {
 
 class Sink final : public webrtc::VideoSinkInterface<webrtc::VideoFrame> {
 public:
+    void setWakeup(RemoteVideoWakeup callback, void *context)
+    {
+        const std::lock_guard lock(mutex);
+        wakeup = callback;
+        wakeupContext = context;
+    }
+
     void OnFrame(const webrtc::VideoFrame &frame) override
     {
         const std::lock_guard lock(mutex);
+        const bool wasEmpty = !latest;
         latest = frame.video_frame_buffer();
+        if (wasEmpty && wakeup)
+            wakeup(wakeupContext);
     }
 
     scoped_refptr<webrtc::VideoFrameBuffer> take()
@@ -214,6 +224,8 @@ public:
 
 private:
     std::mutex mutex;
+    RemoteVideoWakeup wakeup = nullptr;
+    void *wakeupContext = nullptr;
     scoped_refptr<webrtc::VideoFrameBuffer> latest;
 };
 
@@ -440,6 +452,18 @@ RemoteVideo *remoteVideoCreateV5(bool sending, uint32_t localIp, uint32_t peerIp
     return video.release();
 }
 
+void remoteVideoSetWakeup(RemoteVideo *video, RemoteVideoWakeup wakeup, void *context)
+{
+    if (!video->sending) {
+        video->sink.setWakeup(wakeup, context);
+    } else if (video->withInput) {
+        video->signaling->BlockingCall([&] {
+            video->control.setWakeup(wakeup, context);
+            video->motion.setWakeup(wakeup, context);
+        });
+    }
+}
+
 bool remoteInputSend(RemoteVideo *video, const RemoteInputPacket *packet)
 {
     return video->withInput && !video->sending && video->ready && packet && video->signaling->BlockingCall([&] {
@@ -450,7 +474,9 @@ bool remoteInputSend(RemoteVideo *video, const RemoteInputPacket *packet)
 bool remoteInputRead(RemoteVideo *video, RemoteInputPacket *packet)
 {
     return video->withInput && video->sending && video->ready && packet && video->signaling->BlockingCall([&] {
-        return video->control.read(*packet) || video->motion.read(*packet);
+        return video->peer->peer_connection_state() == PeerConnectionInterface::PeerConnectionState::kConnected &&
+               video->control.status() == 1 && video->motion.status() == 1 &&
+               (video->control.read(*packet) || video->motion.read(*packet));
     });
 }
 

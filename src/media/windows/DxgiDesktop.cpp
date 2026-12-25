@@ -21,10 +21,17 @@ using namespace std::chrono_literals;
 
 class Desktop final {
 public:
-    QImage take(QString &error, const VideoQuality &quality)
+    explicit Desktop(PreviewSource::Ready ready) : ready_(std::move(ready)) {}
+
+    void setQuality(const VideoQuality &quality)
     {
         const std::lock_guard lock(mutex_);
         quality_ = quality;
+    }
+
+    QImage take(QString &error)
+    {
+        const std::lock_guard lock(mutex_);
         error = error_;
         return std::exchange(latest_, QImage{});
     }
@@ -32,11 +39,14 @@ public:
 private:
     void fail(DxgiCapture::Result result)
     {
-        const std::lock_guard lock(mutex_);
-        latest_ = {};
-        error_ = QCoreApplication::translate("DxgiDesktop", "主屏幕采集失败：%1（0x%2）。请检查显示器后重新连接。")
-                     .arg(QString::fromLatin1(result.operation))
-                     .arg(quint32(result.code), 8, 16, QLatin1Char('0'));
+        {
+            const std::lock_guard lock(mutex_);
+            latest_ = {};
+            error_ = QCoreApplication::translate("DxgiDesktop", "主屏幕采集失败：%1（0x%2）。请检查显示器后重新连接。")
+                         .arg(QString::fromLatin1(result.operation))
+                         .arg(quint32(result.code), 8, 16, QLatin1Char('0'));
+        }
+        ready_();
     }
 
     DxgiCapture::Result copyTexture(ID3D11Texture2D &texture)
@@ -115,7 +125,7 @@ private:
                 const std::lock_guard lock(mutex_);
                 quality = quality_;
             }
-            const auto next = Clock::now() + quality.interval();
+            const auto started = Clock::now();
             bool updated = false;
             DxgiCapture::Result read{S_OK, nullptr};
             result = capture.withFrame(16, [&](ID3D11Texture2D &texture, const DXGI_OUTDUPL_FRAME_INFO &info) {
@@ -143,14 +153,18 @@ private:
                 return;
             }
             if (updated || (!desktop.isNull() && now - lastFrame >= 500ms)) {
-                const std::lock_guard lock(mutex_);
-                latest_ = desktop;
+                {
+                    const std::lock_guard lock(mutex_);
+                    latest_ = desktop;
+                }
+                ready_();
                 lastFrame = now;
+                std::this_thread::sleep_until(started + quality.interval());
             }
-            std::this_thread::sleep_until(next);
         }
     }
 
+    const PreviewSource::Ready ready_;
     std::mutex mutex_;
     VideoQuality quality_ = VideoQualities.front();
     QString error_;
@@ -163,12 +177,12 @@ private:
 
 }
 
-PreviewSource::Stream openDxgiDesktop()
+PreviewSource::Stream openDxgiDesktop(PreviewSource::Ready ready)
 {
     try {
-        return [desktop = std::make_shared<Desktop>()](QString &error, const VideoQuality &quality) {
-            return desktop->take(error, quality);
-        };
+        const auto desktop = std::make_shared<Desktop>(std::move(ready));
+        return {[desktop](QString &error, const VideoQuality &) { return desktop->take(error); },
+                [desktop](const VideoQuality &quality) { desktop->setQuality(quality); }};
     } catch (const std::system_error &) {
         return {};
     }

@@ -1,5 +1,6 @@
 #include "PreviewSource.h"
 
+#include "MediaWakeup.h"
 #include "PreviewCodec.h"
 #include "session/Session.h"
 
@@ -88,7 +89,7 @@ PreviewSource::OpenStream PreviewSource::forHost(Session &session, bool testPict
             pointer->draw(painter, canvas);
             return image;
         };
-        return [picture] { return picture; };
+        return [picture](Ready) { return Stream{picture, {}}; };
     }
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_WEBRTC_VIDEO)
     session.setCaptureMethod("dxgi");
@@ -101,7 +102,7 @@ PreviewSource::OpenStream PreviewSource::forHost(Session &session, bool testPict
         auto *const screen = QGuiApplication::primaryScreen();
         return screen ? screen->grabWindow(0).toImage() : QImage{};
     };
-    return [desktop] { return desktop; };
+    return [desktop](Ready) { return Stream{desktop, {}}; };
 #else
     description.clear();
     return {};
@@ -109,8 +110,8 @@ PreviewSource::OpenStream PreviewSource::forHost(Session &session, bool testPict
 }
 
 PreviewSource::PreviewSource(Session &session, Capture capture)
-    : PreviewSource(session, capture ? OpenStream([capture = std::move(capture)] {
-          return [capture](QString &, const VideoQuality &) { return capture(); };
+    : PreviewSource(session, capture ? OpenStream([capture = std::move(capture)](Ready) {
+          return Stream{[capture](QString &, const VideoQuality &) { return capture(); }, {}};
       }) : OpenStream{})
 {
 }
@@ -129,29 +130,37 @@ PreviewSource::PreviewSource(Session &session, OpenStream open)
     QObject::connect(&session, &Session::changed, &timer_, [this, &session, open = std::move(open)] {
         if (!session.previewRequested())
             return;
-        if (session.usesVideo() && timer_.interval() != session.videoQuality().interval())
-            timer_.setInterval(session.videoQuality().interval());
-        if (!timer_.isActive()) {
-            stream_ = open();
-            if (!stream_) {
+        if (!stream_.take) {
+            stream_ = open(mediaWakeup(timer_, [this, &session] { deliver(session); }));
+            if (!stream_.take) {
                 session.captureFailed(QCoreApplication::translate("PreviewSource", "无法打开画面来源。"));
                 return;
             }
-            timer_.start();
         }
-    });
-    QObject::connect(&timer_, &QChronoTimer::timeout, &session, [this, &session] {
-        if (!session.canSendPreview())
+        if (stream_.setQuality) {
+            stream_.setQuality(session.videoQuality());
             return;
-        QString error;
-        const auto frame = stream_(error, session.videoQuality());
-        if (!error.isEmpty())
-            session.captureFailed(error);
-        else if (session.usesVideo())
-            session.submitVideo(frame);
-        else
-            session.sendPreview(encodePreview(frame));
+        }
+        if (session.usesVideo() && timer_.interval() != session.videoQuality().interval())
+            timer_.setInterval(session.videoQuality().interval());
+        if (!timer_.isActive())
+            timer_.start();
     });
+    QObject::connect(&timer_, &QChronoTimer::timeout, &session, [this, &session] { deliver(session); });
+}
+
+void PreviewSource::deliver(Session &session)
+{
+    if (!stream_.take || !session.canSendPreview())
+        return;
+    QString error;
+    const auto frame = stream_.take(error, session.videoQuality());
+    if (!error.isEmpty())
+        session.captureFailed(error);
+    else if (session.usesVideo())
+        session.submitVideo(frame);
+    else
+        session.sendPreview(encodePreview(frame));
 }
 
 } // namespace remote

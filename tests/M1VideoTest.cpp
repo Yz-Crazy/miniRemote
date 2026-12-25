@@ -21,6 +21,7 @@
 #include <QWebSocket>
 #include <QtTest>
 #include <atomic>
+#include <thread>
 #include <utility>
 
 using namespace remote;
@@ -945,6 +946,108 @@ private slots:
         QVERIFY(!opened.load());
     }
 
+    void asyncDesktopDeliversLatestFrameAndStopsOnFailure()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(TestPeer::factory);
+        viewer.setVideoFactory(TestPeer::factory);
+        int reads = 0;
+        int fps = 0;
+        int opened = 0;
+        QImage latest;
+        bool failed = false;
+        std::weak_ptr<PreviewSource::Ready> producer;
+        PreviewSource source(host, [&](PreviewSource::Ready ready) -> PreviewSource::Stream {
+            ++opened;
+            auto notify = std::make_shared<PreviewSource::Ready>(std::move(ready));
+            producer = notify;
+            return {[&, notify](QString &error, const VideoQuality &) {
+                        ++reads;
+                        if (failed)
+                            error = "desktop_failed";
+                        return std::exchange(latest, QImage{});
+                    },
+                    [&](const VideoQuality &quality) { fps = quality.fps; }};
+        });
+        QVERIFY(host.startListening(0));
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_COMPARE(fps, 30);
+        QVERIFY(!producer.expired());
+        QTest::qWait(80);
+        QCOMPARE(reads, 0);
+        std::thread worker([&] {
+            for (int n = 0; n < 100; ++n) {
+                latest = QImage(32, 24, QImage::Format_RGB32);
+                latest.fill(n == 99 ? Qt::blue : Qt::red);
+                (*producer.lock())();
+            }
+        });
+        worker.join();
+        QCOMPARE(reads, 0);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        QCOMPARE(reads, 1);
+        QCoreApplication::sendPostedEvents(&viewer, QEvent::MetaCall);
+        QVERIFY(viewer.hasPreviewFrame());
+        QCOMPARE(viewer.previewFrame().pixelColor(0, 0), QColor(Qt::blue));
+        QVERIFY(viewer.requestQuality(2));
+        QTRY_COMPARE(fps, 60);
+        QCOMPARE(opened, 1);
+        QCOMPARE(reads, 1);
+        failed = true;
+        (*producer.lock())();
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QCOMPARE(host.status(), QStringLiteral("desktop_failed"));
+        QVERIFY(producer.expired());
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        failed = false;
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_COMPARE(opened, 2);
+        QCOMPARE(fps, 30);
+        (*producer.lock())();
+        host.stopListening();
+        QVERIFY(producer.expired());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        QCOMPARE(reads, 2);
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(!viewer.hasPreviewFrame());
+    }
+
+    void inputBurstDrainsWithoutTimerAndHonorsRevocation()
+    {
+        QTemporaryDir data;
+        QList<InputEvent> events;
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(TestPeer::factory);
+        viewer.setVideoFactory(TestPeer::factory);
+        PreviewSource source(host, [] { return QImage(32, 24, QImage::Format_RGB32); });
+        QVERIFY(host.setInputReceiver([&](const InputEvent &event) { events.append(event); }));
+        host.grantControl(true);
+        QVERIFY(host.startListening(0));
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY(viewer.hasPreviewFrame());
+        for (quint16 i = 0; i < 64; ++i)
+            QVERIFY(viewer.sendInput({InputEvent::Move, 0, i, 456}));
+        QVERIFY(viewer.sendInput({InputEvent::ButtonDown, 1, 123, 456}));
+        QVERIFY(viewer.sendInput({InputEvent::ButtonUp, 1, 123, 456}));
+        QVERIFY(events.isEmpty());
+        QCoreApplication::sendPostedEvents(&host, QEvent::MetaCall);
+        QCoreApplication::sendPostedEvents(&host, QEvent::MetaCall);
+        QCOMPARE(events.size(), 66);
+        QCOMPARE(events.at(63).horizontal, 63);
+        QCOMPARE(events.at(64).type, InputEvent::ButtonDown);
+        QCOMPARE(events.at(65).type, InputEvent::ButtonUp);
+        QVERIFY(viewer.sendInput({InputEvent::KeyDown, 65}));
+        host.setControlAllowed(false);
+        QCoreApplication::sendPostedEvents(&host, QEvent::MetaCall);
+        QCOMPARE(events.size(), 67);
+        QCOMPARE(events.last().type, InputEvent::ReleaseAll);
+        host.stopListening();
+    }
+
     void captureFailureReleasesSourceBeforeReconnect()
     {
         QTemporaryDir data;
@@ -957,10 +1060,10 @@ private slots:
         int reads = 0;
         bool fail = false;
         std::weak_ptr<int> active;
-        PreviewSource source(host, [&]() -> PreviewSource::Stream {
+        PreviewSource source(host, [&](PreviewSource::Ready) -> PreviewSource::Stream {
             auto generation = std::make_shared<int>(++opened);
             active = generation;
-            return [&, generation](QString &error, const VideoQuality &) {
+            return {[&, generation](QString &error, const VideoQuality &) {
                 ++reads;
                 if (fail) {
                     error = "capture_error";
@@ -969,7 +1072,7 @@ private slots:
                 QImage frame(32, 24, QImage::Format_RGB32);
                 frame.fill(*generation == 1 ? Qt::red : Qt::blue);
                 return frame;
-            };
+            }, {}};
         });
         QVERIFY(host.startListening(0));
         QCOMPARE(opened, 0);

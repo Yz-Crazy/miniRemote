@@ -13,6 +13,7 @@ public:
     explicit TestPeer(bool sender, VideoCodec selected) : sending(sender), codec(selected) {}
     ~TestPeer() override
     {
+        (sending ? inputReady : frameReady) = {};
         latest = {};
         packets.clear();
     }
@@ -42,7 +43,14 @@ public:
         if (!sending || !received)
             return false;
         latest = frame;
+        if (frameReady)
+            frameReady();
         return true;
+    }
+
+    void setWakeup(std::function<void()> ready) override
+    {
+        (sending ? inputReady : frameReady) = std::move(ready);
     }
 
     PreviewFrame takeFrame() override { return {std::exchange(latest, QImage{}), {}}; }
@@ -70,6 +78,8 @@ public:
         if (sending || !inputEnabled || !received || failInput)
             return false;
         packets.push_back(packet);
+        if (inputReady)
+            inputReady();
         return true;
     }
 
@@ -113,6 +123,8 @@ private:
     bool audioEnabled = false;
     bool inputEnabled = false;
     inline static std::deque<InputPacket> packets;
+    inline static std::function<void()> inputReady;
+    inline static std::function<void()> frameReady;
     inline static std::mutex audioMutex;
     inline static AudioFrames::Block latestAudio{};
     bool received = false;

@@ -96,7 +96,7 @@ CTest 的 `m1-video` 在 Windows `full` 和 macOS `macos-rtc` 构建使用真实
 
 **安全回环（可同机）**：Windows `full` 或 macOS `macos-rtc` 被控端用 `--test-picture` 启动，在「控制通道」保留两项默认勾选并开启协助。主控开启相应转发后，鼠标操作显示圆点、按钮和滚轮值；按住键盘按键显示绿色方块和按住的键数，不显示输入内容，不操作系统桌面。
 
-详见[双控制通道回环](docs/lab.md#M1-双控制通道回环)。原生库需从同一提交重新构建，本版依赖 `remoteVideoCreateV5` 和 `remoteVideoTakeFrame` 接口。
+详见[双控制通道回环](docs/lab.md#M1-双控制通道回环)。原生库需从同一提交重新构建，本版依赖 `remoteVideoCreateV5`、`remoteVideoTakeFrame` 和 `remoteVideoSetWakeup` 接口。
 
 ### 本机和局域网连接
 
@@ -116,7 +116,7 @@ CTest 的 `m1-video` 在 Windows `full` 和 macOS `macos-rtc` 构建使用真实
 
 在独立会话窗口右上角点「会话信息」，可查看每秒更新的网络往返延时、接收端帧处理延时、接收帧率、带宽和视频丢包率，以及加密通道、编解码器、编码模式、采集方式和两端 IP、版本、系统。「加密通道」按「传输协议 + 连接方式」显示，例如「UDP + 局域网直连」。打开会话信息会释放按住的键鼠并暂停转发，关闭后恢复之前的勾选。切走窗口、最小化、撤销或断开后不会自动恢复。IP 仅在本次会话内展示，分享截图前请遮挡。
 
-原生构建需要新版 WebRTC 库（含 `remoteVideoCreateV5` 和 `remoteVideoTakeFrame`），建议两端使用同提交的 Actions 产物。当前 WebRTC 仅允许 UDP 直连，不提供 TURN 中继。缺少统计、等待样本或旧被控端未提供的信息显示「—」。帧延时不是采集到显示的端到端延时。[统计口径与复测](docs/lab.md#M1-会话信息)
+原生构建需要新版 WebRTC 库（含 `remoteVideoCreateV5`、`remoteVideoTakeFrame` 和 `remoteVideoSetWakeup`），建议两端使用同提交的 Actions 产物。当前 WebRTC 仅允许 UDP 直连，不提供 TURN 中继。缺少统计、等待样本或旧被控端未提供的信息显示「—」。帧延时不是采集到显示的端到端延时。[统计口径与复测](docs/lab.md#M1-会话信息)
 
 ## 验证码与测试
 

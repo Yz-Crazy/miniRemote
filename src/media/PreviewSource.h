@@ -15,13 +15,19 @@ class Session;
 class PreviewSource {
 public:
     using Capture = std::function<QImage()>;
-    using Stream = std::function<QImage(QString &error, const VideoQuality &quality)>;
-    using OpenStream = std::function<Stream()>;
+    using Ready = std::function<void()>;
+    struct Stream {
+        std::function<QImage(QString &error, const VideoQuality &quality)> take;
+        // Self-paced sources notify Ready and receive quality changes immediately.
+        std::function<void(const VideoQuality &)> setQuality;
+    };
+    using OpenStream = std::function<Stream(Ready)>;
     PreviewSource(Session &session, Capture capture);
     PreviewSource(Session &session, OpenStream open);
     static OpenStream forHost(Session &session, bool testPicture, QString &description);
 
 private:
+    void deliver(Session &session);
     QChronoTimer timer_;
     Stream stream_;
 };

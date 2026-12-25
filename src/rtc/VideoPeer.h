@@ -9,6 +9,7 @@
 
 #include <QHostAddress>
 #include <QImage>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -28,6 +29,7 @@ public:
     virtual bool setRemoteDescription(const QByteArray &description) = 0;
     virtual bool configure(const VideoQuality &quality) = 0;
     virtual bool submit(const QImage &image) = 0;
+    virtual void setWakeup(std::function<void()> ready) = 0;
     virtual PreviewFrame takeFrame() = 0;
     virtual std::optional<RemoteVideoStats> sampleStats() { return {}; }
     virtual bool sendAudio(const AudioFrames::Block &block) = 0;

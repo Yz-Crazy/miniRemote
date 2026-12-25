@@ -171,6 +171,7 @@ private:
     void startAudio();
     void stopAudio();
     void pollVideo();
+    void receiveMedia();
     bool receiveVideoDescription(const QJsonObject &message);
     bool sendQuality(const QString &type, int index);
     bool receiveQuality(const QJsonObject &message);

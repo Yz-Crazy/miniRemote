@@ -1,5 +1,6 @@
 #include "Session.h"
 
+#include "media/MediaWakeup.h"
 #include "media/PreviewCodec.h"
 #include "rtc/VideoMetrics.h"
 
@@ -1171,6 +1172,7 @@ void Session::pollVideo()
             return;
         }
         videoReady_ = true;
+        video_->setWakeup(mediaWakeup(*this, [this] { receiveMedia(); }));
         previewRequested_ = role_ == Host;
         video_->sampleStats();
         statsClock_.start();
@@ -1180,11 +1182,19 @@ void Session::pollVideo()
         const auto codec = videoProfile_.codec == VideoCodec::Vp8Libvpx ? tr("VP8 软件编解码") : tr("H.264 硬件编解码");
         transition(Connected, videoProfile_.audio ? tr("WebRTC 视频已连接（%1 + Opus 系统声音）。").arg(codec)
                                                   : tr("WebRTC 视频已连接（%1）。").arg(codec));
-        return;
+        // Data can arrive between SDP negotiation and callback registration.
+        receiveMedia();
     }
+}
+
+void Session::receiveMedia()
+{
+    if (!video_ || !videoReady_ || state_ != Connected || heartbeatDeadline_.hasExpired())
+        return;
     if (role_ == Host && videoProfile_.input) {
         InputPacket packet;
-        for (int remaining = 64; remaining > 0 && video_ && !heartbeatDeadline_.hasExpired(); --remaining) {
+        int remaining = 64;
+        for (; remaining > 0 && video_ && !heartbeatDeadline_.hasExpired(); --remaining) {
             if (!video_->readInput(packet))
                 break;
             if (!controlAllowed_ || (!inputReceiver_ && !desktopMouse_))
@@ -1211,6 +1221,8 @@ void Session::pollVideo()
                 receiver(*event);
             }
         }
+        if (!remaining && video_)
+            QMetaObject::invokeMethod(this, &Session::receiveMedia, Qt::QueuedConnection);
     } else if (role_ == Viewer) {
         auto frame = video_->takeFrame();
         if (!frame.isNull()) {
