@@ -16,7 +16,7 @@ class Source : public webrtc::VideoTrackSource {
 public:
     Source() : VideoTrackSource(false) {}
 
-    void tick(const webrtc::scoped_refptr<webrtc::I420Buffer> &buffer)
+    void tick(const webrtc::scoped_refptr<webrtc::VideoFrameBuffer> &buffer)
     {
         broadcaster.OnFrame(webrtc::VideoFrame::Builder()
             .set_video_frame_buffer(buffer)

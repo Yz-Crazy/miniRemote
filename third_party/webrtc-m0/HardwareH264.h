@@ -27,6 +27,9 @@ struct RemoteH264 {
     void (*closeDecoder)(void *);
     // Success with an empty output means the decoded frame missed a free display slot.
     bool (*decode)(void *, const uint8_t *, size_t, RemoteSurface *);
+    // Both entry points borrow a D3D11 BGRA texture for the duration of the call.
+    void *(*openTextureEncoder)(void *, int width, int height, int fps, uint32_t bitrate) = nullptr;
+    bool (*encodeTexture)(void *, void *, int fps, uint32_t bitrate, bool keyFrame, void *, WriteH264) = nullptr;
 };
 
 inline constexpr size_t MaxH264FrameBytes = 4 * 1024 * 1024;

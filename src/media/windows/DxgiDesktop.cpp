@@ -1,5 +1,6 @@
 #include "DxgiDesktop.h"
 
+#include "D3D11DesktopPool.h"
 #include "DxgiCapture.h"
 #include "media/LatestCapture.h"
 
@@ -22,7 +23,7 @@ using namespace std::chrono_literals;
 
 class Desktop final {
 public:
-    explicit Desktop(PreviewSource::Ready ready) : ready_(std::move(ready)) {}
+    Desktop(PreviewSource::Ready ready, bool hardware) : ready_(std::move(ready)), hardware_(hardware) {}
 
     void setQuality(const VideoQuality &quality)
     {
@@ -30,7 +31,7 @@ public:
         quality_ = quality;
     }
 
-    QImage take(QString &error, CaptureTiming &timing)
+    CaptureFrame take(QString &error, CaptureTiming &timing)
     {
         const std::lock_guard lock(mutex_);
         error = error_;
@@ -56,13 +57,20 @@ private:
         ready_();
     }
 
-    DxgiCapture::Result copyTexture(ID3D11Texture2D &texture)
+    DxgiCapture::Result copyTexture(ID3D11Texture2D &texture, bool allowGpu = true)
     {
         D3D11_TEXTURE2D_DESC desc{};
         texture.GetDesc(&desc);
         if (!desc.Width || !desc.Height || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM ||
             desc.SampleDesc.Count != 1 || desc.ArraySize != 1 || desc.MipLevels != 1)
             return {E_INVALIDARG, "desktop_format"};
+
+        if (allowGpu && route_->enabled()) {
+            const auto *reason = pool_.copy(texture, cached_);
+            if (!reason)
+                return {S_OK, nullptr};
+            route_->fallback(reason);
+        }
 
         if (!staging_) {
             ComPtr<ID3D11Device> device;
@@ -81,6 +89,8 @@ private:
         if (target.Width != desc.Width || target.Height != desc.Height)
             return {DXGI_ERROR_ACCESS_LOST, "desktop_size"};
         context_->CopyResource(staging_.Get(), &texture);
+        cached_.reset();
+        pool_ = {};
         return {S_OK, nullptr};
     }
 
@@ -122,7 +132,15 @@ private:
         case DXGI_MODE_ROTATION_ROTATE270: rotation_ = 270; break;
         default: break;
         }
-        QImage desktop;
+        if (!hardware_)
+            route_->fallback("software_codec");
+        else if (qEnvironmentVariableIntValue("MINIREMOTE_FORCE_CPU_CAPTURE") == 1)
+            route_->fallback("forced");
+        else if (rotation_)
+            route_->fallback("rotation");
+        else if (capture.source().adapter.VendorId != 0x10de)
+            route_->fallback("non_nvidia_display");
+        CaptureFrame desktop;
         QSize lastLimit;
         const auto deadline = Clock::now() + 4s;
         auto lastFrame = Clock::now();
@@ -148,10 +166,32 @@ private:
                 return;
             }
             const bool fresh = updated;
-            if (SUCCEEDED(read.code) && staging_ && (updated || lastLimit != quality.limit)) {
+            if (SUCCEEDED(read.code) && (cached_ || staging_) &&
+                (updated || lastLimit != quality.limit || (cached_ && !route_->enabled()))) {
                 if (!fresh)
                     acquired = Clock::now();
-                read = readTexture(desktop, quality.limit);
+                if (cached_) {
+                    D3D11_TEXTURE2D_DESC desc{};
+                    cached_->GetDesc(&desc);
+                    QSize size(int(desc.Width), int(desc.Height));
+                    if (size.width() > quality.limit.width() || size.height() > quality.limit.height())
+                        size.scale(quality.limit, Qt::KeepAspectRatio);
+                    size = QSize(size.width() & ~1, size.height() & ~1);
+                    if (size.isEmpty())
+                        route_->fallback("invalid_target");
+                    if (route_->enabled()) {
+                        desktop = CaptureFrame(cached_, size, route_);
+                    } else {
+                        // An asynchronous GPU failure can arrive on an idle desktop.
+                        // Reuse the last owned BGRA copy even if DXGI times out.
+                        read = copyTexture(*cached_, false);
+                    }
+                }
+                if (SUCCEEDED(read.code) && staging_) {
+                    QImage image;
+                    read = readTexture(image, quality.limit);
+                    desktop = std::move(image);
+                }
                 lastLimit = quality.limit;
                 updated = true;
             }
@@ -170,7 +210,7 @@ private:
                 CaptureTiming timing;
                 if (fresh)
                     timing.acquireUs = duration_cast<microseconds>(acquired - started).count();
-                if (updated)
+                if (updated && !desktop.texture)
                     timing.readbackUs = duration_cast<microseconds>(now - acquired).count();
                 bool notify;
                 {
@@ -186,6 +226,10 @@ private:
     }
 
     const PreviewSource::Ready ready_;
+    const bool hardware_;
+    const std::shared_ptr<TextureRoute> route_ = std::make_shared<TextureRoute>();
+    D3D11DesktopPool pool_;
+    D3D11DesktopPool::Lease cached_;
     std::mutex mutex_;
     VideoQuality quality_ = VideoQualities.front();
     QString error_;
@@ -198,10 +242,10 @@ private:
 
 }
 
-PreviewSource::Stream openDxgiDesktop(PreviewSource::Ready ready)
+PreviewSource::Stream openDxgiDesktop(PreviewSource::Ready ready, bool hardware)
 {
     try {
-        const auto desktop = std::make_shared<Desktop>(std::move(ready));
+        const auto desktop = std::make_shared<Desktop>(std::move(ready), hardware);
         return {[desktop](QString &error, const VideoQuality &, CaptureTiming &timing) { return desktop->take(error, timing); },
                 [desktop](const VideoQuality &quality) { desktop->setQuality(quality); },
                 [desktop] { return desktop->pendingError(); }};

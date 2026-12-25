@@ -4,7 +4,10 @@
 #ifdef __APPLE__
 #include <VideoToolbox/VideoToolbox.h>
 #elif defined(_WIN32)
+#include "media/windows/D3D11DesktopPool.h"
 #include <d3d11.h>
+#include <array>
+#include <vector>
 #include <wrl/client.h>
 #endif
 #include <QByteArray>
@@ -16,11 +19,11 @@
 namespace {
 
 #ifdef _WIN32
-bool checkD3D11(const RemoteSurface &surface)
+bool openNvidiaDevice(Microsoft::WRL::ComPtr<ID3D11Device> &device)
 {
     using Microsoft::WRL::ComPtr;
     ComPtr<IDXGIFactory1> factory;
-    if (!surface.texture || FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
         return false;
     ComPtr<IDXGIAdapter1> adapter;
     for (UINT i = 0; ; ++i) {
@@ -30,11 +33,59 @@ bool checkD3D11(const RemoteSurface &surface)
         if (desc.VendorId == 0x10de && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
             break;
     }
-    ComPtr<ID3D11Device> device;
-    ComPtr<ID3D11DeviceContext> context;
-    if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
-                                 &device, nullptr, &context)))
+    return SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                       nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr));
+}
+
+bool saveKey(void *context, const uint8_t *data, size_t size, bool key);
+
+template <typename Decode>
+bool checkTextureEncoder(const RemoteH264 &api, Decode decode)
+{
+    using Handle = std::unique_ptr<void, void (*)(void *)>;
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    if (!openNvidiaDevice(device) || !api.openTextureEncoder || !api.encodeTexture)
         return false;
+    remote::D3D11DesktopPool::Lease held;
+    {
+        remote::D3D11DesktopPool pool;
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = 640;
+        desc.Height = 360;
+        desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        const std::vector<uint32_t> red(desc.Width * desc.Height, 0xffff0000u);
+        const D3D11_SUBRESOURCE_DATA data{red.data(), desc.Width * 4, 0};
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> input;
+        if (FAILED(device->CreateTexture2D(&desc, &data, &input)))
+            return false;
+        std::array<remote::D3D11DesktopPool::Lease, 4> frames;
+        for (auto &frame : frames) {
+            if (pool.copy(*input.Get(), frame))
+                return false;
+        }
+        if (!pool.copy(*input.Get(), held) || held)
+            return false;
+        auto *slot = frames[0].get();
+        frames[0].reset();
+        if (pool.copy(*input.Get(), held) || held.get() != slot)
+            return false;
+    }
+    Handle encoder(api.openTextureEncoder(held.get(), 320, 180, 30, 500000), api.closeEncoder);
+    QByteArray packet;
+    return encoder && api.encodeTexture(encoder.get(), held.get(), 30, 500000, true, &packet, saveKey) &&
+           decode(packet) && api.encodeTexture(encoder.get(), held.get(), 60, 800000, true, &packet, saveKey) &&
+           decode(packet);
+}
+
+bool checkD3D11(const RemoteSurface &surface)
+{
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D11Device> device;
+    if (!surface.texture || !openNvidiaDevice(device))
+        return false;
+    ComPtr<ID3D11DeviceContext> context;
+    device->GetImmediateContext(&context);
     auto *texture = static_cast<ID3D11Texture2D *>(surface.texture(surface.handle, device.Get()));
     if (!texture)
         return false;
@@ -146,6 +197,14 @@ int main()
             return 1;
         }
         qInfo() << "PASS: NVENC/NVDEC loopback and rate update";
+#ifdef _WIN32
+        encoder.reset();
+        if (!checkTextureEncoder(api, decode)) {
+            qCritical() << "FAIL: D3D11 BGRA -> scaled NV12 -> NVENC/NVDEC";
+            return 1;
+        }
+        qInfo() << "PASS: D3D11 BGRA -> scaled NV12 -> NVENC/NVDEC, texture lease and rate update";
+#endif
     }
     decoder.reset();
 #ifdef _WIN32

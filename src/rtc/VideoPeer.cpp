@@ -51,6 +51,25 @@ public:
                                                   int(frame.bytesPerLine()));
     }
 
+    bool submitTexture(const CaptureFrame &frame) override
+    {
+        auto *lease = new CaptureFrame(frame);
+        const RemoteTexture input{
+            frame.target.width(), frame.target.height(), frame.texture.get(), lease,
+            [](void *p) { delete static_cast<CaptureFrame *>(p); },
+            [](void *p, const char *failure) {
+                const auto &route = static_cast<CaptureFrame *>(p)->route;
+                if (failure)
+                    route->fallback(failure);
+                else
+                    route->encoded();
+            }};
+        if (remoteVideoSendTexture(peer_, &input))
+            return true;
+        delete lease;
+        return false;
+    }
+
     PreviewFrame takeFrame() override
     {
         RemoteFrame frame{};
@@ -131,7 +150,7 @@ std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &loc
 #endif
     if (!hardware && codec != VideoCodec::Vp8Libvpx)
         return {};
-    auto *peer = remoteVideoCreateV5(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, hardware);
+    auto *peer = remoteVideoCreateV6(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, hardware);
     if (!peer)
         return {};
     return std::make_unique<NativeVideoPeer>(peer);

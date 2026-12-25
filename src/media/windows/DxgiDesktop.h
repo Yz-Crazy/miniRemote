@@ -4,6 +4,6 @@
 
 namespace remote {
 
-PreviewSource::Stream openDxgiDesktop(PreviewSource::Ready ready);
+PreviewSource::Stream openDxgiDesktop(PreviewSource::Ready ready, bool hardware);
 
 }

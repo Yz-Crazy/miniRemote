@@ -95,7 +95,9 @@ PreviewSource::OpenStream PreviewSource::forHost(Session &session, bool testPict
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_WEBRTC_VIDEO)
     session.setCaptureMethod("dxgi");
     description = QCoreApplication::translate("PreviewSource", "主屏幕（DXGI）");
-    return openDxgiDesktop;
+    return [&session](Ready ready) {
+        return openDxgiDesktop(std::move(ready), session.hardwareEncoding());
+    };
 #elif defined(Q_OS_WIN)
     session.setCaptureMethod("qscreen");
     description = QCoreApplication::translate("PreviewSource", "主屏幕");
@@ -171,7 +173,7 @@ void PreviewSource::deliver(Session &session)
     else if (session.usesVideo())
         session.submitVideo(frame, timing);
     else
-        session.sendPreview(encodePreview(frame));
+        session.sendPreview(encodePreview(frame.pixels));
 }
 
 } // namespace remote

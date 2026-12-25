@@ -1,6 +1,7 @@
 #include "media/HardwareVideo.h"
 
 #ifdef _WIN32
+#include "D3D11Nv12.h"
 #include "Nv12Rgba.h"
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -59,6 +60,8 @@ public:
     ~Encoder()
     {
         if (session_) {
+            if (registered_)
+                api_.nvEncUnregisterResource(session_, registered_);
             if (input_)
                 api_.nvEncDestroyInputBuffer(session_, input_);
             if (output_)
@@ -68,17 +71,29 @@ public:
         nvenc_free_functions(&library_);
     }
 
-    bool open(int width, int height, int fps, uint32_t bitrate)
+    bool open(int width, int height, int fps, uint32_t bitrate, void *texture = nullptr)
     {
-        if (!validH264Size(width, height) || fps < 1 || fps > 60 || !bitrate || !cuda_.open() ||
+        if (!validH264Size(width, height) || fps < 1 || fps > 60 || !bitrate ||
             nvenc_load_functions(&library_, nullptr))
             return false;
         api_.version = NV_ENCODE_API_FUNCTION_LIST_VER;
         NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS open{};
         open.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
         open.apiVersion = NVENCAPI_VERSION;
-        open.deviceType = NV_ENC_DEVICE_TYPE_CUDA;
-        open.device = cuda_.context;
+#ifdef _WIN32
+        if (texture) {
+            if (!converter_.open(static_cast<ID3D11Texture2D *>(texture), width, height, fps))
+                return false;
+            open.deviceType = NV_ENC_DEVICE_TYPE_DIRECTX;
+            open.device = converter_.device();
+        } else
+#endif
+        {
+            if (!cuda_.open())
+                return false;
+            open.deviceType = NV_ENC_DEVICE_TYPE_CUDA;
+            open.device = cuda_.context;
+        }
         if (library_->NvEncodeAPICreateInstance(&api_) != NV_ENC_SUCCESS ||
             api_.nvEncOpenEncodeSessionEx(&open, &session_) != NV_ENC_SUCCESS)
             return false;
@@ -116,14 +131,31 @@ public:
         params_.encodeConfig = &config_;
         if (api_.nvEncInitializeEncoder(session_, &params_) != NV_ENC_SUCCESS)
             return false;
-        NV_ENC_CREATE_INPUT_BUFFER source{};
-        source.version = NV_ENC_CREATE_INPUT_BUFFER_VER;
-        source.width = width;
-        source.height = height;
-        source.bufferFmt = NV_ENC_BUFFER_FORMAT_NV12;
-        if (api_.nvEncCreateInputBuffer(session_, &source) != NV_ENC_SUCCESS)
-            return false;
-        input_ = source.inputBuffer;
+#ifdef _WIN32
+        if (texture) {
+            NV_ENC_REGISTER_RESOURCE resource{};
+            resource.version = NV_ENC_REGISTER_RESOURCE_VER;
+            resource.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX;
+            resource.resourceToRegister = converter_.output();
+            resource.width = width;
+            resource.height = height;
+            resource.bufferFormat = NV_ENC_BUFFER_FORMAT_NV12;
+            resource.bufferUsage = NV_ENC_INPUT_IMAGE;
+            if (api_.nvEncRegisterResource(session_, &resource) != NV_ENC_SUCCESS)
+                return false;
+            registered_ = resource.registeredResource;
+        } else
+#endif
+        {
+            NV_ENC_CREATE_INPUT_BUFFER source{};
+            source.version = NV_ENC_CREATE_INPUT_BUFFER_VER;
+            source.width = width;
+            source.height = height;
+            source.bufferFmt = NV_ENC_BUFFER_FORMAT_NV12;
+            if (api_.nvEncCreateInputBuffer(session_, &source) != NV_ENC_SUCCESS)
+                return false;
+            input_ = source.inputBuffer;
+        }
         NV_ENC_CREATE_BITSTREAM_BUFFER target{};
         target.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
         if (api_.nvEncCreateBitstreamBuffer(session_, &target) != NV_ENC_SUCCESS)
@@ -132,9 +164,9 @@ public:
         return true;
     }
 
-    bool encode(int fps, uint32_t bitrate, bool key, void *context, FillNv12 fill, WriteH264 write)
+    bool encode(int fps, uint32_t bitrate, bool key, void *context, FillNv12 fill, WriteH264 write, void *texture = nullptr)
     {
-        if (fps < 1 || fps > 60 || !bitrate || !fill || !write)
+        if (fps < 1 || fps > 60 || !bitrate || !write || (texture ? !registered_ : (!input_ || !fill)))
             return false;
         if (params_.frameRateNum != uint32_t(fps) || config_.rcParams.averageBitRate != bitrate) {
             config_.rcParams.averageBitRate = config_.rcParams.maxBitRate = bitrate;
@@ -145,6 +177,21 @@ public:
             if (api_.nvEncReconfigureEncoder(session_, &change) != NV_ENC_SUCCESS)
                 return false;
         }
+#ifdef _WIN32
+        if (texture) {
+            if (!converter_.convert(static_cast<ID3D11Texture2D *>(texture)))
+                return false;
+            NV_ENC_MAP_INPUT_RESOURCE mapped{};
+            mapped.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
+            mapped.registeredResource = registered_;
+            if (api_.nvEncMapInputResource(session_, &mapped) != NV_ENC_SUCCESS)
+                return false;
+            // Keep the NV12 output mapped until synchronous bitstream retrieval completes.
+            const bool ok = mapped.mappedBufferFmt == NV_ENC_BUFFER_FORMAT_NV12 &&
+                encodePicture(mapped.mappedResource, params_.encodeWidth, key, context, write);
+            return api_.nvEncUnmapInputResource(session_, mapped.mappedResource) == NV_ENC_SUCCESS && ok;
+        }
+#endif
         NV_ENC_LOCK_INPUT_BUFFER source{};
         source.version = NV_ENC_LOCK_INPUT_BUFFER_VER;
         source.inputBuffer = input_;
@@ -155,12 +202,18 @@ public:
             fill(context, pixels, int(source.pitch), pixels + size_t(source.pitch) * params_.encodeHeight, int(source.pitch));
         if (api_.nvEncUnlockInputBuffer(session_, input_) != NV_ENC_SUCCESS || !filled)
             return false;
+        return encodePicture(input_, source.pitch, key, context, write);
+    }
+
+private:
+    bool encodePicture(NV_ENC_INPUT_PTR input, uint32_t pitch, bool key, void *context, WriteH264 write)
+    {
         NV_ENC_PIC_PARAMS picture{};
         picture.version = NV_ENC_PIC_PARAMS_VER;
-        picture.inputBuffer = input_;
+        picture.inputBuffer = input;
         picture.inputWidth = params_.encodeWidth;
         picture.inputHeight = params_.encodeHeight;
-        picture.inputPitch = source.pitch;
+        picture.inputPitch = pitch;
         picture.bufferFmt = NV_ENC_BUFFER_FORMAT_NV12;
         picture.outputBitstream = output_;
         picture.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
@@ -181,7 +234,10 @@ public:
         return api_.nvEncUnlockBitstream(session_, output_) == NV_ENC_SUCCESS && copied;
     }
 
-private:
+#ifdef _WIN32
+    D3D11Nv12 converter_;
+#endif
+    NV_ENC_REGISTERED_PTR registered_ = nullptr;
     Cuda cuda_;
     NvencFunctions *library_ = nullptr;
     NV_ENCODE_API_FUNCTION_LIST api_{};
@@ -477,7 +533,17 @@ const RemoteH264 &hardwareVideo()
         [](void *decoder) { delete static_cast<Decoder *>(decoder); },
         [](void *decoder, const uint8_t *data, size_t size, RemoteSurface *output) {
             return decoder && static_cast<Decoder *>(decoder)->decode(data, size, output);
-        }
+        },
+#ifdef _WIN32
+        [](void *texture, int width, int height, int fps, uint32_t bitrate) -> void * {
+            auto encoder = std::make_unique<Encoder>();
+            return texture && encoder->open(width, height, fps, bitrate, texture) ? encoder.release() : nullptr;
+        },
+        [](void *encoder, void *texture, int fps, uint32_t bitrate, bool key, void *context, WriteH264 write) {
+            return encoder && texture &&
+                static_cast<Encoder *>(encoder)->encode(fps, bitrate, key, context, nullptr, write, texture);
+        },
+#endif
     };
     return api;
 }

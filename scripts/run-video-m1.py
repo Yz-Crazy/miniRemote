@@ -33,13 +33,20 @@ def capture_result(code, output):
     return PASS if value > 0 else FAIL
 
 
+def texture_result(log):
+    marker = "D3D11 BGRA -> scaled NV12 -> NVENC/NVDEC"
+    if "FAIL: " + marker in log:
+        return FAIL
+    return PASS if "PASS: " + marker + ", texture lease and rate update" in log else SKIP
+
+
 def hardware_results(code, log):
     # The combined test can exit successfully without opening NVENC.
     if code in (None, 77):
         return SKIP, SKIP
     loop = "NVENC/NVDEC loopback"
     encoder = SKIP
-    if "FAIL: " + loop in log:
+    if "FAIL: " + loop in log or texture_result(log) == FAIL:
         encoder = FAIL
     elif "PASS: " + loop + " and rate update" in log:
         encoder = PASS
@@ -135,7 +142,10 @@ def main():
         code, stdout, _ = run_probe(directory, DXGI, options, args.seconds + 15, output, report["commands"])
         results["06_dxgi"] = capture_result(code, stdout)
         code, stdout, stderr = run_probe(directory, H264, [], 30, output, report["commands"])
-        results["07_nvenc"], results["08_nvdec_d3d11"] = hardware_results(code, stdout + "\n" + stderr)
+        log = stdout + "\n" + stderr
+        results["07_nvenc"], results["08_nvdec_d3d11"] = hardware_results(code, log)
+        report["texture_input"] = texture_result(log)
+        print("texture_input", report["texture_input"])
     exit_code = 1 if FAIL in results.values() else 2 if SKIP in results.values() else 0
     report["exit_code"] = exit_code
     manifest = output / "manifest.json"

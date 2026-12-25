@@ -1284,16 +1284,32 @@ void Session::receiveMedia()
     }
 }
 
-void Session::submitVideo(const QImage &image, const CaptureTiming &timing)
+void Session::submitVideo(const CaptureFrame &image, const CaptureTiming &timing)
 {
     if (!video_ || !canSendPreview() || image.isNull())
         return;
     QElapsedTimer submit;
     submit.start();
     const auto limit = videoQuality().limit;
-    const auto frame = image.width() > limit.width() || image.height() > limit.height()
-        ? image.scaled(limit, Qt::KeepAspectRatio, Qt::FastTransformation) : image;
-    if (frame.isNull() || !video_->submit(frame))
+    bool submitted = false;
+    if (image.texture) {
+        // A quality change or an asynchronous encoder failure may have overtaken this frame.
+        if (!hardwareEncoding() || !image.route || !image.route->enabled() ||
+            image.target.width() > limit.width() || image.target.height() > limit.height())
+            return;
+        submitted = video_->submitTexture(image);
+        if (!submitted) {
+            // Recover from the cached BGRA texture without renegotiating the codec.
+            image.route->fallback("rtc_texture");
+            return;
+        }
+    } else {
+        const auto &pixels = image.pixels;
+        const auto frame = pixels.width() > limit.width() || pixels.height() > limit.height()
+            ? pixels.scaled(limit, Qt::KeepAspectRatio, Qt::FastTransformation) : pixels;
+        submitted = !frame.isNull() && video_->submit(frame);
+    }
+    if (!submitted)
         finish(tr("无法提交视频画面。"), "close");
     else {
         captureStats_.submit.add(submit.nsecsElapsed() / 1000);

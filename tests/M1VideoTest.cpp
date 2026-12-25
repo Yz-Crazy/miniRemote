@@ -689,6 +689,12 @@ private slots:
 #ifdef MINIREMOTE_WEBRTC_VIDEO
     void nativeH264BridgeLoopback()
     {
+        struct Probe {
+            std::atomic_int encoded{0};
+            std::atomic_int released{0};
+            std::atomic_bool reject{false};
+            std::atomic_bool fallback{false};
+        } probe;
         using Pixels = std::array<uint8_t, 320 * 180 * 3 / 2>;
         const auto close = [](void *handle) { delete static_cast<Pixels *>(handle); };
         const RemoteH264 fixture{
@@ -723,14 +729,34 @@ private slots:
                                 return write(context, 320, 180, y, 320, y + 320 * 180, 320);
                             }};
                 return true;
+            },
+            [](void *, int width, int height, int, uint32_t) -> void * {
+                return width == 320 && height == 180 ? new Pixels{} : nullptr;
+            },
+            [](void *, void *texture, int, uint32_t, bool, void *context, WriteH264 write) {
+                if (static_cast<Probe *>(texture)->reject)
+                    return false;
+                const auto key = test::redIdr320x180();
+                return write(context, reinterpret_cast<const uint8_t *>(key.constData()), size_t(key.size()), true);
             }
         };
         using Peer = std::unique_ptr<RemoteVideo, decltype(&remoteVideoDestroy)>;
         const auto loopback = QHostAddress(QHostAddress::LocalHost).toIPv4Address();
-        Peer host(remoteVideoCreateV5(true, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
-        Peer viewer(remoteVideoCreateV5(false, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
+        Peer host(remoteVideoCreateV6(true, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
+        Peer viewer(remoteVideoCreateV6(false, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
         QVERIFY(host && viewer);
         QVERIFY(!remoteVideoCanSubmit(host.get(), nullptr, nullptr));
+        int leases = 0;
+        RemoteTexture texture{320, 180, &probe, &probe,
+            [](void *p) { ++static_cast<Probe *>(p)->released; },
+            [](void *p, const char *failure) {
+                auto &state = *static_cast<Probe *>(p);
+                if (failure)
+                    state.fallback = true;
+                else
+                    ++state.encoded;
+            }};
+        QVERIFY(!remoteVideoSendTexture(host.get(), &texture));
         QImage input(321, 181, QImage::Format_RGB32);
         input.fill(Qt::red);
         QImage output;
@@ -755,8 +781,10 @@ private slots:
             }
             if (sent && received) {
                 QVERIFY(!remoteVideoCanSubmit(viewer.get(), nullptr, nullptr));
-                if (remoteVideoCanSubmit(host.get(), nullptr, nullptr))
-                    QVERIFY(remoteVideoSend(host.get(), input.constBits(), input.width(), input.height(), int(input.bytesPerLine())));
+                if (remoteVideoCanSubmit(host.get(), nullptr, nullptr)) {
+                    QVERIFY(remoteVideoSendTexture(host.get(), &texture));
+                    ++leases;
+                }
                 RemoteFrame frame{};
                 if (remoteVideoTakeFrame(viewer.get(), &frame)) {
                     std::unique_ptr<void, void (*)(void *)> lease(frame.handle, frame.release);
@@ -768,6 +796,37 @@ private slots:
         }
         QCOMPARE(output.size(), QSize(320, 180));
         QVERIFY(output.pixelColor(50, 50).red() > 200);
+        QVERIFY(probe.encoded > 0);
+        QVERIFY(!probe.fallback);
+        QVERIFY(!remoteVideoSendTexture(viewer.get(), &texture));
+        texture.width = 321;
+        QVERIFY(!remoteVideoSendTexture(host.get(), &texture));
+        texture.width = 320;
+        probe.reject = true;
+        timer.restart();
+        while (!probe.fallback && timer.elapsed() < 3000) {
+            QVERIFY(remoteVideoSendTexture(host.get(), &texture));
+            ++leases;
+            QTest::qWait(33);
+        }
+        QVERIFY(probe.fallback);
+        // Drain old texture frames before verifying the CPU route on this same peer.
+        RemoteFrame decoded{};
+        while (remoteVideoTakeFrame(viewer.get(), &decoded))
+            decoded.release(decoded.handle);
+        timer.restart();
+        bool recovered = false;
+        while (!recovered && timer.elapsed() < 3000) {
+            QVERIFY(remoteVideoSend(host.get(), input.constBits(), input.width(), input.height(), int(input.bytesPerLine())));
+            QTest::qWait(33);
+            const char *description = nullptr;
+            QCOMPARE(remoteVideoPoll(host.get(), &description), 1);
+            if (remoteVideoTakeFrame(viewer.get(), &decoded)) {
+                recovered = true;
+                decoded.release(decoded.handle);
+            }
+        }
+        QVERIFY(recovered);
         input.fill(Qt::blue);
         timer.restart();
         int status = 1;
@@ -779,6 +838,8 @@ private slots:
         }
         QCOMPARE(status, -1);
         QVERIFY(!remoteVideoCanSubmit(host.get(), nullptr, nullptr));
+        host.reset();
+        QCOMPARE(probe.released.load(), leases);
     }
 #endif
 
@@ -1137,6 +1198,73 @@ private slots:
         QCOMPARE(reads, 1);
         QTRY_COMPARE(viewer.state(), Session::Idle);
         QVERIFY(!viewer.hasPreviewFrame());
+    }
+
+    void textureCaptureFallsBackAndReleasesAcrossReconnect()
+    {
+        QScopedValueRollback<VideoCodecs> encoders(TestPeer::encoders, VideoCodec::H264Hardware);
+        QScopedValueRollback<VideoCodecs> decoders(TestPeer::decoders, VideoCodec::H264Hardware);
+        QScopedValueRollback<decltype(TestPeer::textureSink)> sink(TestPeer::textureSink);
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(TestPeer::factory);
+        viewer.setVideoFactory(TestPeer::factory);
+        CaptureFrame held;
+        int submitted = 0;
+        TestPeer::textureSink = [&](const CaptureFrame &frame) {
+            ++submitted;
+            held = frame;
+            return submitted != 2;
+        };
+        std::weak_ptr<PreviewSource::Ready> producer;
+        std::shared_ptr<TextureRoute> path;
+        std::weak_ptr<int> lease;
+        PreviewSource source(host, [&](PreviewSource::Ready ready) -> PreviewSource::Stream {
+            path = std::make_shared<TextureRoute>();
+            auto notify = std::make_shared<PreviewSource::Ready>(std::move(ready));
+            producer = notify;
+            return {[&, notify](QString &, const VideoQuality &, CaptureTiming &) -> CaptureFrame {
+                        if (path->enabled()) {
+                            auto texture = std::make_shared<int>(42);
+                            lease = texture;
+                            return {texture, QSize(320, 180), path};
+                        }
+                        QImage fallback(320, 180, QImage::Format_RGB32);
+                        fallback.fill(Qt::green);
+                        return fallback;
+                    }, [](const VideoQuality &) {}};
+        });
+        QVERIFY(host.startListening(0));
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY(!producer.expired());
+        (*producer.lock())();
+        QTRY_COMPARE(submitted, 1);
+        QVERIFY(held.pixels.isNull());
+        QCOMPARE(held.target, QSize(320, 180));
+        QCOMPARE(held.texture.get(), static_cast<void *>(lease.lock().get()));
+        host.disconnectPeer();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(producer.expired());
+        QVERIFY(!lease.expired());
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY(!producer.expired());
+        held.route->fallback("late_failure");
+        held = {};
+        QVERIFY(lease.expired());
+        QVERIFY(path->enabled());
+        (*producer.lock())();
+        QTRY_COMPARE(submitted, 2);
+        QVERIFY(!path->enabled());
+        path->encoded();
+        QVERIFY(!path->enabled());
+        (*producer.lock())();
+        QTRY_VERIFY(viewer.hasPreviewFrame());
+        QCOMPARE(viewer.previewFrame().pixelColor(0, 0), QColor(Qt::green));
+        QCOMPARE(submitted, 2);
+        QCOMPARE(host.state(), Session::Connected);
+        QVERIFY(host.hardwareEncoding());
     }
 
     void encoderWakeupDoesNotCrossSessions()

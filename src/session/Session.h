@@ -114,7 +114,8 @@ public:
     bool usesVideo() const { return videoFactory_.capabilities && videoFactory_.create; }
     const VideoQuality &videoQuality() const { return VideoQualities[qualityIndex_]; }
     Q_INVOKABLE bool requestQuality(int index);
-    void submitVideo(const QImage &image, const CaptureTiming &timing);
+    bool hardwareEncoding() const { return role_ == Host && videoProfile_.codec == VideoCodec::H264Hardware; }
+    void submitVideo(const CaptureFrame &image, const CaptureTiming &timing);
     void captureFailed(const QString &reason);
 
     bool startListening(int port);

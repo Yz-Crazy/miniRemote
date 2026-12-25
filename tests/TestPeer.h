@@ -57,6 +57,11 @@ public:
         return true;
     }
 
+    bool submitTexture(const CaptureFrame &frame) override
+    {
+        return textureSink && textureSink(frame);
+    }
+
     void setWakeup(std::function<void()> ready, std::function<void()> resumeCapture) override
     {
         resumeCapture_ = std::move(resumeCapture);
@@ -124,6 +129,7 @@ public:
     inline static VideoCodecs encoders = VideoCodec::Vp8Libvpx;
     inline static VideoCodecs decoders = VideoCodec::Vp8Libvpx;
     inline static QImage latest;
+    inline static std::function<bool(const CaptureFrame &)> textureSink;
     inline static bool failInput = false;
     inline static bool rejectHighFps = false;
     inline static miniremote::EncoderAvailability encoder;

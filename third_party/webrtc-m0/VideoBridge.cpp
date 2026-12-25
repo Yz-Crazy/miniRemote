@@ -464,7 +464,7 @@ bool remoteVideoSupportsVp8(bool sending)
     return sending ? supportsVp8<EncoderFactory>() : supportsVp8<DecoderFactory>();
 }
 
-RemoteVideo *remoteVideoCreateV5(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
+RemoteVideo *remoteVideoCreateV6(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
                                  const RemoteH264 *hardware)
 {
     auto video = std::make_unique<RemoteVideo>(sending, localIp, peerIp, audio, input);
@@ -599,6 +599,16 @@ bool remoteVideoStatsV3(RemoteVideo *video, RemoteVideoStats *stats)
 bool remoteVideoDescribe(RemoteVideo *video, const char *sdp)
 {
     return video->signaling->BlockingCall([&] { return video->describe(sdp); });
+}
+
+bool remoteVideoSendTexture(RemoteVideo *video, const RemoteTexture *texture)
+{
+    if (!video || !video->sending || !video->ready || !video->hardware || !video->hardware->api.openTextureEncoder ||
+        !video->hardware->api.encodeTexture || !texture || !texture->bgra || !texture->handle ||
+        !texture->release || !texture->complete || !validH264Size(texture->width, texture->height))
+        return false;
+    video->source->tick(webrtc::make_ref_counted<miniremote::TextureBuffer>(*texture));
+    return true;
 }
 
 bool remoteVideoSend(RemoteVideo *video, const uint8_t *pixels, int width, int height, int stride)

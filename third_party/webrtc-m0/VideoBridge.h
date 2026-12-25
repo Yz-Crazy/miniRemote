@@ -18,6 +18,14 @@ struct RemoteVideo;
 // alive until remoteVideoDestroy returns.
 using RemoteVideoWakeup = void (*)(void *);
 struct RemoteH264;
+struct RemoteTexture {
+    int width; // Target encoder dimensions, after scaling.
+    int height;
+    void *bgra;
+    void *handle;
+    void (*release)(void *);
+    void (*complete)(void *, const char *failure);
+};
 struct RemoteInputPacket {
     bool motion;
     std::array<uint8_t, 48> bytes;
@@ -35,7 +43,7 @@ struct RemoteFrame {
 
 extern "C" {
 MINIREMOTE_VIDEO_API bool remoteVideoSupportsVp8(bool sending);
-MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateV5(bool sending, uint32_t localIp, uint32_t peerIp, bool audio,
+MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateV6(bool sending, uint32_t localIp, uint32_t peerIp, bool audio,
                                                       bool input, const RemoteH264 *hardware);
 MINIREMOTE_VIDEO_API bool remoteInputSend(RemoteVideo *video, const RemoteInputPacket *packet);
 MINIREMOTE_VIDEO_API bool remoteInputRead(RemoteVideo *video, RemoteInputPacket *packet);
@@ -49,6 +57,9 @@ MINIREMOTE_VIDEO_API int remoteVideoPoll(RemoteVideo *video, const char **descri
 MINIREMOTE_VIDEO_API bool remoteVideoSetQuality(RemoteVideo *video, int fps, int maxBitrate);
 MINIREMOTE_VIDEO_API bool remoteVideoStatsV3(RemoteVideo *video, RemoteVideoStats *stats);
 MINIREMOTE_VIDEO_API bool remoteVideoDescribe(RemoteVideo *video, const char *sdp);
+// On success the bridge owns one lease, including when WebRTC drops the frame.
+// complete runs on the encoder thread only for attempted encodes.
+MINIREMOTE_VIDEO_API bool remoteVideoSendTexture(RemoteVideo *video, const RemoteTexture *texture);
 MINIREMOTE_VIDEO_API bool remoteVideoSend(RemoteVideo *video, const uint8_t *pixels, int width, int height, int stride);
 MINIREMOTE_VIDEO_API bool remoteVideoTakeFrame(RemoteVideo *video, RemoteFrame *out);
 }

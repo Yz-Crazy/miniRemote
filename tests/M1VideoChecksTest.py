@@ -25,6 +25,14 @@ class VideoChecks(unittest.TestCase):
         self.assertEqual(video.hardware_results(1, ENCODE + "\nFAIL: CUDA to D3D11 RGBA texture"), ("PASS", "FAIL"))
         self.assertEqual(video.hardware_results(1, "FAIL: NVENC/NVDEC loopback"), ("FAIL", "NOT_RUN"))
         self.assertEqual(video.hardware_results(0, ENCODE), ("PASS", "NOT_RUN"))
+        bad_texture = ENCODE + "\nFAIL: D3D11 BGRA -> scaled NV12 -> NVENC/NVDEC"
+        self.assertEqual(video.hardware_results(1, bad_texture), ("FAIL", "NOT_RUN"))
+
+    def test_texture_input_needs_its_own_evidence(self):
+        marker = "D3D11 BGRA -> scaled NV12 -> NVENC/NVDEC"
+        self.assertEqual(video.texture_result(ENCODE), "NOT_RUN")
+        self.assertEqual(video.texture_result("FAIL: " + marker), "FAIL")
+        self.assertEqual(video.texture_result("PASS: " + marker + ", texture lease and rate update"), "PASS")
 
     def test_desktop_evidence(self):
         self.assertEqual(video.capture_result(0, '{"desktop_frames":12}'), "PASS")
@@ -48,6 +56,7 @@ class VideoChecks(unittest.TestCase):
             report = json.loads(next(Path(tmp).rglob("manifest.json")).read_text())
             self.assertEqual(list(report["results"].values()), ["PASS"] * 3)
             self.assertEqual(len(report["commands"]), 2)
+            self.assertEqual(report["texture_input"], "NOT_RUN")
 
     def test_session_missing_evidence(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(video.sys, "platform", "win32"), \

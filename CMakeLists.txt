@@ -29,6 +29,7 @@ add_library(remote-session STATIC
     src/input/InputStream.h
     src/media/MediaWakeup.h
     src/media/CaptureTiming.h
+    src/media/CaptureFrame.h
     src/media/LatestCapture.h
     src/media/PreviewCodec.cpp
     src/media/PreviewFrame.h

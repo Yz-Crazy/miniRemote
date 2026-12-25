@@ -1,8 +1,8 @@
 #pragma once
 
+#include "CaptureFrame.h"
 #include "CaptureTiming.h"
 
-#include <QImage>
 #include <chrono>
 #include <utility>
 
@@ -15,7 +15,7 @@ public:
 
     // Only the empty-to-full transition needs a wakeup. The encoder signals
     // availability independently if the consumer leaves the image pending.
-    bool publish(const QImage &image, CaptureTiming timing, Clock::time_point ready)
+    bool publish(const CaptureFrame &image, CaptureTiming timing, Clock::time_point ready)
     {
         const bool empty = image_.isNull();
         if (!empty)
@@ -26,17 +26,17 @@ public:
         return empty;
     }
 
-    QImage take(CaptureTiming &timing, Clock::time_point now = Clock::now())
+    CaptureFrame take(CaptureTiming &timing, Clock::time_point now = Clock::now())
     {
         if (image_.isNull())
             return {};
         timing = timing_;
         timing.queueUs = std::chrono::duration_cast<std::chrono::microseconds>(now - ready_).count();
-        return std::exchange(image_, QImage{});
+        return std::exchange(image_, CaptureFrame{});
     }
 
 private:
-    QImage image_;
+    CaptureFrame image_;
     CaptureTiming timing_;
     Clock::time_point ready_;
 };

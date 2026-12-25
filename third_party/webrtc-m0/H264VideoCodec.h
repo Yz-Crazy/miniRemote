@@ -2,6 +2,7 @@
 
 #include "EncoderAvailability.h"
 #include "HardwareH264.h"
+#include "VideoBridge.h"
 #include "api/make_ref_counted.h"
 #include "api/video/encoded_image.h"
 #include "api/video/i420_buffer.h"
@@ -40,9 +41,24 @@ struct H264Backend {
     EncoderAvailability availability;
     std::atomic_bool failed{false};
     std::atomic_int badKeys{0};
+    std::atomic_bool textureFailed{false};
     std::mutex timingMutex;
     int64_t encoderInputs = 0;
     int64_t encoderWaitUs = 0;
+};
+
+class TextureBuffer : public webrtc::VideoFrameBuffer {
+public:
+    explicit TextureBuffer(RemoteTexture input) : input_(input) {}
+    ~TextureBuffer() override { input_.release(input_.handle); }
+    Type type() const override { return Type::kNative; }
+    int width() const override { return input_.width; }
+    int height() const override { return input_.height; }
+    webrtc::scoped_refptr<webrtc::I420BufferInterface> ToI420() override { return nullptr; }
+    const RemoteTexture &input() const { return input_; }
+
+private:
+    RemoteTexture input_;
 };
 
 class H264Encoder final : public webrtc::VideoEncoder {
@@ -59,9 +75,9 @@ public:
         bitrate_ = std::clamp<uint32_t>(codec->startBitrate, 1, 8000) * 1000;
         width_ = codec->width;
         height_ = codec->height;
-        encoder_ = backend_->api.openEncoder(width_, height_, fps_, bitrate_);
+        // The first input determines the D3D11 device or the CPU upload path.
         needKey_ = true;
-        return encoder_ ? WEBRTC_VIDEO_CODEC_OK : fail();
+        return WEBRTC_VIDEO_CODEC_OK;
     }
 
     int32_t RegisterEncodeCompleteCallback(webrtc::EncodedImageCallback *callback) override
@@ -72,8 +88,8 @@ public:
 
     int32_t Release() override
     {
-        if (encoder_)
-            backend_->api.closeEncoder(std::exchange(encoder_, nullptr));
+        closeEncoder();
+        width_ = height_ = 0;
         return WEBRTC_VIDEO_CODEC_OK;
     }
 
@@ -91,18 +107,19 @@ public:
         EncoderInfo info;
         info.implementation_name = "NVENC";
         info.is_hardware_accelerated = true;
+        info.supports_native_handle = backend_->api.openTextureEncoder && backend_->api.encodeTexture;
         info.requested_resolution_alignment = 2;
         return info;
     }
 
     int32_t Encode(const webrtc::VideoFrame &frame, const std::vector<webrtc::VideoFrameType> *types) override
     {
-        if (!encoder_ || !callback_)
+        if (!width_ || !callback_)
             return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
         if (!bitrate_)
             return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
         const EncoderAvailability::Encoding encoding(backend_->availability);
-        // Source::tick stamps the frame on this same monotonic clock after I420 conversion.
+        // Source::tick timestamps both CPU and native frames on this monotonic clock.
         const auto now = webrtc::TimeMicros();
         if (frame.timestamp_us() > 0 && frame.timestamp_us() <= now) {
             const std::lock_guard lock(backend_->timingMutex);
@@ -111,15 +128,15 @@ public:
         }
         if (types && !types->empty() && types->front() == webrtc::VideoFrameType::kVideoFrameKey)
             needKey_ = true;
-        const auto pixels = frame.video_frame_buffer()->ToI420();
-        if (!pixels || pixels->width() != width_ || pixels->height() != height_)
+        const auto buffer = frame.video_frame_buffer();
+        if (!buffer || buffer->width() != width_ || buffer->height() != height_)
             return fail();
         struct Job {
-            const webrtc::I420BufferInterface &pixels;
+            webrtc::scoped_refptr<webrtc::I420BufferInterface> pixels;
             webrtc::EncodedImage image;
-        } job{*pixels, {}};
+        } job;
         const auto fill = [](void *context, uint8_t *luma, int stride, uint8_t *uv, int uvStride) {
-            const auto &source = static_cast<Job *>(context)->pixels;
+            const auto &source = *static_cast<Job *>(context)->pixels;
             return libyuv::I420ToNV12(source.DataY(), source.StrideY(), source.DataU(), source.StrideU(),
                                       source.DataV(), source.StrideV(), luma, stride, uv, uvStride,
                                       source.width(), source.height()) == 0;
@@ -132,8 +149,35 @@ public:
             image.set_frame_type(key ? webrtc::VideoFrameType::kVideoFrameKey : webrtc::VideoFrameType::kVideoFrameDelta);
             return true;
         };
-        if (!backend_->api.encode(encoder_, fps_, bitrate_, needKey_, &job, fill, write) || !job.image.size())
-            return fail();
+        const auto &api = backend_->api;
+        if (buffer->type() == webrtc::VideoFrameBuffer::Type::kNative) {
+            // remoteVideoSendTexture is the only native producer on this sender.
+            const auto &input = static_cast<TextureBuffer *>(buffer.get())->input();
+            if (backend_->textureFailed)
+                return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
+            if (!encoder_) {
+                encoder_ = api.openTextureEncoder(input.bgra, width_, height_, fps_, bitrate_);
+                textureEncoder_ = encoder_ != nullptr;
+            }
+            if (!textureEncoder_ || !api.encodeTexture(encoder_, input.bgra, fps_, bitrate_, needKey_, &job, write) ||
+                !job.image.size() || (needKey_ && !job.image.IsKey())) {
+                backend_->textureFailed = true;
+                const char *reason = encoder_ ? "nvenc_texture_encode" : "nvenc_texture_open";
+                closeEncoder();
+                input.complete(input.handle, reason);
+                return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
+            }
+            input.complete(input.handle, nullptr);
+        } else {
+            if (textureEncoder_)
+                closeEncoder();
+            if (!encoder_)
+                encoder_ = api.openEncoder(width_, height_, fps_, bitrate_);
+            job.pixels = buffer->ToI420();
+            if (!encoder_ || !job.pixels || job.pixels->width() != width_ || job.pixels->height() != height_ ||
+                !api.encode(encoder_, fps_, bitrate_, needKey_, &job, fill, write) || !job.image.size())
+                return fail();
+        }
         auto &image = job.image;
         image._encodedWidth = width_;
         image._encodedHeight = height_;
@@ -156,7 +200,16 @@ private:
         return WEBRTC_VIDEO_CODEC_ERROR;
     }
 
+    void closeEncoder()
+    {
+        if (encoder_)
+            backend_->api.closeEncoder(std::exchange(encoder_, nullptr));
+        textureEncoder_ = false;
+        needKey_ = true;
+    }
+
     std::shared_ptr<H264Backend> backend_;
+    bool textureEncoder_ = false;
     void *encoder_ = nullptr;
     webrtc::EncodedImageCallback *callback_ = nullptr;
     int width_ = 0;

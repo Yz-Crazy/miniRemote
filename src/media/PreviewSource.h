@@ -1,5 +1,6 @@
 #pragma once
 
+#include "CaptureFrame.h"
 #include "CaptureTiming.h"
 #include "VideoQuality.h"
 
@@ -18,7 +19,7 @@ public:
     using Capture = std::function<QImage()>;
     using Ready = std::function<void()>;
     struct Stream {
-        std::function<QImage(QString &error, const VideoQuality &quality, CaptureTiming &timing)> take;
+        std::function<CaptureFrame(QString &error, const VideoQuality &quality, CaptureTiming &timing)> take;
         // Self-paced sources notify Ready and receive quality changes immediately.
         std::function<void(const VideoQuality &)> setQuality;
         // A terminal error must still reach the session when taking a frame is deferred.

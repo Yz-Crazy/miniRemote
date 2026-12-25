@@ -29,19 +29,37 @@
 
 ### Windows 双机卡顿复测
 
-两端使用同一构建的 Windows `full`，同时更新含 `remoteVideoSetWakeup`、`remoteVideoCanSubmit` 和 `remoteVideoStatsV3` 的原生库。每轮固定同一组设备、网络、显示器刷新率和窗口大小，保留构建号、显卡和驱动版本。
+两端使用同一构建的 Windows `full`，同时更新含 `remoteVideoCreateV6`、`remoteVideoSendTexture`、`remoteVideoSetWakeup`、`remoteVideoCanSubmit` 和 `remoteVideoStatsV3` 的原生库。每轮固定同一组设备、网络、显示器刷新率和窗口大小，保留构建号、显卡和驱动版本。
 
-Windows 被控端取帧时若 NVENC 正在编码，DXGI 继续采集和回读，应用只保留最新一帧。编码完成后会话线程再取帧、转换并提交。每次覆盖都从新帧就绪时重新计时。已提交给 WebRTC 的帧仍由 WebRTC 调度。VP8 和 JPEG 沿用原有发送策略。
+Windows 被控端取帧时若 NVENC 正在编码，DXGI 继续采集，应用只保留最新一帧。硬编空闲后会话线程再取帧并提交。每次覆盖都从新帧就绪时重新计时。已提交给 WebRTC 的帧仍由 WebRTC 调度。VP8 和 JPEG 沿用原有发送策略。
 
 `m1-video` 的 `asyncDesktopDeliversLatestFrameAndStopsOnFailure` 模拟硬编繁忙期间连续发布 100 帧，核对一次采集通知、99 次替换、恢复后只取最后一帧及繁忙期间的采集错误上报。`encoderWakeupDoesNotCrossSessions` 检查断开前已排队和断开后才完成的通知。双机复测时，用优化前后的构建分别跑同一段 1080p60 动态画面，对比替换数、采集后排队、提交至硬编入口及 A2 输入反馈。替换数增加本身不能说明延迟改善。
+
+**Windows 发送端 GPU 纹理对照**
+
+在被控端的 `bin` 目录打开新的 PowerShell 窗口。以下命令每次启动正常界面。第一轮按正常流程开启协助、验证连接、测试并退出被控端，再运行第二轮。关闭该 PowerShell 窗口即可清除本次测试的环境变量。
+
+```powershell
+$env:QT_FORCE_STDERR_LOGGING = "1"
+$env:MINIREMOTE_FORCE_CPU_CAPTURE = "1"
+Start-Process .\remote-host.exe -Wait -RedirectStandardError .\capture-cpu.log
+$env:MINIREMOTE_FORCE_CPU_CAPTURE = "0"
+Start-Process .\remote-host.exe -Wait -RedirectStandardError .\capture-auto.log
+Select-String -Path .\capture-cpu.log,.\capture-auto.log -Pattern "capture_path="
+```
+
+确认两轮都协商 H.264 硬编，第一轮应记录 `capture_path=cpu_readback reason=forced`。第二轮在 NVIDIA 直连、未旋转的主屏上，首帧纹理编码成功后才记录 `capture_path=d3d11_nv12_nvenc`。检查后续是否出现回退，分开记录各次连接。主控端「画面传递」仅反映接收端呈现。缺少发送端日志时，GPU 直通记 `NOT_RUN`。
+
+- 采集线程在归还 DXGI 帧前复制到最多 4 张自有 BGRA 纹理，编码线程对选中帧做等比缩放和颜色转换，复用一张已注册的 NV12 纹理。完成同步取码流并解除映射后才再次使用。动态桌面、静止切档和反复断开重连都要检查颜色、比例、出画和显存占用。
+- `software_codec`、`rotation`、`non_nvidia_display` 表示使用 CPU 采集路径。`d3d11_multithread`、`d3d11_texture`、`texture_pool_full`、`desktop_size`、`invalid_target`、`rtc_texture`、`nvenc_texture_open`、`nvenc_texture_encode` 表示资源、提交或编码失败。本次连接回到 CPU 回读，H.264 仍由 NVENC 编码。验证回退后静止桌面也能恢复出画。重新连接时重新选择路径。
 
 「会话信息 → 视频分段耗时」每秒刷新。分别记录流畅时和卡顿时的读数，结合 RTT、丢包率和帧率比较。各阶段使用本机时钟，异步报告和心跳存在采样偏移，以下区间均值不能相加或用来推算单向网络延迟。
 
 | 读数 | 采样范围 |
 | --- | --- |
-| DXGI 等待新帧、回读与缩放 | 对实际取走的帧，分别测量本次取帧调用至纹理回调、回调至 CPU 图像就绪（含复制、映射和旋转）。静止补帧跳过两项，复用旧纹理切档只计回读与缩放。等待新帧受画面变化频率影响。 |
+| DXGI 等待新帧、回读与缩放 | 对实际取走的帧，分别测量本次取帧调用至纹理回调、回调至 CPU 图像就绪（含复制、映射和旋转）。静止补帧跳过两项，复用旧纹理切档只计回读与缩放。等待新帧受画面变化频率影响。GPU 路径没有 CPU 回读样本，回读与缩放显示「—」。 |
 | 采集后排队、被替换的采集帧 | 从图像就绪到会话线程取走最新帧。替换数是本期取帧前被覆盖的待提交帧总数，与网络丢包分开记录。 |
-| 格式转换与提交 | 会话线程缩放、像素格式转换及同步提交给 WebRTC 的耗时。测试图从此项开始。 |
+| 格式转换与提交 | 会话线程缩放、像素格式转换及同步提交给 WebRTC 的耗时。测试图从此项开始。GPU 路径只计纹理提交，缩放与 NV12 转换在硬编入口之后执行。 |
 | 提交至硬编入口 | H.264 帧从 WebRTC 视频源打时间戳至进入硬件编码器，包含 RTC 调度和预处理。起点在同步提交调用内。 |
 | 视频编码、发送等待 | WebRTC 累计编码时间增量除以新增编码帧数，累计发送等待增量除以新增发送包数。 |
 | 接收抖动缓冲、视频解码 | WebRTC 累计缓冲时间增量除以移出缓冲的新增帧数，累计解码时间增量除以新增解码帧数。两者与「收包至解码」有重叠。 |
@@ -60,9 +78,9 @@ Windows 被控端取帧时若 NVENC 正在编码，DXGI 继续采集和回读，
 
 请求签名绑定解码能力，授权签名绑定双方能力和选定的媒体配置，SDP 签名沿用同一配置及当前会话和尝试。旧端未声明版本或未发能力请求时沿用原 VP8 配置与签名，要求本端支持 VP8。协商不一致或无交集时结束会话，不能启动采集。重连重新检测。JPEG 不参与协商。
 
-Windows `full` 使用已锁定的 `MINIREMOTE_NV_HEADERS` 编译，运行时从系统目录加载驱动，只检查 CUDA 设备 0。发送端试建 1080p60 NVENC，接收端检查 NVDEC H.264 8 位 4:2:0 能力及解析器。Mac 接收端试建强制硬解的 VideoToolbox 会话。探测不等于实际吞吐。硬编不使用 B 帧，按 RTC 分配调整码率，关键帧带 SPS/PPS。奇数尺寸裁掉最右一列或最下一行。硬件运行失败不在已签名的会话内切换编码器；编码器失败或连续三次关键帧解码失败时关闭会话。
+Windows `full` 使用已锁定的 `MINIREMOTE_NV_HEADERS` 编译，运行时从系统目录加载驱动，能力探测检查 CUDA 设备 0，D3D11 纹理编码使用主屏所在设备。发送端试建 1080p60 NVENC，接收端检查 NVDEC H.264 8 位 4:2:0 能力及解析器。Mac 接收端试建强制硬解的 VideoToolbox 会话。探测不等于实际吞吐。硬编不使用 B 帧，按 RTC 分配调整码率，关键帧带 SPS/PPS。奇数尺寸裁掉最右一列或最下一行。会话内保持已签名的编解码格式。纹理编码失败后改用 CPU 回读并以关键帧恢复 NVENC，CPU 路径编码也失败或连续三次关键帧解码失败时关闭会话。
 
-1. 重新构建原生库（含 `remoteVideoCreateV5`、`remoteVideoTakeFrame`、`remoteVideoSetWakeup`、`remoteVideoCanSubmit` 和 `remoteVideoStatsV3`），运行 `m1-video` 和 `pairing`，核对双端能力匹配、回退、无交集、签名绑定、旧版请求及重连清理。原生构建的 `nativeH264BridgeLoopback` 用固定 IDR 和编解码替身检查真实 PeerConnection、发送端可提交状态、错误 profile 拒绝、奇数裁边、NV12 转换和编码失败上报，不能代替硬件验收。
+1. 重新构建原生库（含 `remoteVideoCreateV6`、`remoteVideoSendTexture`、`remoteVideoTakeFrame`、`remoteVideoSetWakeup`、`remoteVideoCanSubmit` 和 `remoteVideoStatsV3`），运行 `m1-video` 和 `pairing`，核对双端能力匹配、回退、无交集、签名绑定、旧版请求及重连清理。原生构建的 `nativeH264BridgeLoopback` 用固定 IDR 和编解码替身检查真实 PeerConnection、发送端可提交状态、错误 profile 拒绝、纹理引用释放、纹理失败后恢复 CPU 输入、奇数裁边、NV12 转换和编码失败上报，不能代替硬件验收。
 2. 源码构建可运行 `ctest --preset windows-release -R m1-h264-hardware -V`（Mac 换成 `macos-rtc`）。检查红色 IDR/P 帧和 320×180 → 640×360 → 320×180 切换。无硬解时跳过，记 `NOT_RUN`；仅在同时可用 NVENC 时额外检查编解码回环和码率切换。测试程序不放入发布包。
 3. 使用同提交 Windows `full` 被控端和 Windows `full` 或 macOS `macos-rtc` 主控端，先用测试图，再用实际主屏。Windows 仅有集显时确认 VP8 软件编解码。换用能运行 NVENC 的被控端搭配 NVDEC 或 VideoToolbox 主控端，确认「会话信息」为 H.264 硬件编解码，同时核对系统 GPU 视频引擎活动。记录两端版本、显卡、驱动、所选模式及出画情况。
 4. 两种模式都按下节切档、开启声音验证 Opus、断开重连，核对画面更新、控制授权和清屏。Windows 主控用 D3D11 且与 CUDA 设备匹配时，检查「会话信息 → 画面传递」显示「GPU · D3D11 纹理」。用 Qt 软件后端复测，核对「CPU · 图像转换」及颜色、比例和鼠标映射。Mac 主控使用硬解和 Qt Metal 后端时核对「GPU · Metal 纹理」，切到软件后端或 VP8 后应显示「CPU · 图像转换」。以上不计为 A2 性能通过。
@@ -317,7 +335,7 @@ python -B .\scripts\run-desktop-m0.py .\artifacts\m0-win-local\desktop-001
 在 Windows 交互式桌面使用 Python 3，从仓库根目录执行。两个模式各自保存 `artifacts/<build-id>/video-678-*/manifest.json`。退出码 `0` 表示三项通过，`1` 表示有失败，`2` 表示缺少证据。
 
 - **双机联测**　使用同一提交的 Windows `full` 包，按正常流程授权并连接真实主屏，在被控端播放动态画面。把 `scripts/run-video-m1.py` 复制到主控端，运行 `python run-video-m1.py --session --build-id <提交短号>`，逐项输入 `y`、`n` 或 `s`。这份记录由操作者填写。对照会话信息中的采集方式、H.264 硬件编解码和「GPU · D3D11 纹理」，并在任务管理器中核对被控端 NVIDIA Video Encode 和主控端 Video Decode 活动。另行记录两端显卡和驱动，截图遮挡地址及设备信息。
-- **单机自动探针**　使用带测试的 Windows `full` 源码构建，确保 Qt 运行库可用。在动态桌面下运行 `python scripts/run-video-m1.py --build-id <提交短号>`。默认从 `out/build/windows-release` 读取两个程序，可用 `--bin` 指定目录。DXGI 默认采集 10 秒，保留探针原始输出。NVENC 使用编解码回环和码率切换验证，依赖本机 NVDEC。未执行回环时第 07 项为 `NOT_RUN`。第 08 项检查硬解、分辨率切换、D3D11 纹理颜色和旧帧生命周期。
+- **单机自动探针**　使用带测试的 Windows `full` 源码构建，确保 Qt 运行库可用。在动态桌面下运行 `python scripts/run-video-m1.py --build-id <提交短号>`。默认从 `out/build/windows-release` 读取两个程序，可用 `--bin` 指定目录。DXGI 默认采集 10 秒，保留探针原始输出。NVENC 使用编解码回环和码率切换验证，依赖本机 NVDEC。未执行回环时第 07 项为 `NOT_RUN`。新版探针额外检查 640×360 BGRA 缩至 320×180 NV12、NVENC/NVDEC 红色回环、码率变化和纹理池复用。清单顶层 `texture_input` 单独记录结果，旧探针缺少这项证据时记 `NOT_RUN`。纹理测试失败记第 07 项失败，尚未执行的第 08 项记 `NOT_RUN`。第 08 项检查硬解、分辨率切换、D3D11 纹理颜色和旧帧生命周期。
 
 单机结果和双机人工观察分开记录。两者都不替代 A2 的帧率与端到端延迟测量。
 

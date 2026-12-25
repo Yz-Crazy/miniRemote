@@ -2,6 +2,7 @@
 
 #include "input/InputStream.h"
 #include "media/AudioFrames.h"
+#include "media/CaptureFrame.h"
 #include "media/PreviewFrame.h"
 #include "media/VideoQuality.h"
 #include "rtc/VideoCodec.h"
@@ -31,6 +32,7 @@ public:
     // False leaves the latest capture in the producer slot until the next wakeup.
     virtual bool canSubmit() = 0;
     virtual bool submit(const QImage &image) = 0;
+    virtual bool submitTexture(const CaptureFrame &frame) = 0;
     virtual void setWakeup(std::function<void()> ready, std::function<void()> resumeCapture) = 0;
     virtual PreviewFrame takeFrame() = 0;
     virtual std::optional<RemoteVideoStats> sampleStats() { return {}; }
