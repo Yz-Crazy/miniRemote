@@ -904,6 +904,21 @@ void Session::tracePresentation(double fps, double swapMs, bool gpuTexture) cons
     traceVideo("video_sample", fields);
 }
 
+void Session::traceFirstSwap(qint64 clickToFirstSwapMs, bool gpuTexture) const
+{
+    if (!videoTrace_ || role_ != Viewer || !videoReady_ || authorizationMonotonicUs_ < 0 ||
+        clickToFirstSwapMs < 0)
+        return;
+    const auto now = QDeadlineTimer::current(Qt::PreciseTimer).deadlineNSecs() / 1000;
+    if (now < authorizationMonotonicUs_)
+        return;
+    traceVideo("video_first_swap", {
+        {"authorization_to_first_swap_ms", (now - authorizationMonotonicUs_) / 1000.0},
+        {"click_to_first_swap_ms", clickToFirstSwapMs},
+        {"gpu_texture", gpuTexture}
+    });
+}
+
 void Session::sampleStats()
 {
     if (state_ != Connected || !socket_ || heartbeatDeadline_.hasExpired())
@@ -1527,6 +1542,8 @@ void Session::receiveAuthorization(const QJsonObject &message)
         hostInfo_.insert("qualitySupported", rtc && info.value("quality_version").toInt() == 1);
     }
     videoProfile_ = profile;
+    authorizationMonotonicUs_ = rtc && role_ == Viewer
+        ? QDeadlineTimer::current(Qt::PreciseTimer).deadlineNSecs() / 1000 : -1;
     controlAllowed_ = profile.input;
     if (rtc) {
         previewAvailable_ = true;
@@ -1631,6 +1648,7 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     videoTimer_.stop();
     statsTimer_.stop();
     hostInfo_.clear();
+    authorizationMonotonicUs_ = -1;
     liveStats_.clear();
     previousStats_ = {};
     captureStats_ = {};

@@ -78,6 +78,8 @@ def read_trace(path, mode):
     for row in samples:
         if "capture_path" in row:
             continue
+        if row.get("event") == "video_first_swap":
+            continue
         stamp = row.get("monotonic_us")
         if (row.get("event") != "video_sample" or row.get("role") != role
                 or any(row.get(key) != value for key, value in ids.items())

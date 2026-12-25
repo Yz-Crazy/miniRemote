@@ -8,6 +8,19 @@
 
 用同一构建的两个客户端连接，记录构建号、测试图或实际桌面、网络环境和每次连接的标题读数。错误验证码应无读数，正常连接每次只显示一个结果，缩放、重绘不改变结果，断开后复连重新计时。未出现画面时记录失败，不填 0。A9 正式 LAN 验收仍需用同一采集时钟或有误差上界的对齐证据测量 10 次授权至显示，p95 ≤2 秒。
 
+### M1 首帧自动汇总（A9 辅助诊断）
+
+Windows `full` 或 macOS 开发包在本轮测试中设置 `MINIREMOTE_VIDEO_TRACE=1`。主控端每次 WebRTC 授权后首次完成 Qt 换帧会输出一个 `video_first_swap` 事件，其中 `authorization_to_first_swap_ms` 使用主控端单调时钟，起点是收到签名授权，终点是首帧完成换帧。`click_to_first_swap_ms` 仍保留为界面点击至首帧的对照值。事件只写入标准错误，不包含设备 ID、地址或验证码。
+
+把同一轮 10 次连接的主控端日志保存为 JSONL 后运行：
+
+```powershell
+python scripts/check-first-frame-m1.py .\viewer-1.jsonl .\viewer-2.jsonl .\viewer-3.jsonl
+$LASTEXITCODE
+```
+
+脚本要求 10 个不同的会话尝试都同时有 `video_start` 和 `video_first_swap`。它按最近秩计算 `authorization_to_first_swap_ms` 的 p95，默认阈值为 2,000 ms。样本不足、缺首帧、重复事件或字段损坏时输出 `NOT_RUN` 并返回 2，10 次完整样本超出阈值时输出 `FAIL` 并返回 1，完整且过线时输出 `PASS` 并返回 0。该日志使用主控端时钟，不能替代两台物理设备同一采集时钟的正式 A9 首帧证据。
+
 在主控端主窗口点「首帧记录」查看本次运行最近 10 次已有结果的尝试。新一轮开始前及更换设备、画面来源或网络后先清空。每轮结束点「复制 JSON」，保存为该轮的 `first-swap.json`。复制内容不含设备 ID、验证码、地址或指纹，退出程序后不再保留内存记录。
 
 - `click_to_first_swap_ms` 按时间从早到晚排列。出画时即记录一次；验证失败、取消或出画前断开记为 `null` 并累加 `no_frame_count`。等待中的连接不计入。

@@ -80,6 +80,10 @@ def trace_rows(mode, session):
     rows = [{"build_id": "a" * 40, "mode": mode},
             dict(common, event="video_start", hardware_h264=True, audio=False,
                  loopback=False, monotonic_us=clock)]
+    if viewer:
+        rows.append(dict(common, event="video_first_swap", monotonic_us=clock + 500000,
+                         authorization_to_first_swap_ms=500, click_to_first_swap_ms=600,
+                         gpu_texture=True))
     if not viewer:
         rows.append({"capture_path": diagnostics.CPU if mode == "cpu" else diagnostics.GPU})
     for second in range(136):

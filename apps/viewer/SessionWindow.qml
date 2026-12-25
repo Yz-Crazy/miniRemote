@@ -185,8 +185,10 @@ ApplicationWindow {
         }
         frame: remoteWindow.session.previewFrame
         onFirstSwapChanged: {
-            if (clickToFirstSwapMs >= 0)
+            if (clickToFirstSwapMs >= 0) {
+                remoteWindow.session.traceFirstSwap(clickToFirstSwapMs, preview.gpuTexture)
                 remoteWindow.finishAttempt(clickToFirstSwapMs)
+            }
         }
     }
     Label {

@@ -89,6 +89,7 @@ public:
     QVariantMap sessionInfo() const;
     QVariantMap liveStats() const { return liveStats_; }
     Q_INVOKABLE void tracePresentation(double fps, double swapMs, bool gpuTexture) const;
+    Q_INVOKABLE void traceFirstSwap(qint64 clickToFirstSwapMs, bool gpuTexture) const;
     void setCaptureMethod(const QString &method);
     void enablePreview();
     bool previewRequested() const { return state_ == Connected && previewRequested_; }
@@ -254,6 +255,7 @@ private:
     bool localDescriptionSent_ = false;
     bool remoteDescriptionSet_ = false;
     bool videoReady_ = false;
+    qint64 authorizationMonotonicUs_ = -1;
     int qualityIndex_ = 0;
     int pendingQuality_ = -1;
     int qualitySequence_ = 0;
