@@ -8,7 +8,8 @@ using WriteH264 = bool (*)(void *, const uint8_t *, size_t, bool);
 using WriteNv12 = bool (*)(void *, int, int, const uint8_t *, int, const uint8_t *, int);
 
 // The decoder transfers one reference. A surface can outlive both the decoder
-// and the peer. Only the Qt render thread requests a D3D11 texture.
+// and the peer. texture borrows a D3D11 texture for the given device on
+// Windows, or the decoded CVPixelBuffer on macOS (device is ignored).
 struct RemoteSurface {
     int width = 0;
     int height = 0;

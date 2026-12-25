@@ -38,7 +38,9 @@ Windows `full` 使用已锁定的 `MINIREMOTE_NV_HEADERS` 编译，运行时从�
 1. 重新构建原生库（`remoteVideoCreateV5`），运行 `m1-video` 和 `pairing`，核对双端能力匹配、回退、无交集、签名绑定、旧版请求及重连清理。原生构建的 `nativeH264BridgeLoopback` 用固定 IDR 和编解码替身检查真实 PeerConnection、错误 profile 拒绝、奇数裁边、NV12 转换和编码失败上报，不能代替硬件验收。
 2. 源码构建可运行 `ctest --preset windows-release -R m1-h264-hardware -V`（Mac 换成 `macos-rtc`）。检查红色 IDR/P 帧和 320×180 → 640×360 → 320×180 切换。无硬解时跳过，记 `NOT_RUN`；仅在同时可用 NVENC 时额外检查编解码回环和码率切换。测试程序不放入发布包。
 3. 使用同提交 Windows `full` 被控端和 Windows `full` 或 macOS `macos-rtc` 主控端，先用测试图，再用实际主屏。Windows 仅有集显时确认 VP8 软件编解码。换用能运行 NVENC 的被控端搭配 NVDEC 或 VideoToolbox 主控端，确认「会话信息」为 H.264 硬件编解码，同时核对系统 GPU 视频引擎活动。记录两端版本、显卡、驱动、所选模式及出画情况。
-4. 两种模式都按下节切档、开启声音验证 Opus、断开重连，核对画面更新、控制授权和清屏。Windows 主控用 D3D11 且与 CUDA 设备匹配时，检查「会话信息 → 画面传递」显示「GPU · D3D11 纹理」。用 Qt 软件后端复测，核对「CPU · 图像转换」及颜色、比例和鼠标映射。Mac 保留 VideoToolbox 帧到呈现时直接从 NV12 转换。以上不计为 A2 性能通过。
+4. 两种模式都按下节切档、开启声音验证 Opus、断开重连，核对画面更新、控制授权和清屏。Windows 主控用 D3D11 且与 CUDA 设备匹配时，检查「会话信息 → 画面传递」显示「GPU · D3D11 纹理」。用 Qt 软件后端复测，核对「CPU · 图像转换」及颜色、比例和鼠标映射。Mac 主控使用硬解和 Qt Metal 后端时核对「GPU · Metal 纹理」，切到软件后端或 VP8 后应显示「CPU · 图像转换」。以上不计为 A2 性能通过。
+
+在有图形会话和硬解的 Mac 上运行 `ctest --preset macos-dev -R m1-metal-preview -V`，确认 `metalPreview` 实际执行。用固定红色 IDR 验证 VideoToolbox 解码、Metal 颜色转换、Qt 窗口画面和清屏。测试在 CPU 回读时返回蓝色，检查 GPU 模式下回读次数为零，并验证无原生纹理时回退到蓝色。窗口抓图仅用于测试，不能替代双机 WebRTC 联测。
 
 Windows 接收端最多保留 5 个设备缓冲，全部占用时继续解码参考帧并跳过该帧呈现。NVDEC 输出先在设备内复制 NV12，Qt 渲染线程只对选中的帧执行 CUDA 转换和一次 RGBA 设备内拷贝。纹理按缓冲首次使用时注册，以 CUDA 映射和解除映射同步。正常纹理路径不回读像素，设备不兼容或包装失败时尝试 CPU 回读。硬解测试在解码器关闭后校验旧帧，Windows 额外在首块 NVIDIA 适配器读取 D3D11 纹理左上和右下角验证 RGBA。多显卡时核对该适配器与 CUDA 设备 0 一致。
 
@@ -282,6 +284,15 @@ python -B .\scripts\run-desktop-m0.py .\artifacts\m0-win-local\desktop-001
 | 桌面采集与输入 | PASS：`desktop-004`，`848e4d9` 探针加 V4 脚本，六项通过。10.003 秒内采集 941 次桌面更新，右拖 133 像素，中断无残留。 |
 | 三档发送配置回读、新增两档完整实时回环 | NOT_RUN：2026-12-21 远程连接已断开，RTX 4060 笔记本已归还，未执行计划中的 `nvidia-006`。待重新具备 Windows NVIDIA 真机条件后，用新版 `full` 包按下方 `--all-tiers` 命令补测。 |
 | 现场验收 | NOT_RUN：第二台 Windows 设备 GPU/Qt 互操作、真实游戏 DXGI 与游戏内键鼠响应、实际屏幕呈现帧率。仍需补齐两端环境、工具链及游戏场景记录。 |
+
+## Windows M1 视频检查（06–08）
+
+在 Windows 交互式桌面使用 Python 3，从仓库根目录执行。两个模式各自保存 `artifacts/<build-id>/video-678-*/manifest.json`。退出码 `0` 表示三项通过，`1` 表示有失败，`2` 表示缺少证据。
+
+- **双机联测**　使用同一提交的 Windows `full` 包，按正常流程授权并连接真实主屏，在被控端播放动态画面。把 `scripts/run-video-m1.py` 复制到主控端，运行 `python run-video-m1.py --session --build-id <提交短号>`，逐项输入 `y`、`n` 或 `s`。这份记录由操作者填写。对照会话信息中的采集方式、H.264 硬件编解码和「GPU · D3D11 纹理」，并在任务管理器中核对被控端 NVIDIA Video Encode 和主控端 Video Decode 活动。另行记录两端显卡和驱动，截图遮挡地址及设备信息。
+- **单机自动探针**　使用带测试的 Windows `full` 源码构建，确保 Qt 运行库可用。在动态桌面下运行 `python scripts/run-video-m1.py --build-id <提交短号>`。默认从 `out/build/windows-release` 读取两个程序，可用 `--bin` 指定目录。DXGI 默认采集 10 秒，保留探针原始输出。NVENC 使用编解码回环和码率切换验证，依赖本机 NVDEC。未执行回环时第 07 项为 `NOT_RUN`。第 08 项检查硬解、分辨率切换、D3D11 纹理颜色和旧帧生命周期。
+
+单机结果和双机人工观察分开记录。两者都不替代 A2 的帧率与端到端延迟测量。
 
 ## Windows DXGI 采集探针
 

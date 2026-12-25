@@ -155,7 +155,8 @@ Popup {
                 Detail {
                     visible: panel.info.hardwareVideo === true
                     name: qsTr("画面传递")
-                    value: !panel.session.hasPreviewFrame ? "—" : panel.gpuTexture ? qsTr("GPU · D3D11 纹理") : qsTr("CPU · 图像转换")
+                    value: !panel.session.hasPreviewFrame ? "—" : !panel.gpuTexture ? qsTr("CPU · 图像转换")
+                           : Qt.platform.os === "osx" ? qsTr("GPU · Metal 纹理") : qsTr("GPU · D3D11 纹理")
                 }
                 Detail { name: qsTr("采集方式"); value: panel.capture }
                 Section { text: qsTr("被控端") }

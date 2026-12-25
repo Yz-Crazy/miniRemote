@@ -3,8 +3,11 @@
 #include <QMouseEvent>
 #include <QSGSimpleTextureNode>
 #include <QSGTexture>
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
 #include <QtQuick/qsgtexture_platform.h>
+#endif
+#ifdef Q_OS_MACOS
+#include "media/macos/MetalVideo.h"
 #endif
 #include <QQuickWindow>
 #include <limits>
@@ -230,6 +233,9 @@ namespace {
 // Destroy the scene graph wrapper before returning its surface to the decoder.
 struct PreviewNode final : QSGNode {
     remote::PreviewFrame frame;
+#ifdef Q_OS_MACOS
+    std::unique_ptr<remote::MetalVideo> metal;
+#endif
     std::unique_ptr<QSGTexture> texture;
     QSGSimpleTextureNode quad;
     quint64 revision = 0;
@@ -268,6 +274,18 @@ QSGNode *PreviewItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             auto *device = renderer->getResource(window(), QSGRendererInterface::DeviceResource);
             if (auto *image = frame_.native->texture(frame_.native->handle, device))
                 texture.reset(QNativeInterface::QSGD3D11Texture::fromNative(image, window(), frameSize()));
+        }
+#elif defined(Q_OS_MACOS)
+        auto *renderer = window()->rendererInterface();
+        if (frame_.native && frame_.native->texture && renderer->graphicsApi() == QSGRendererInterface::Metal) {
+            if (auto *queue = renderer->getResource(window(), QSGRendererInterface::CommandQueueResource)) {
+                if (!node->metal)
+                    node->metal = std::make_unique<remote::MetalVideo>(queue);
+                auto pixel = static_cast<CVPixelBufferRef>(frame_.native->texture(frame_.native->handle, nullptr));
+                const auto size = frameSize();
+                if (auto *image = node->metal->convert(pixel, size.width(), size.height()))
+                    texture.reset(QNativeInterface::QSGMetalTexture::fromNative((id<MTLTexture>)image, window(), size));
+            }
         }
 #endif
         node->gpu = bool(texture);

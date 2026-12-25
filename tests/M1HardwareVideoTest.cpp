@@ -154,6 +154,14 @@ int main()
         return 1;
     }
     qInfo() << "PASS: CUDA to D3D11 RGBA texture";
+#elif defined(__APPLE__)
+    auto *pixel = first.texture ? static_cast<CVPixelBufferRef>(first.texture(first.handle, nullptr)) : nullptr;
+    if (!pixel || CVPixelBufferGetWidth(pixel) != 320 || CVPixelBufferGetHeight(pixel) != 180 ||
+        CVPixelBufferGetPixelFormatType(pixel) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) {
+        qCritical() << "FAIL: borrowed VideoToolbox frame after resize and decoder shutdown";
+        return 1;
+    }
+    qInfo() << "PASS: retained VideoToolbox NV12 frame";
 #endif
     QSize original(320, 180);
     if (!first.read(lease.get(), &original, checkRed)) {

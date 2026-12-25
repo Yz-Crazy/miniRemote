@@ -2,6 +2,11 @@
 #include "TestPeer.h"
 #include "media/PreviewSource.h"
 #include "session/Session.h"
+#ifdef Q_OS_MACOS
+#include "media/HardwareVideo.h"
+#include "M1H264Sample.h"
+#include <atomic>
+#endif
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -30,6 +35,64 @@ private slots:
         qmlRegisterType<PreviewItem>("MiniRemote.Session", 1, 0, "PreviewItem");
         QQuickStyle::setStyle("Basic");
     }
+
+#ifdef Q_OS_MACOS
+    void metalPreview()
+    {
+        if (QGuiApplication::platformName() != "cocoa" || QQuickWindow::graphicsApi() != QSGRendererInterface::Metal)
+            QSKIP("requires a Cocoa window and the Qt Metal backend");
+        const auto &api = hardwareVideo();
+        std::unique_ptr<void, void (*)(void *)> decoder(api.openDecoder(), api.closeDecoder);
+        if (!decoder)
+            QSKIP("no VideoToolbox hardware decoder");
+        const auto key = test::redIdr320x180();
+        RemoteSurface surface;
+        QVERIFY(api.decode(decoder.get(), reinterpret_cast<const uint8_t *>(key.constData()), key.size(), &surface));
+        std::unique_ptr<void, void (*)(void *)> lease(surface.handle, surface.release);
+        QVERIFY(lease && surface.texture);
+        decoder.reset();
+
+        static std::atomic_int reads;
+        reads = 0;
+        const auto blue = [](void *, uint8_t *pixels) {
+            ++reads;
+            QImage(pixels, 320, 180, QImage::Format_RGB32).fill(Qt::blue);
+            return true;
+        };
+        const auto frame = [&](bool native) {
+            return PreviewFrame{{}, std::make_shared<RemoteFrame>(RemoteFrame{
+                320, 180, lease.get(), nullptr, blue, native ? surface.texture : nullptr})};
+        };
+
+        QQuickWindow window;
+        window.setColor(Qt::black);
+        window.resize(320, 180);
+        PreviewItem preview(window.contentItem());
+        preview.setSize(window.size());
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        preview.beginAttempt();
+        preview.setFrame(frame(true));
+        QTRY_VERIFY(preview.clickToFirstSwapMs() >= 0);
+        QVERIFY(preview.gpuTexture());
+        const auto red = window.grabWindow();
+        QVERIFY(!red.isNull());
+        for (const auto p : {red.rect().topLeft(), red.rect().center(), red.rect().bottomRight()}) {
+            const auto color = red.pixelColor(p);
+            QVERIFY(color.red() > 200 && color.green() < 40 && color.blue() < 40);
+        }
+        QCOMPARE(reads.load(), 0);
+        preview.setFrame(frame(false));
+        QTRY_VERIFY(!preview.gpuTexture());
+        QVERIFY(reads.load() > 0);
+        QCOMPARE(window.grabWindow().pixelColor(50, 50), QColor(Qt::blue));
+        preview.setFrame(frame(true));
+        QTRY_VERIFY(preview.gpuTexture());
+        preview.setFrame({});
+        QVERIFY(!preview.gpuTexture());
+        QCOMPARE(window.grabWindow().pixelColor(50, 50), QColor(Qt::black));
+    }
+#endif
 
     void hostPortSurvivesRestartAndDiscovery()
     {

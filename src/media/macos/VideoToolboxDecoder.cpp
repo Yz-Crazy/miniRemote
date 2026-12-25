@@ -80,7 +80,8 @@ void receive(void *, void *reference, OSStatus status, VTDecodeInfoFlags, CVImag
     const int height = int(CVPixelBufferGetHeight(image));
     if (validH264Size(width, height))
         output = {width, height, CVPixelBufferRetain(image),
-                  [](void *handle) { CVPixelBufferRelease(static_cast<CVPixelBufferRef>(handle)); }, readPixels};
+                  [](void *handle) { CVPixelBufferRelease(static_cast<CVPixelBufferRef>(handle)); }, readPixels,
+                  [](void *handle, void *) { return handle; }};
 }
 
 class Decoder {
@@ -151,16 +152,21 @@ private:
                                              &kCFTypeDictionaryValueCallBacks);
         const int pixelType = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
         const auto number = CFNumberCreate(nullptr, kCFNumberIntType, &pixelType);
-        const void *pixelKeys[]{kCVPixelBufferPixelFormatTypeKey};
-        const void *pixelValues[]{number};
-        const auto attributes = CFDictionaryCreate(nullptr, pixelKeys, pixelValues, 1, &kCFTypeDictionaryKeyCallBacks,
-                                                   &kCFTypeDictionaryValueCallBacks);
+        const void *pixelKeys[]{kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferMetalCompatibilityKey};
+        const void *pixelValues[]{number, kCFBooleanTrue};
         VTDecompressionOutputCallbackRecord callback{receive, nullptr};
-        const auto status = VTDecompressionSessionCreate(nullptr, format_, spec, attributes, &callback, &session_);
-        CFRelease(attributes);
+        // Keep hardware decode available when only the CPU can consume its output.
+        const auto create = [&](CFIndex count) {
+            const auto attributes = CFDictionaryCreate(nullptr, pixelKeys, pixelValues, count,
+                &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+            const auto status = VTDecompressionSessionCreate(nullptr, format_, spec, attributes, &callback, &session_);
+            CFRelease(attributes);
+            return status == noErr;
+        };
+        const bool created = create(2) || create(1);
         CFRelease(number);
         CFRelease(spec);
-        if (status != noErr) {
+        if (!created) {
             reset();
             return false;
         }
