@@ -97,6 +97,7 @@ def trace_rows(mode, session):
             if mode == "cpu":
                 sample.update(readback_us=4300)
         rows.append(sample)
+    rows.append(dict(common, event="video_end", monotonic_us=clock + 137_000_000, trigger="local_end"))
     rows.append({"exit_code": 0})
     return rows
 

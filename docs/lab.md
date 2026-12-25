@@ -21,6 +21,30 @@ $LASTEXITCODE
 
 脚本要求 10 个不同的会话尝试都同时有 `video_start` 和 `video_first_swap`。它按最近秩计算 `authorization_to_first_swap_ms` 的 p95，默认阈值为 2,000 ms。样本不足、缺首帧、重复事件或字段损坏时输出 `NOT_RUN` 并返回 2，10 次完整样本超出阈值时输出 `FAIL` 并返回 1，完整且过线时输出 `PASS` 并返回 0。该日志使用主控端时钟，不能替代两台物理设备同一采集时钟的正式 A9 首帧证据。
 
+### M1 30 分钟会话稳定性日志（A9 辅助诊断）
+
+用 Windows `full` 包中的 Python 3.9 以上脚本和同一构建的两端。主控、被控分别在包根目录启动记录。按 A9 场景，LAN 档要求 `direct_udp`，TURN 档要求 `relay`。共享系统声音保持开启，正常连接后连续运行至少 30 分钟。结束时先正常断开会话，再退出客户端。
+
+被控端：
+
+```powershell
+python scripts/compare-video-m1.py --record auto --out artifacts
+```
+
+主控端：
+
+```powershell
+python scripts/compare-video-m1.py --record viewer --out artifacts
+```
+
+把脚本打印出的 `host.jsonl`、`viewer.jsonl` 路径复制到任一端，LAN 游戏档示例：
+
+```powershell
+python scripts/check-stability-m1.py 'C:\runs\host.jsonl' 'C:\runs\viewer.jsonl' --route direct_udp
+```
+
+TURN 桌面档把 `--route` 改为 `relay`。汇总要求两端为同一构建、同一会话、同一连接尝试且声音已启用。被控端必须持续使用 `d3d11_nv12_nvenc`。主控端至少 30 分钟每个采样都有新接收帧和 Qt 换帧，默认采样间隔上限 2.5 秒，路径必须保持符合本轮要求。提前结束、零帧区间、遥测断档、路径变化或进程异常返回 `FAIL`。缺日志、少于 30 分钟或两端标识不一致返回 `NOT_RUN`。成功时 `stability_status=PASS`，但整体 `A9=NOT_RUN`，因为日志采样不能证明屏幕没有持续卡死。仍须保留两端原始日志、环境、路径证据和拍屏录像，用录像补足物理冻结检查。
+
 在主控端主窗口点「首帧记录」查看本次运行最近 10 次已有结果的尝试。新一轮开始前及更换设备、画面来源或网络后先清空。每轮结束点「复制 JSON」，保存为该轮的 `first-swap.json`。复制内容不含设备 ID、验证码、地址或指纹，退出程序后不再保留内存记录。
 
 - `click_to_first_swap_ms` 按时间从早到晚排列。出画时即记录一次；验证失败、取消或出画前断开记为 `null` 并累加 `no_frame_count`。等待中的连接不计入。

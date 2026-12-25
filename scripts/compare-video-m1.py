@@ -78,7 +78,7 @@ def read_trace(path, mode):
     for row in samples:
         if "capture_path" in row:
             continue
-        if row.get("event") == "video_first_swap":
+        if row.get("event") in ("video_first_swap", "video_end"):
             continue
         stamp = row.get("monotonic_us")
         if (row.get("event") != "video_sample" or row.get("role") != role

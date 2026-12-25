@@ -901,6 +901,8 @@ void Session::tracePresentation(double fps, double swapMs, bool gpuTexture) cons
     add("decodeMs", "decode_ms");
     add("sinkWaitMs", "sink_wait_ms");
     add("sinkReplaced", "sink_replaced");
+    if (liveStats_.value("route").isValid())
+        fields.insert("route", liveStats_.value("route").toString());
     traceVideo("video_sample", fields);
 }
 
@@ -1619,6 +1621,8 @@ void Session::refreshHeartbeat()
 void Session::finish(const QString &status, const QString &peerMessage, const char *trigger, QDeadlineTimer started)
 {
     const bool released = stopInput(trigger, started);
+    if (videoReady_ && videoTrace_)
+        traceVideo("video_end", {{"trigger", QString::fromLatin1(trigger)}});
     desktopFrameSent_ = false;
     waitingForEncoder_ = false;
     if (!listening() || !released) {
