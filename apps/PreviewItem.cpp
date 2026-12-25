@@ -5,7 +5,6 @@
 #include <QSGTexture>
 #ifdef Q_OS_WIN
 #include <QtQuick/qsgtexture_platform.h>
-#include <d3d11.h>
 #endif
 #include <QQuickWindow>
 #include <limits>
@@ -221,8 +220,8 @@ void PreviewItem::mouseUngrabEvent()
 void PreviewItem::wheelEvent(QWheelEvent *event)
 {
     const int delta = event->angleDelta().y();
-    event->setAccepted(delta && delta >= std::numeric_limits<qint16>::min() &&
-                       delta <= std::numeric_limits<qint16>::max() &&
+    event->setAccepted(delta && delta >= (std::numeric_limits<qint16>::min)() &&
+                       delta <= (std::numeric_limits<qint16>::max)() &&
                        forwardMouse(event->position(), InputEvent::Wheel, qint16(delta)));
 }
 
@@ -267,7 +266,7 @@ QSGNode *PreviewItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         auto *renderer = window()->rendererInterface();
         if (frame_.native && frame_.native->texture && renderer->graphicsApi() == QSGRendererInterface::Direct3D11) {
             auto *device = renderer->getResource(window(), QSGRendererInterface::DeviceResource);
-            if (auto *image = static_cast<ID3D11Texture2D *>(frame_.native->texture(frame_.native->handle, device)))
+            if (auto *image = frame_.native->texture(frame_.native->handle, device))
                 texture.reset(QNativeInterface::QSGD3D11Texture::fromNative(image, window(), frameSize()));
         }
 #endif
