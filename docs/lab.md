@@ -54,6 +54,36 @@ python scripts/compare-video-m1.py --compare cpu-host.jsonl cpu-viewer.jsonl aut
 - 两端分别从首次高清档采样开始预热 10 秒，统计后续 120 秒内报告的读数。两端按会话和尝试 ID 匹配。缺路径证据、自动轮回退 CPU、重复连接、版本或声音不一致、切离高清档、非 1920×1080 GPU 呈现、采样中断超过 2 秒等情况退出码为 2，保留原记录排查。此处只判断诊断数据是否适合对照。
 - 成功时打印 GPU 轮减去 CPU 轮的均值差，保存 `metrics.json`。两轮均保留各项读数的样本数、均值和 p95，替换计数另列总数。缺失字段不按零计算。被控端采集耗时以微秒计，主控端耗时以毫秒计。各项为约每秒报告值的统计，p95 反映这些报告值的分布。Qt 换帧和分段耗时不能证明物理呈现帧率及输入反馈延迟。A2 仍记 `NOT_RUN`，按设计稿另做三轮唯一源帧和物理反馈测量。
 
+#### A2 双机拍屏测量
+
+在两台 Windows 参考机上使用同一新版 `full` 包，按 A1 从主窗口连接真实主屏。两端均按设计稿记录设备、驱动、刷新率、LAN 路径和空载 RTT。以下采用同一台恒定帧率高速相机拍摄输入触发 LED 和主控端屏幕。LED 在主控发出空格键按下事件时同步点亮。普通键盘背光或软件指示灯无法提供这个时间基准。
+
+1. 每轮用上表的 `--record auto` 和 `--record viewer` 启动两端。选高清 1080p60，确认 H.264 硬编硬解、GPU 纹理呈现和键盘转发均已开启。关闭遮挡画面的面板，鼠标移出标记区。被控端在包根目录另开 PowerShell，运行下方夹具。它在主屏全屏运行 150 秒，按 120 fps 生成源帧号，保持 1080p60 传输档位不变。请等它正常退出后再断开并退出客户端。提前按 Esc 会取消本轮。
+2. 相机以至少 240 fps 拍摄，保留原片。选取主控首次完整显示夹具标记的相机帧为零点。前 10 秒预热，之后 120 秒操作，最后再保留 1 秒检查末次反馈。预热和尾段不触发新输入。采样段内从第 11 秒开始每 1.1 秒短按一次空格并松开，共 105 次。相邻触发须间隔超过 1 秒，避免反馈窗口重叠。保持夹具在被控端前台，主控焦点在会话窗口。每次按下会让最左两格黑白互换，长按自动重复不计。
+3. 将本轮原始拍屏、`fixture.json`、`host.jsonl` 和 `viewer.jsonl` 归档到同一轮目录。按下面示例从同一原片提取两路灰度样本。把 `$first`、`$fps`、两处裁剪坐标换成现场值。屏幕裁剪区从左侧反馈对起，覆盖其后完整的 36 格帧号，取标记条中心窄行。LED 区只取灯芯。固定曝光与机位，不补帧、不删帧、不按慢动作播放速率换算。
+
+```powershell
+# 被控端
+.\bin\remote-m0-texture-probe.exe --a2 | Set-Content -Encoding utf8 fixture.json
+if ($LASTEXITCODE -ne 0) { throw 'Fixture failed' }
+
+# 分析机，在各轮目录执行。裁剪参数顺序为宽、高、左、上
+$first = 0
+$fps = 240
+$trim = "trim=start_frame=${first}:end_frame=$($first+131*$fps)"
+ffmpeg -v error -i camera.mp4 -vf "$trim,crop=1824:16:0:532,scale=38:1:flags=area,format=gray" -fps_mode passthrough -f rawvideo screen.gray
+if ($LASTEXITCODE -ne 0) { throw 'Screen extraction failed' }
+ffmpeg -v error -i camera.mp4 -vf "$trim,crop=8:8:1880:532,scale=1:1:flags=area,format=gray" -fps_mode passthrough -f rawvideo led.gray
+if ($LASTEXITCODE -ne 0) { throw 'LED extraction failed' }
+
+# 包根目录，三个目录各对应一次独立连接
+python scripts/compare-video-m1.py --camera round1 round2 round3 --capture-fps 240
+```
+
+另测 CPU 对照时，用 `--record cpu` 启动被控端，汇总三轮时加 `--cpu`。保持同一组设备和场景。脚本检查每轮两端日志、采集路径、源端换帧记录和相机帧号，按相机时钟统计首次出现的唯一帧和 LED 上升沿至反馈翻转的间隔。亮度按 8 位灰度计，LED 熄灭 ≤64、点亮 ≥192，互补格灰度差至少 64。帧号倒退、标记模糊或样本不全时保留原片核查。不要删去卡顿片段。相机时间分辨率为 `1000 / fps` 毫秒。
+
+`metrics.json` 保留三轮逐帧索引、触发与反馈配对及最近秩分位数。每轮要求实际显示 ≥57 fps、帧间隔 p95 ≤25 ms、输入反馈 p50 ≤45 ms 且 p95 ≤75 ms，至少 100 次可识别反馈，超过 1 秒或无反馈的事件必须为零。退出码 0 表示三轮拍屏指标通过，1 表示有实测不达标，2 表示证据不足或无法配对。请同时核对原片与日志确实来自同一轮。脚本不自动核验原片来源、物理环境、A1 拓扑或 CPU/GPU 负载，这些证据仍需单独归档。
+
 **仅检查 Windows 发送端 GPU 纹理路径**
 
 在被控端的 `bin` 目录打开新的 PowerShell 窗口。以下命令每次启动正常界面。第一轮按正常流程开启协助、验证连接、测试并退出被控端，再运行第二轮。关闭该 PowerShell 窗口即可清除本次测试的环境变量。

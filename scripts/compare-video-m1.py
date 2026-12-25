@@ -1,4 +1,4 @@
-"""Record or compare M1 Windows full diagnostics. No physical A2 verdict."""
+"""Record Windows M1 diagnostics, compare stages or measure three A2 camera runs."""
 import argparse
 import datetime
 import json
@@ -140,25 +140,79 @@ def compare(files):
             "gpu_minus_cpu_mean": delta}
 
 
+def camera_rounds(directories, fps, mode):
+    from m1_camera import LIMITS, SECONDS, WARMUP, analyze_round
+
+    if len(directories) != 3:
+        raise ValueError("Expected three camera rounds")
+    rounds = []
+    sessions, sources = set(), set()
+    for directory in directories:
+        host = read_trace(directory / "host.jsonl", mode)
+        viewer = read_trace(directory / "viewer.jsonl", "viewer")
+        if any(host[key] != viewer[key] for key in ("session_id", "attempt_id", "build_id", "audio")):
+            raise ValueError(f"{directory}: mismatched host and viewer recordings")
+        if rounds and any(host[key] != rounds[0]["host"][key] for key in ("build_id", "audio")):
+            raise ValueError("Use the same build and audio setting in all three rounds")
+        if host["session_id"] in sessions:
+            raise ValueError("Expected three distinct sessions")
+        sessions.add(host["session_id"])
+        try:
+            source = (directory / "screen.gray").read_bytes()
+            if source in sources:
+                raise ValueError("Repeated camera recording")
+            sources.add(source)
+            result = analyze_round(directory, fps, source)
+        except (ValueError, OSError) as error:
+            result = {"camera_status": "NOT_RUN", "reason": str(error)}
+        rounds.append({"host": host, "viewer": viewer, **result})
+    statuses = [row["camera_status"] for row in rounds]
+    status = "FAIL" if "FAIL" in statuses else "NOT_RUN" if "NOT_RUN" in statuses else "PASS"
+    return {"case": "m1_a2_camera", "camera_status": status, "mode": mode, "limits": LIMITS,
+            "warmup_s": WARMUP, "window_s": SECONDS, "rounds": rounds}
+
+
+def save_metrics(root, name, build, metrics):
+    run_id = datetime.datetime.now().strftime(name + "-%Y%m%d-%H%M%S-%f")
+    directory = root / build / run_id
+    directory.mkdir(parents=True)
+    path = directory / "metrics.json"
+    path.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
+    print(path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--record", choices=("cpu", "auto", "viewer"), help="launch one installed Windows client")
     action.add_argument("--compare", nargs=4, type=Path, metavar=("CPU_HOST", "CPU_VIEWER", "AUTO_HOST", "AUTO_VIEWER"))
+    action.add_argument("--camera", nargs=3, type=Path, metavar=("ROUND1", "ROUND2", "ROUND3"))
+    parser.add_argument("--capture-fps", type=int, help="actual camera rate for --camera, at least 240")
+    parser.add_argument("--cpu", action="store_true", help="measure three CPU baseline rounds with --camera")
     parser.add_argument("--out", type=Path, default=Path("artifacts"))
     args = parser.parse_args()
+    if not args.camera and (args.cpu or args.capture_fps is not None):
+        parser.error("--cpu and --capture-fps require --camera")
+    if args.camera and (args.capture_fps is None or args.capture_fps < 240):
+        parser.error("--camera requires --capture-fps of at least 240")
     try:
         if args.record:
             if sys.platform != "win32":
                 parser.error("Record on Windows using the installed full package.")
             record(args.record, args.out)
+        elif args.camera:
+            metrics = camera_rounds(args.camera, args.capture_fps, "cpu" if args.cpu else "auto")
+            save_metrics(args.out, "a2-camera", metrics["rounds"][0]["host"]["build_id"], metrics)
+            for index, row in enumerate(metrics["rounds"], 1):
+                if "reason" in row:
+                    print("Round", index, row["camera_status"], row["reason"])
+                    continue
+                print("Round", index, row["camera_status"], {k: row[k] for k in
+                      ("display_fps", "interval_p95_ms", "input_p50_ms", "input_p95_ms", "feedback_count", "failures")})
+            return {"PASS": 0, "FAIL": 1, "NOT_RUN": 2}[metrics["camera_status"]]
         else:
             metrics = compare(args.compare)
-            run_id = datetime.datetime.now().strftime("video-compare-%Y%m%d-%H%M%S-%f")
-            directory = args.out / metrics["cpu"]["host"]["build_id"] / run_id
-            directory.mkdir(parents=True)
-            (directory / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
-            print(directory / "metrics.json")
+            save_metrics(args.out, "video-compare", metrics["cpu"]["host"]["build_id"], metrics)
             print("GPU minus CPU (means of interval readings, not end-to-end)")
             for name, delta in metrics["gpu_minus_cpu_mean"].items():
                 print(f"{name:24} {delta:+.3f}")
@@ -167,4 +221,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

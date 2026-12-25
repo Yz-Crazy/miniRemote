@@ -16,6 +16,9 @@ def check_stage(stage, variant):
     programs = [("remote-host", "--smoke-test"), ("remote-viewer", "--smoke-test"),
                 ("remote-m1-audio-probe", "--help")]
     if variant == "full":
+        for module in ("m0_markers.py", "m1_camera.py"):
+            if not (stage.parent / "scripts" / module).is_file():
+                raise FileNotFoundError(module)
         programs.extend([("remote-m0-h264-probe",), ("remote-m0-h264-rtp-probe", "--self-test"),
                          ("remote-m0-dxgi-probe", "--help"), ("m1-h264-tests", "--help")])
         for script in ("run-video-m1.py", "compare-video-m1.py"):

@@ -72,6 +72,31 @@ class VideoChecks(unittest.TestCase):
             self.assertFalse(report["commands"])
 
 
+def trace_rows(mode, session):
+    viewer = mode == "viewer"
+    common = {"session_id": session, "attempt_id": "try" + session, "run_id": mode + session,
+              "role": "viewer" if viewer else "host"}
+    clock = (10000 if viewer else 100) * 1000000
+    rows = [{"build_id": "a" * 40, "mode": mode},
+            dict(common, event="video_start", hardware_h264=True, audio=False,
+                 loopback=False, monotonic_us=clock)]
+    if not viewer:
+        rows.append({"capture_path": diagnostics.CPU if mode == "cpu" else diagnostics.GPU})
+    for second in range(136):
+        sample = dict(common, event="video_sample", quality_index=0 if second < 2 else 2,
+                      monotonic_us=clock + (second + 1) * 1000000)
+        if viewer:
+            sample.update(width=1920, height=1080, gpu_texture=True, qt_fps=59, receive_fps=60,
+                          swap_ms=5, decode_ms=2, sink_replaced=0)
+        else:
+            sample.update(queue_us=second, encode_us=1200, submit_us=300 if mode == "auto" else 500, replaced=1)
+            if mode == "cpu":
+                sample.update(readback_us=4300)
+        rows.append(sample)
+    rows.append({"exit_code": 0})
+    return rows
+
+
 class VideoComparison(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -79,28 +104,7 @@ class VideoComparison(unittest.TestCase):
         self.root = Path(directory.name)
         self.files = [self.root / f"{index}.jsonl" for index in range(4)]
         for index, mode in enumerate(("cpu", "viewer", "auto", "viewer")):
-            viewer = mode == "viewer"
-            session = str(index // 2)
-            common = {"session_id": session, "attempt_id": "try" + session, "run_id": str(index),
-                      "role": "viewer" if viewer else "host"}
-            clock = (10000 if viewer else 100) * 1000000
-            rows = [{"build_id": "a" * 40, "mode": mode},
-                    dict(common, event="video_start", hardware_h264=True, audio=False,
-                         loopback=False, monotonic_us=clock)]
-            if not viewer:
-                rows.append({"capture_path": diagnostics.CPU if mode == "cpu" else diagnostics.GPU})
-            for second in range(136):
-                sample = dict(common, event="video_sample", quality_index=0 if second < 2 else 2,
-                              monotonic_us=clock + (second + 1) * 1000000)
-                if viewer:
-                    sample.update(width=1920, height=1080, gpu_texture=True, qt_fps=59, receive_fps=60,
-                                  swap_ms=5, decode_ms=2, sink_replaced=0)
-                else:
-                    sample.update(queue_us=second, encode_us=1200, submit_us=500-index*100, replaced=1)
-                    if mode == "cpu":
-                        sample.update(readback_us=4300)
-                rows.append(sample)
-            rows.append({"exit_code": 0})
+            rows = trace_rows(mode, str(index // 2))
             self.write(index, rows)
 
     def write(self, index, rows):

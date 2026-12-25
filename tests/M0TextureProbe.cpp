@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
@@ -85,6 +86,8 @@ struct Measurement {
     LiveFrames *live = nullptr;
     QProcess *peer = nullptr;
     bool initialized = false;
+    bool a2 = false;
+    bool feedback = false;
     QJsonArray decodeStarts;
     QJsonArray transfers;
     QJsonArray submittedFrames;
@@ -228,7 +231,7 @@ public:
             }
         } else
 #endif
-            drawSynthetic(texture, frameId);
+            drawSynthetic(texture, frameId, sample.a2, sample.feedback);
         if (sequence.currentTexture >= 0)
             context->End(textures[sequence.currentTexture].finished.Get());
         quad.setTexture(texture.wrapper.get());
@@ -238,7 +241,7 @@ public:
     }
 
 private:
-    void drawSynthetic(Texture &texture, int frameId)
+    void drawSynthetic(Texture &texture, int frameId, bool a2, bool feedback)
     {
         const float background[]{0.02f, 0.06f, 0.12f, 1.f};
         const float accent[]{0.05f, 0.72f, 0.92f, 1.f};
@@ -249,6 +252,13 @@ private:
         const D3D11_RECT bar{left, 0, left + 96, fixtureSize.height()};
         context->ClearView(texture.target.Get(), accent, &bar, 1);
         const int cellWidth = fixtureSize.width() / (markerCells + 4);
+        if (a2) {
+            // Same scan line as the ID, two complementary cells at the left.
+            const D3D11_RECT first{0, 444, cellWidth, 636};
+            const D3D11_RECT second{cellWidth, 444, 2 * cellWidth, 636};
+            context->ClearView(texture.target.Get(), feedback ? white : black, &first, 1);
+            context->ClearView(texture.target.Get(), feedback ? black : white, &second, 1);
+        }
         for (int cell = 0; cell < markerCells; ++cell) {
             const int start = (cell + 2) * cellWidth;
             const D3D11_RECT rect{start, 444, start + cellWidth, 636};
@@ -269,6 +279,22 @@ public:
     Fixture(QQuickItem *parent, Measurement &measurement) : QQuickItem(parent), sample(measurement)
     {
         setFlag(ItemHasContents);
+        if (sample.a2)
+            forceActiveFocus();
+    }
+
+    void keyPressEvent(QKeyEvent *event) override
+    {
+        if (!sample.a2 || event->key() != Qt::Key_Space) {
+            QQuickItem::keyPressEvent(event);
+            return;
+        }
+        if (!event->isAutoRepeat()) {
+            // updatePaintNode reads the flag during Qt Quick's synchronized phase.
+            sample.feedback = !sample.feedback;
+            update();
+        }
+        event->accept();
     }
 
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *) override
@@ -339,6 +365,8 @@ int main(int argc, char **argv)
     const auto help = parser.addHelpOption();
     const QCommandLineOption duration("seconds", "Sample for 1 to 120 seconds.", "seconds", "10");
     parser.addOption(duration);
+    const QCommandLineOption a2("a2", "Run a 150 s desktop fixture. Space toggles the feedback cells.");
+    parser.addOption(a2);
 #ifdef MINIREMOTE_NVDEC
     const QCommandLineOption input("h264", "Replay 120 High 5.1 Annex B frames with NVDEC.", "file");
     parser.addOption(input);
@@ -390,12 +418,17 @@ int main(int argc, char **argv)
 #else
     constexpr bool replay = false;
 #endif
+    const bool desktop = parser.isSet(a2);
+    if (desktop && (replay || parser.isSet(duration))) {
+        std::fputs("--a2 requires the default synthetic source and duration\n", stderr);
+        return 2;
+    }
     if (replay && parser.isSet(duration)) {
         std::fputs("Replay uses exactly 120 source frames; omit --seconds\n", stderr);
         return 2;
     }
-    const int seconds = replay ? replayFrameCount / fps : parser.value(duration).toInt();
-    if (seconds < 1 || seconds > 120 || !parser.positionalArguments().isEmpty()) {
+    const int seconds = desktop ? 150 : replay ? replayFrameCount / fps : parser.value(duration).toInt();
+    if (seconds < 1 || (!desktop && seconds > 120) || !parser.positionalArguments().isEmpty()) {
         std::fputs("Expected --seconds 1..120\n", stderr);
         return 2;
     }
@@ -403,6 +436,7 @@ int main(int argc, char **argv)
     LARGE_INTEGER frequency;
     QueryPerformanceFrequency(&frequency);
     Measurement sample{TextureSequence(frequency.QuadPart, seconds, fps), size};
+    sample.a2 = desktop;
 #ifdef MINIREMOTE_NVDEC
     LiveFrames incoming;
     QProcess peer;
@@ -455,7 +489,10 @@ int main(int argc, char **argv)
                        {"qpc_frequency", qint64(frequency.QuadPart)}, {"display_fps_status", "NOT_RUN"}};
     {
         QQuickWindow window;
-        window.setTitle("miniRemote M0 D3D11 texture probe — Esc to stop");
+        if (desktop)
+            report.insert("case", "m1_a2_fixture");
+        window.setTitle(desktop ? "miniRemote A2 — Space toggles feedback, Esc cancels"
+                                : "miniRemote M0 D3D11 texture probe — Esc to stop");
         auto *fixture = new Fixture(window.contentItem(), sample);
         const auto resize = [fixture, &window] { fixture->setSize(window.contentItem()->size()); };
         QObject::connect(window.contentItem(), &QQuickItem::widthChanged, fixture, resize);
