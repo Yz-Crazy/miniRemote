@@ -43,12 +43,14 @@ ApplicationWindow {
         target: remoteWindow.session
         function onStatsChanged() {
             sessionInfo.presentationFps = preview.samplePresentationFps()
+            sessionInfo.swapDelayMs = preview.sampleSwapDelayMs()
         }
         function onChanged() {
             if (remoteWindow.session.state === Session.Idle) {
                 qualityMenu.close()
                 sessionInfo.close()
                 sessionInfo.presentationFps = -1
+                sessionInfo.swapDelayMs = -1
                 remoteWindow.finishAttempt(-1)
                 preview.resetAttempt()
             }

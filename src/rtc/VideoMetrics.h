@@ -29,10 +29,20 @@ inline QVariantMap videoMetrics(const RemoteVideoStats &previous, const RemoteVi
         return metrics;
     if (previous.videoPayloadBytes >= 0 && current.videoPayloadBytes >= previous.videoPayloadBytes)
         metrics.insert("videoMbps", 8.0 * (current.videoPayloadBytes - previous.videoPayloadBytes) / intervalUs);
-    if (previous.framesDecoded >= 0 && current.framesDecoded > previous.framesDecoded &&
-        previous.processingMs >= 0 && current.processingMs >= previous.processingMs)
-        metrics.insert("frameMs", (current.processingMs - previous.processingMs) /
-                                  (current.framesDecoded - previous.framesDecoded));
+    const auto average = [&](const char *name, int64_t before, int64_t after, double startMs, double endMs) {
+        if (before >= 0 && after > before && startMs >= 0 && endMs >= startMs && qIsFinite(endMs))
+            metrics.insert(name, (endMs - startMs) / (after - before));
+    };
+    average("encodeMs", previous.framesEncoded, current.framesEncoded, previous.encodeMs, current.encodeMs);
+    average("encoderWaitMs", previous.encoderInputs, current.encoderInputs, previous.encoderWaitMs, current.encoderWaitMs);
+    average("sinkWaitMs", previous.framesTaken, current.framesTaken, previous.sinkWaitMs, current.sinkWaitMs);
+    if (previous.sinkReplaced >= 0 && current.sinkReplaced >= previous.sinkReplaced &&
+        (current.framesTaken > previous.framesTaken || current.sinkReplaced > previous.sinkReplaced))
+        metrics.insert("sinkReplaced", qint64(current.sinkReplaced - previous.sinkReplaced));
+    average("sendDelayMs", previous.packetsSent, current.packetsSent, previous.sendDelayMs, current.sendDelayMs);
+    average("jitterBufferMs", previous.jitterFrames, current.jitterFrames, previous.jitterBufferMs, current.jitterBufferMs);
+    average("decodeMs", previous.framesDecoded, current.framesDecoded, previous.decodeMs, current.decodeMs);
+    average("frameMs", previous.framesDecoded, current.framesDecoded, previous.processingMs, current.processingMs);
     if (previous.packetsReceived >= 0 && current.packetsReceived >= previous.packetsReceived) {
         const auto received = current.packetsReceived - previous.packetsReceived;
         const auto lost = std::max<int64_t>(0, current.packetsLost - previous.packetsLost);

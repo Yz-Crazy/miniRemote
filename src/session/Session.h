@@ -3,6 +3,7 @@
 #include "Identity.h"
 #include "input/DesktopKeyboard.h"
 #include "input/DesktopMouse.h"
+#include "media/CaptureTiming.h"
 #include "rtc/VideoPeer.h"
 #include "signaling/Protocol.h"
 
@@ -112,7 +113,7 @@ public:
     bool usesVideo() const { return videoFactory_.capabilities && videoFactory_.create; }
     const VideoQuality &videoQuality() const { return VideoQualities[qualityIndex_]; }
     Q_INVOKABLE bool requestQuality(int index);
-    void submitVideo(const QImage &image);
+    void submitVideo(const QImage &image, const CaptureTiming &timing);
     void captureFailed(const QString &reason);
 
     bool startListening(int port);
@@ -203,6 +204,22 @@ private:
     QTimer statsTimer_;
     QElapsedTimer statsClock_;
     RemoteVideoStats previousStats_;
+    struct StageTime {
+        qint64 totalUs = 0;
+        int samples = 0;
+        void add(qint64 us)
+        {
+            if (us >= 0) {
+                totalUs += us;
+                ++samples;
+            }
+        }
+    };
+    struct {
+        StageTime acquire, readback, queue, submit;
+        int replaced = 0;
+    } captureStats_;
+    QJsonObject hostTiming_;
     int receivedFrames_ = 0;
     qint64 jpegBytes_ = 0;
     qint64 jpegDecodeNs_ = 0;

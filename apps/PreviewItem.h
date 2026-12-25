@@ -27,6 +27,7 @@ public:
     Q_INVOKABLE void beginAttempt();
     Q_INVOKABLE void resetAttempt();
     Q_INVOKABLE double samplePresentationFps();
+    Q_INVOKABLE double sampleSwapDelayMs();
     void setFrame(const remote::PreviewFrame &frame);
     remote::Session *mouseSession() const { return mouseSession_; }
     void setMouseSession(remote::Session *session);
@@ -68,6 +69,9 @@ private:
     bool gpuTexture_ = false;
     QElapsedTimer clickTimer_;
     QElapsedTimer presentationClock_;
+    QElapsedTimer frameClock_;
+    qint64 swapDelayNs_ = 0;
+    int swapSamples_ = 0;
     quint64 revision_ = 0;
     quint64 lastPainted_ = 0;
     int presentedFrames_ = 0;

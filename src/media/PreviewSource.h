@@ -1,5 +1,6 @@
 #pragma once
 
+#include "CaptureTiming.h"
 #include "VideoQuality.h"
 
 #include <QChronoTimer>
@@ -17,7 +18,7 @@ public:
     using Capture = std::function<QImage()>;
     using Ready = std::function<void()>;
     struct Stream {
-        std::function<QImage(QString &error, const VideoQuality &quality)> take;
+        std::function<QImage(QString &error, const VideoQuality &quality, CaptureTiming &timing)> take;
         // Self-paced sources notify Ready and receive quality changes immediately.
         std::function<void(const VideoQuality &)> setQuality;
     };

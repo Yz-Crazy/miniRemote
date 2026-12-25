@@ -146,6 +146,8 @@ Session::Session(Role role, const QString &directory, QObject *parent, int refre
         auto message = transcript_.message("heartbeat");
         if (role_ == Host && videoReady_ && videoKbps_ >= 0)
             message.insert("video_kbps", videoKbps_);
+        if (role_ == Host && videoReady_ && !hostTiming_.isEmpty())
+            message.insert("video_timing_v1", hostTiming_);
         if (!send(message))
             finish(tr("无法发送连接心跳。"));
     });
@@ -748,8 +750,10 @@ void Session::receive(const QString &text)
         finish(tr("两端没有共同可用的视频编解码器。"));
     } else if (state_ == Connected && type == "heartbeat" && !heartbeatDeadline_.hasExpired()) {
         refreshHeartbeat();
-        if (role_ == Viewer && videoReady_)
+        if (role_ == Viewer && videoReady_) {
             videoKbps_ = message.value("video_kbps").toInt(-1);
+            hostTiming_ = message.value("video_timing_v1").toObject();
+        }
     } else if (videoReady_ && state_ == Connected && !heartbeatDeadline_.hasExpired() &&
                type == (role_ == Host ? "video_quality" : "video_quality_ack")) {
         if (!receiveQuality(message))
@@ -867,8 +871,41 @@ void Session::sampleStats()
         if (role_ == Host) {
             const auto rate = metrics.value("videoMbps", -1).toDouble();
             videoKbps_ = rate >= 0 && rate <= 1000 ? qRound(rate * 1000) : -1;
+            hostTiming_ = {};
+            const auto add = [this](const char *key, const StageTime &stage) {
+                if (stage.samples)
+                    hostTiming_.insert(key, qRound(double(stage.totalUs) / stage.samples));
+            };
+            add("acquire_us", captureStats_.acquire);
+            add("readback_us", captureStats_.readback);
+            add("queue_us", captureStats_.queue);
+            add("submit_us", captureStats_.submit);
+            if (captureStats_.queue.samples)
+                hostTiming_.insert("replaced", captureStats_.replaced);
+            captureStats_ = {};
+            if (metrics.contains("encoderWaitMs"))
+                hostTiming_.insert("encoder_wait_us", qRound64(metrics.value("encoderWaitMs").toDouble() * 1000));
+            if (metrics.contains("encodeMs"))
+                hostTiming_.insert("encode_us", qRound(metrics.value("encodeMs").toDouble() * 1000));
+            if (metrics.contains("sendDelayMs"))
+                hostTiming_.insert("send_delay_us", qRound(metrics.value("sendDelayMs").toDouble() * 1000));
             return;
         }
+        const auto read = [&](const char *key, const char *name) {
+            const auto us = hostTiming_.value(key).toInt(-1);
+            if (us >= 0 && us <= HeartbeatTimeoutMs * 1000)
+                metrics.insert(name, us / 1000.0);
+        };
+        read("acquire_us", "acquireMs");
+        read("readback_us", "readbackMs");
+        read("queue_us", "captureQueueMs");
+        read("submit_us", "submitMs");
+        read("encoder_wait_us", "encoderWaitMs");
+        read("encode_us", "encodeMs");
+        read("send_delay_us", "sendDelayMs");
+        const auto replaced = hostTiming_.value("replaced").toInt(-1);
+        if (replaced >= 0 && replaced <= 10000)
+            metrics.insert("captureReplaced", replaced);
         if (videoKbps_ >= 0 && videoKbps_ <= 1'000'000)
             metrics.insert("videoMbps", videoKbps_ / 1000.0);
     } else {
@@ -1236,17 +1273,25 @@ void Session::receiveMedia()
     }
 }
 
-void Session::submitVideo(const QImage &image)
+void Session::submitVideo(const QImage &image, const CaptureTiming &timing)
 {
     if (!video_ || !canSendPreview() || image.isNull())
         return;
+    QElapsedTimer submit;
+    submit.start();
     const auto limit = videoQuality().limit;
     const auto frame = image.width() > limit.width() || image.height() > limit.height()
         ? image.scaled(limit, Qt::KeepAspectRatio, Qt::FastTransformation) : image;
     if (frame.isNull() || !video_->submit(frame))
         finish(tr("无法提交视频画面。"), "close");
-    else
+    else {
+        captureStats_.submit.add(submit.nsecsElapsed() / 1000);
+        captureStats_.acquire.add(timing.acquireUs);
+        captureStats_.readback.add(timing.readbackUs);
+        captureStats_.queue.add(timing.queueUs);
+        captureStats_.replaced += timing.replaced;
         desktopFrameSent_ = true;
+    }
 }
 
 void Session::captureFailed(const QString &reason)
@@ -1514,6 +1559,8 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     hostInfo_.clear();
     liveStats_.clear();
     previousStats_ = {};
+    captureStats_ = {};
+    hostTiming_ = {};
     receivedFrames_ = 0;
     jpegBytes_ = jpegDecodeNs_ = 0;
     pongMs_ = -1;

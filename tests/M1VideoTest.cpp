@@ -472,6 +472,18 @@ private slots:
         previous.packetsLost = 1;
         previous.framesDecoded = 10;
         previous.processingMs = 100;
+        previous.framesEncoded = 10;
+        previous.encodeMs = 12;
+        previous.packetsSent = 100;
+        previous.sendDelayMs = 15;
+        previous.jitterFrames = 5;
+        previous.jitterBufferMs = 50;
+        previous.decodeMs = 25;
+        previous.encoderInputs = 11;
+        previous.encoderWaitMs = 12;
+        previous.framesTaken = 9;
+        previous.sinkWaitMs = 18;
+        previous.sinkReplaced = 4;
         auto current = previous;
         current.timestampUs += 2'000'000;
         current.rttMs = 0;
@@ -482,6 +494,18 @@ private slots:
         current.packetsLost += 2;
         current.framesDecoded += 50;
         current.processingMs += 200;
+        current.framesEncoded += 40;
+        current.encodeMs += 60;
+        current.packetsSent += 200;
+        current.sendDelayMs += 50;
+        current.jitterFrames += 30;
+        current.jitterBufferMs += 90;
+        current.decodeMs += 25;
+        current.encoderInputs += 10;
+        current.encoderWaitMs += 15;
+        current.framesTaken += 12;
+        current.sinkWaitMs += 30;
+        current.sinkReplaced += 2;
         const auto metrics = videoMetrics(previous, current);
         QCOMPARE(metrics.value("route").toString(), QStringLiteral("direct_udp"));
         QVERIFY(metrics.contains("rttMs"));
@@ -492,6 +516,26 @@ private slots:
         QVERIFY(!videoMetrics(current, previous).contains("videoMbps"));
         QCOMPARE(metrics.value("lossPercent").toDouble(), 2.0);
         QCOMPARE(metrics.value("frameMs").toDouble(), 4.0);
+        QCOMPARE(metrics.value("encodeMs").toDouble(), 1.5);
+        QCOMPARE(metrics.value("sendDelayMs").toDouble(), 0.25);
+        QCOMPARE(metrics.value("jitterBufferMs").toDouble(), 3.0);
+        QCOMPARE(metrics.value("decodeMs").toDouble(), 0.5);
+        QCOMPARE(metrics.value("encoderWaitMs").toDouble(), 1.5);
+        QCOMPARE(metrics.value("sinkWaitMs").toDouble(), 2.5);
+        QCOMPARE(metrics.value("sinkReplaced").toInt(), 2);
+        auto reset = current;
+        reset.framesEncoded = previous.framesEncoded;
+        reset.sendDelayMs = 0;
+        reset.jitterFrames = -1;
+        reset.decodeMs = -1;
+        reset.encoderInputs = -1;
+        reset.framesTaken = previous.framesTaken;
+        reset.sinkReplaced = previous.sinkReplaced;
+        const auto missing = videoMetrics(previous, reset);
+        QVERIFY(!missing.contains("encodeMs") && !missing.contains("sendDelayMs"));
+        QVERIFY(!missing.contains("jitterBufferMs") && !missing.contains("decodeMs"));
+        QVERIFY(missing.contains("frameMs"));
+        QVERIFY(!missing.contains("encoderWaitMs") && !missing.contains("sinkWaitMs") && !missing.contains("sinkReplaced"));
         QVERIFY(!videoMetrics({}, current).contains("downMbps"));
         QVERIFY(!videoMetrics(current, current).contains("frameMs"));
         current.packetsLost = -1;
@@ -501,6 +545,8 @@ private slots:
         current.bytesReceived = 0;
         QVERIFY(!videoMetrics(previous, current).contains("downMbps"));
         ++current.videoSsrc;
+        QVERIFY(!videoMetrics(previous, current).contains("encodeMs"));
+        QVERIFY(!videoMetrics(previous, current).contains("decodeMs"));
         QVERIFY(!videoMetrics(previous, current).contains("videoMbps"));
         QVERIFY(!videoMetrics(previous, current).contains("frameMs"));
         ++current.pairChanges;
@@ -771,11 +817,17 @@ private slots:
                  hardware ? QStringLiteral("H.264") : QStringLiteral("VP8"));
         QCOMPARE(viewer.sessionInfo().value("hardwareVideo").toBool(), hardware);
         QTRY_VERIFY(viewer.liveStats().value("fps").toDouble() > 0);
+        QTRY_VERIFY(viewer.liveStats().contains("submitMs"));
+        QVERIFY(!viewer.liveStats().contains("acquireMs"));
 #ifdef MINIREMOTE_WEBRTC_VIDEO
         QTRY_COMPARE(viewer.liveStats().value("route").toString(), QStringLiteral("direct_udp"));
         QTRY_VERIFY(viewer.liveStats().value("downMbps").toDouble() > 0);
         QTRY_VERIFY(viewer.liveStats().contains("frameMs") && viewer.liveStats().contains("lossPercent"));
         QTRY_VERIFY(viewer.liveStats().value("videoMbps").toDouble() > 0);
+        QTRY_VERIFY(viewer.liveStats().contains("encodeMs") && viewer.liveStats().contains("decodeMs"));
+        QTRY_VERIFY(viewer.liveStats().contains("sinkWaitMs") && viewer.liveStats().contains("sinkReplaced"));
+        if (hardware)
+            QTRY_VERIFY(viewer.liveStats().contains("encoderWaitMs"));
 #else
         QVERIFY(!viewer.liveStats().contains("route"));
         QVERIFY(!viewer.liveStats().contains("lossPercent"));
@@ -1003,7 +1055,8 @@ private slots:
             ++opened;
             auto notify = std::make_shared<PreviewSource::Ready>(std::move(ready));
             producer = notify;
-            return {[&, notify](QString &error, const VideoQuality &) {
+            return {[&, notify](QString &error, const VideoQuality &, CaptureTiming &timing) {
+                        timing = {1500, 3200, 4500, 99};
                         ++reads;
                         if (failed)
                             error = "desktop_failed";
@@ -1034,6 +1087,14 @@ private slots:
         QVERIFY(viewer.requestQuality(2));
         QTRY_COMPARE(fps, 60);
         QCOMPARE(opened, 1);
+        QCOMPARE(reads, 1);
+        QTRY_VERIFY(viewer.liveStats().contains("captureQueueMs"));
+        QCOMPARE(viewer.liveStats().value("acquireMs").toDouble(), 1.5);
+        QCOMPARE(viewer.liveStats().value("readbackMs").toDouble(), 3.2);
+        QCOMPARE(viewer.liveStats().value("captureQueueMs").toDouble(), 4.5);
+        QCOMPARE(viewer.liveStats().value("captureReplaced").toInt(), 99);
+        QTRY_VERIFY(!viewer.liveStats().contains("captureQueueMs"));
+        QCOMPARE(viewer.state(), Session::Connected);
         QCOMPARE(reads, 1);
         failed = true;
         (*producer.lock())();
@@ -1102,7 +1163,7 @@ private slots:
         PreviewSource source(host, [&](PreviewSource::Ready) -> PreviewSource::Stream {
             auto generation = std::make_shared<int>(++opened);
             active = generation;
-            return {[&, generation](QString &error, const VideoQuality &) {
+            return {[&, generation](QString &error, const VideoQuality &, CaptureTiming &) {
                 ++reads;
                 if (fail) {
                     error = "capture_error";

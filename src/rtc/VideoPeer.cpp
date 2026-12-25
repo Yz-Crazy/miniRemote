@@ -64,7 +64,7 @@ public:
     std::optional<RemoteVideoStats> sampleStats() override
     {
         RemoteVideoStats sample;
-        if (!remoteVideoStatsV2(peer_, &sample))
+        if (!remoteVideoStatsV3(peer_, &sample))
             return {};
         return sample;
     }

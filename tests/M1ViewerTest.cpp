@@ -738,6 +738,7 @@ private slots:
                 QVERIFY(host.sessionInfo().isEmpty());
                 QTRY_VERIFY(viewer.liveStats().value("fps").toDouble() > 0);
                 QTRY_VERIFY(infoPanel->property("presentationFps").toDouble() > 0);
+                QTRY_VERIFY(infoPanel->property("swapDelayMs").toDouble() >= 0);
                 QCOMPARE(infoPanel->property("frameSize").toSize(), QSize(640, 360));
                 auto *quality = sessionWindow->findChild<QQuickItem *>("qualityButton");
                 QVERIFY(quality);
@@ -768,6 +769,7 @@ private slots:
             QVERIFY(viewer.sessionInfo().isEmpty());
             QCOMPARE(infoPanel->property("channel").toString(), QStringLiteral("—"));
             QVERIFY(viewer.liveStats().isEmpty());
+            QCOMPARE(infoPanel->property("swapDelayMs").toDouble(), -1.0);
             QVERIFY(preview->frame().isNull());
             QCOMPARE(preview->clickToFirstSwapMs(), -1);
             QCOMPARE(firstSwaps.count(), 2);

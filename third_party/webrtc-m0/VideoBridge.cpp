@@ -174,11 +174,20 @@ struct StatsCollector : webrtc::RTCStatsCollectorCallback {
             break;
         }
         for (const auto *stream : report->GetStatsOfType<webrtc::RTCOutboundRtpStreamStats>()) {
-            if (stream->kind != "video" || !stream->ssrc || !stream->bytes_sent ||
-                !stream->retransmitted_bytes_sent || *stream->retransmitted_bytes_sent > *stream->bytes_sent)
+            if (stream->kind != "video" || !stream->ssrc)
                 continue;
             sample.videoSsrc = *stream->ssrc;
-            sample.videoPayloadBytes = static_cast<int64_t>(*stream->bytes_sent - *stream->retransmitted_bytes_sent);
+            if (stream->bytes_sent && stream->retransmitted_bytes_sent &&
+                *stream->retransmitted_bytes_sent <= *stream->bytes_sent)
+                sample.videoPayloadBytes = static_cast<int64_t>(*stream->bytes_sent - *stream->retransmitted_bytes_sent);
+            if (stream->frames_encoded && stream->total_encode_time) {
+                sample.framesEncoded = *stream->frames_encoded;
+                sample.encodeMs = *stream->total_encode_time * 1000;
+            }
+            if (stream->packets_sent && stream->total_packet_send_delay) {
+                sample.packetsSent = static_cast<int64_t>(*stream->packets_sent);
+                sample.sendDelayMs = *stream->total_packet_send_delay * 1000;
+            }
             break;
         }
         for (const auto *stream : report->GetStatsOfType<webrtc::RTCInboundRtpStreamStats>()) {
@@ -189,9 +198,15 @@ struct StatsCollector : webrtc::RTCStatsCollectorCallback {
                 sample.packetsReceived = *stream->packets_received;
                 sample.packetsLost = *stream->packets_lost;
             }
-            if (stream->frames_decoded && stream->total_processing_delay) {
+            if (stream->frames_decoded)
                 sample.framesDecoded = *stream->frames_decoded;
+            if (stream->total_processing_delay)
                 sample.processingMs = *stream->total_processing_delay * 1000;
+            if (stream->total_decode_time)
+                sample.decodeMs = *stream->total_decode_time * 1000;
+            if (stream->jitter_buffer_emitted_count && stream->jitter_buffer_delay) {
+                sample.jitterFrames = static_cast<int64_t>(*stream->jitter_buffer_emitted_count);
+                sample.jitterBufferMs = *stream->jitter_buffer_delay * 1000;
             }
             break;
         }
@@ -211,6 +226,9 @@ public:
     {
         const std::lock_guard lock(mutex);
         const bool wasEmpty = !latest;
+        if (!wasEmpty)
+            ++replaced;
+        queuedUs = webrtc::TimeMicros();
         latest = frame.video_frame_buffer();
         if (wasEmpty && wakeup)
             wakeup(wakeupContext);
@@ -219,11 +237,27 @@ public:
     scoped_refptr<webrtc::VideoFrameBuffer> take()
     {
         const std::lock_guard lock(mutex);
+        if (latest) {
+            ++taken;
+            waitUs += webrtc::TimeMicros() - queuedUs;
+        }
         return std::move(latest);
+    }
+
+    void sampleTiming(RemoteVideoStats &sample)
+    {
+        const std::lock_guard lock(mutex);
+        sample.framesTaken = taken;
+        sample.sinkWaitMs = waitUs / 1000.0;
+        sample.sinkReplaced = replaced;
     }
 
 private:
     std::mutex mutex;
+    int64_t queuedUs = 0;
+    int64_t taken = 0;
+    int64_t waitUs = 0;
+    int64_t replaced = 0;
     RemoteVideoWakeup wakeup = nullptr;
     void *wakeupContext = nullptr;
     scoped_refptr<webrtc::VideoFrameBuffer> latest;
@@ -529,7 +563,7 @@ bool remoteVideoSetQuality(RemoteVideo *video, int fps, int maxBitrate)
     });
 }
 
-bool remoteVideoStatsV2(RemoteVideo *video, RemoteVideoStats *stats)
+bool remoteVideoStatsV3(RemoteVideo *video, RemoteVideoStats *stats)
 {
     return stats && video->ready && video->signaling->BlockingCall([&] {
         auto &collector = *video->stats;
@@ -538,9 +572,19 @@ bool remoteVideoStatsV2(RemoteVideo *video, RemoteVideoStats *stats)
             collector.pending = true;
             video->peer->GetStats(&collector);
         }
-        if (sample)
-            *stats = *sample;
-        return sample.has_value();
+        if (!sample)
+            return false;
+        *stats = *sample;
+        // These counters are sampled at read time, independently of the async RTC report.
+        if (!video->sending) {
+            video->sink.sampleTiming(*stats);
+        } else if (video->hardware) {
+            const auto &hardware = *video->hardware;
+            const std::lock_guard lock(video->hardware->timingMutex);
+            stats->encoderInputs = hardware.encoderInputs;
+            stats->encoderWaitMs = hardware.encoderWaitUs / 1000.0;
+        }
+        return true;
     });
 }
 

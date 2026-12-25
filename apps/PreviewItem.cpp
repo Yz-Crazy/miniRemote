@@ -37,6 +37,8 @@ void PreviewItem::resetAttempt()
     ++attempt_;
     clickTimer_.invalidate();
     presentationClock_.invalidate();
+    frameClock_.invalidate();
+    swapDelayNs_ = swapSamples_ = 0;
     presentedFrames_ = 0;
     lastPainted_ = 0;
     if (firstSwapMs_ >= 0) {
@@ -55,6 +57,14 @@ double PreviewItem::samplePresentationFps()
     return 1000.0 * count / elapsed;
 }
 
+double PreviewItem::sampleSwapDelayMs()
+{
+    const auto samples = swapSamples_;
+    const auto delay = swapDelayNs_;
+    swapDelayNs_ = swapSamples_ = 0;
+    return samples ? delay / 1e6 / samples : -1;
+}
+
 void PreviewItem::setFrame(const remote::PreviewFrame &frame)
 {
     if (frame.native == frame_.native && frame.pixels.cacheKey() == frame_.pixels.cacheKey())
@@ -62,6 +72,7 @@ void PreviewItem::setFrame(const remote::PreviewFrame &frame)
     if (frame.size() != frame_.size())
         releaseInput();
     frame_ = frame;
+    frameClock_.start();
     ++revision_;
     if (frame.isNull() && gpuTexture_) {
         gpuTexture_ = false;
@@ -307,9 +318,11 @@ QSGNode *PreviewItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         return node.release();
     lastPainted_ = revision_;
 
-    connect(window(), &QQuickWindow::frameSwapped, this, [this, timer = clickTimer_, attempt = attempt_, gpu = node->gpu] {
+    connect(window(), &QQuickWindow::frameSwapped, this,
+            [this, timer = clickTimer_, frameTimer = frameClock_, attempt = attempt_, gpu = node->gpu] {
         const auto elapsed = timer.isValid() ? timer.elapsed() : -1;
-        QMetaObject::invokeMethod(this, [this, attempt, elapsed, gpu] {
+        const auto delay = frameTimer.isValid() ? frameTimer.nsecsElapsed() : -1;
+        QMetaObject::invokeMethod(this, [this, attempt, elapsed, gpu, delay] {
             if (attempt != attempt_)
                 return;
             if (!frame_.isNull() && gpuTexture_ != gpu) {
@@ -317,6 +330,10 @@ QSGNode *PreviewItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 emit gpuTextureChanged();
             }
             ++presentedFrames_;
+            if (delay >= 0) {
+                swapDelayNs_ += delay;
+                ++swapSamples_;
+            }
             if (elapsed < 0)
                 return;
             firstSwapMs_ = elapsed;

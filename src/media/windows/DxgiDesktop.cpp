@@ -29,10 +29,14 @@ public:
         quality_ = quality;
     }
 
-    QImage take(QString &error)
+    QImage take(QString &error, CaptureTiming &timing)
     {
         const std::lock_guard lock(mutex_);
         error = error_;
+        if (!latest_.isNull()) {
+            timing = std::exchange(timing_, CaptureTiming{});
+            timing.queueUs = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - queued_).count();
+        }
         return std::exchange(latest_, QImage{});
     }
 
@@ -126,10 +130,12 @@ private:
                 quality = quality_;
             }
             const auto started = Clock::now();
+            Clock::time_point acquired;
             bool updated = false;
             DxgiCapture::Result read{S_OK, nullptr};
             result = capture.withFrame(16, [&](ID3D11Texture2D &texture, const DXGI_OUTDUPL_FRAME_INFO &info) {
                 if (info.LastPresentTime.QuadPart != 0 || desktop.isNull()) {
+                    acquired = Clock::now();
                     read = copyTexture(texture);
                     updated = true;
                 }
@@ -138,7 +144,10 @@ private:
                 fail(result);
                 return;
             }
+            const bool fresh = updated;
             if (SUCCEEDED(read.code) && staging_ && (updated || lastLimit != quality.limit)) {
+                if (!fresh)
+                    acquired = Clock::now();
                 read = readTexture(desktop, quality.limit);
                 lastLimit = quality.limit;
                 updated = true;
@@ -155,6 +164,13 @@ private:
             if (updated || (!desktop.isNull() && now - lastFrame >= 500ms)) {
                 {
                     const std::lock_guard lock(mutex_);
+                    using std::chrono::duration_cast;
+                    using std::chrono::microseconds;
+                    timing_.acquireUs = fresh ? duration_cast<microseconds>(acquired - started).count() : -1;
+                    timing_.readbackUs = updated ? duration_cast<microseconds>(now - acquired).count() : -1;
+                    if (!latest_.isNull())
+                        ++timing_.replaced;
+                    queued_ = now;
                     latest_ = desktop;
                 }
                 ready_();
@@ -169,6 +185,8 @@ private:
     VideoQuality quality_ = VideoQualities.front();
     QString error_;
     QImage latest_;
+    CaptureTiming timing_;
+    Clock::time_point queued_;
     ComPtr<ID3D11DeviceContext> context_;
     ComPtr<ID3D11Texture2D> staging_;
     int rotation_ = 0;
@@ -181,7 +199,7 @@ PreviewSource::Stream openDxgiDesktop(PreviewSource::Ready ready)
 {
     try {
         const auto desktop = std::make_shared<Desktop>(std::move(ready));
-        return {[desktop](QString &error, const VideoQuality &) { return desktop->take(error); },
+        return {[desktop](QString &error, const VideoQuality &, CaptureTiming &timing) { return desktop->take(error, timing); },
                 [desktop](const VideoQuality &quality) { desktop->setQuality(quality); }};
     } catch (const std::system_error &) {
         return {};

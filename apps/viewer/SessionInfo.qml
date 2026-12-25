@@ -12,6 +12,7 @@ Popup {
     required property bool gpuTexture
     required property string qualityName
     property real presentationFps: -1
+    property real swapDelayMs: -1
     readonly property var info: session.sessionInfo
     readonly property var stats: session.liveStats
     readonly property bool rtc: info.rtc === true
@@ -135,6 +136,48 @@ Popup {
                 }
                 Detail { visible: panel.rtc; name: qsTr("上行带宽"); value: panel.bandwidth(panel.stats.upMbps) }
                 Detail { name: qsTr("视频丢包率"); value: panel.metric(panel.stats.lossPercent, 2, " %") }
+                Section { visible: panel.rtc; text: qsTr("视频分段耗时 · 区间平均") }
+                Detail {
+                    visible: panel.rtc && panel.info.capture === "dxgi"
+                    name: qsTr("DXGI 等待新帧")
+                    value: panel.metric(panel.stats.acquireMs, 2, " ms")
+                }
+                Detail {
+                    visible: panel.rtc && panel.info.capture === "dxgi"
+                    name: qsTr("回读与缩放")
+                    value: panel.metric(panel.stats.readbackMs, 2, " ms")
+                }
+                Detail {
+                    visible: panel.rtc && panel.info.capture === "dxgi"
+                    name: qsTr("采集后排队")
+                    value: panel.metric(panel.stats.captureQueueMs, 2, " ms")
+                }
+                Detail {
+                    visible: panel.rtc && panel.info.capture === "dxgi"
+                    name: qsTr("本期被替换的采集帧")
+                    value: panel.metric(panel.stats.captureReplaced, 0, qsTr(" 帧"))
+                }
+                Detail { visible: panel.rtc; name: qsTr("格式转换与提交"); value: panel.metric(panel.stats.submitMs, 2, " ms") }
+                Detail {
+                    visible: panel.info.hardwareVideo === true
+                    name: qsTr("提交至硬编入口")
+                    value: panel.metric(panel.stats.encoderWaitMs, 2, " ms")
+                }
+                Detail { visible: panel.rtc; name: qsTr("视频编码"); value: panel.metric(panel.stats.encodeMs, 2, " ms") }
+                Detail { visible: panel.rtc; name: qsTr("发送等待 · 每包"); value: panel.metric(panel.stats.sendDelayMs, 2, " ms") }
+                Detail { visible: panel.rtc; name: qsTr("接收抖动缓冲"); value: panel.metric(panel.stats.jitterBufferMs, 2, " ms") }
+                Detail { visible: panel.rtc; name: qsTr("视频解码"); value: panel.metric(panel.stats.decodeMs, 2, " ms") }
+                Detail { visible: panel.rtc; name: qsTr("解码交付后排队"); value: panel.metric(panel.stats.sinkWaitMs, 2, " ms") }
+                Detail {
+                    visible: panel.rtc
+                    name: qsTr("本期被替换的解码帧")
+                    value: panel.metric(panel.stats.sinkReplaced, 0, qsTr(" 帧"))
+                }
+                Detail {
+                    visible: panel.rtc
+                    name: qsTr("预览接帧至 Qt 换帧")
+                    value: panel.swapDelayMs < 0 ? "—" : panel.metric(panel.swapDelayMs, 2, " ms")
+                }
                 Section { text: qsTr("连接与媒体") }
                 Detail { name: qsTr("加密通道"); value: panel.channel }
                 Detail { visible: panel.info.qualitySupported === true; name: qsTr("目标上限"); value: panel.qualityName }

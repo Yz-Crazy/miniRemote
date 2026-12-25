@@ -74,7 +74,8 @@ PreviewSource::OpenStream PreviewSource::forHost(Session &session, bool testPict
             if (session.controlAllowed() && !session.listening())
                 session.setInputReceiver([pointer](const InputEvent &event) { pointer->receive(event); });
         });
-        auto picture = [pointer, rtc = session.usesVideo(), frameNumber = 0u](QString &, const VideoQuality &quality) mutable {
+        auto picture = [pointer, rtc = session.usesVideo(), frameNumber = 0u]
+                       (QString &, const VideoQuality &quality, CaptureTiming &) mutable {
             ++frameNumber;
             const QRect canvas(0, 0, 640, 360);
             QImage image(rtc ? quality.limit : canvas.size(), QImage::Format_RGB32);
@@ -98,7 +99,7 @@ PreviewSource::OpenStream PreviewSource::forHost(Session &session, bool testPict
 #elif defined(Q_OS_WIN)
     session.setCaptureMethod("qscreen");
     description = QCoreApplication::translate("PreviewSource", "主屏幕");
-    auto desktop = [](QString &, const VideoQuality &) {
+    auto desktop = [](QString &, const VideoQuality &, CaptureTiming &) {
         auto *const screen = QGuiApplication::primaryScreen();
         return screen ? screen->grabWindow(0).toImage() : QImage{};
     };
@@ -111,7 +112,7 @@ PreviewSource::OpenStream PreviewSource::forHost(Session &session, bool testPict
 
 PreviewSource::PreviewSource(Session &session, Capture capture)
     : PreviewSource(session, capture ? OpenStream([capture = std::move(capture)](Ready) {
-          return Stream{[capture](QString &, const VideoQuality &) { return capture(); }, {}};
+          return Stream{[capture](QString &, const VideoQuality &, CaptureTiming &) { return capture(); }, {}};
       }) : OpenStream{})
 {
 }
@@ -154,11 +155,12 @@ void PreviewSource::deliver(Session &session)
     if (!stream_.take || !session.canSendPreview())
         return;
     QString error;
-    const auto frame = stream_.take(error, session.videoQuality());
+    CaptureTiming timing;
+    const auto frame = stream_.take(error, session.videoQuality(), timing);
     if (!error.isEmpty())
         session.captureFailed(error);
     else if (session.usesVideo())
-        session.submitVideo(frame);
+        session.submitVideo(frame, timing);
     else
         session.sendPreview(encodePreview(frame));
 }

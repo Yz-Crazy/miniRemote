@@ -9,11 +9,13 @@
 #include "modules/video_coding/codecs/interface/common_constants.h"
 #include "modules/video_coding/include/video_codec_interface.h"
 #include "modules/video_coding/include/video_error_codes.h"
+#include "rtc_base/time_utils.h"
 #include "third_party/libyuv/include/libyuv.h"
 
 #include <algorithm>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 namespace miniremote {
@@ -36,6 +38,9 @@ struct H264Backend {
     RemoteH264 api;
     std::atomic_bool failed{false};
     std::atomic_int badKeys{0};
+    std::mutex timingMutex;
+    int64_t encoderInputs = 0;
+    int64_t encoderWaitUs = 0;
 };
 
 class H264Encoder final : public webrtc::VideoEncoder {
@@ -94,6 +99,13 @@ public:
             return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
         if (!bitrate_)
             return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
+        // Source::tick stamps the frame on this same monotonic clock after I420 conversion.
+        const auto now = webrtc::TimeMicros();
+        if (frame.timestamp_us() > 0 && frame.timestamp_us() <= now) {
+            const std::lock_guard lock(backend_->timingMutex);
+            ++backend_->encoderInputs;
+            backend_->encoderWaitUs += now - frame.timestamp_us();
+        }
         if (types && !types->empty() && types->front() == webrtc::VideoFrameType::kVideoFrameKey)
             needKey_ = true;
         const auto pixels = frame.video_frame_buffer()->ToI420();
