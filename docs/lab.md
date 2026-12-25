@@ -35,7 +35,26 @@ Windows 被控端取帧时若 NVENC 正在编码，DXGI 继续采集，应用只
 
 `m1-video` 的 `asyncDesktopDeliversLatestFrameAndStopsOnFailure` 模拟硬编繁忙期间连续发布 100 帧，核对一次采集通知、99 次替换、恢复后只取最后一帧及繁忙期间的采集错误上报。`encoderWakeupDoesNotCrossSessions` 检查断开前已排队和断开后才完成的通知。双机复测时，用优化前后的构建分别跑同一段 1080p60 动态画面，对比替换数、采集后排队、提交至硬编入口及 A2 输入反馈。替换数增加本身不能说明延迟改善。
 
-**Windows 发送端 GPU 纹理对照**
+**双机自动记录与对照**
+
+从同一次 Actions 构建解压新版 Windows `full` 包，两端各自在包根目录打开 PowerShell，使用 Python 3.9 或更高版本。每轮先启动被控端，再启动主控端。脚本只给本次子进程设置环境变量，仍通过正常界面开启协助、验证和连接。每次启动只连接一次，选「高清 · 1080p60」，让同一段动态桌面持续至少 135 秒，然后断开并退出两端应用。固定声音、硬件、网络、刷新率和窗口大小，另存两端 CPU/GPU 负载与驱动信息。
+
+| 轮次 | 被控端 | 主控端 |
+| --- | --- | --- |
+| CPU 回读 | `python scripts/compare-video-m1.py --record cpu` | `python scripts/compare-video-m1.py --record viewer` |
+| 自动选择 | `python scripts/compare-video-m1.py --record auto` | `python scripts/compare-video-m1.py --record viewer` |
+
+每次命令打印本次的 `artifacts/<提交号>/video-*/host.jsonl` 或 `viewer.jsonl` 路径。保留原文件，按轮次复制四份到同一目录，依次命名为 `cpu-host.jsonl`、`cpu-viewer.jsonl`、`auto-host.jsonl`、`auto-viewer.jsonl`。在包根目录汇总，按实际位置填写文件路径。
+
+```powershell
+python scripts/compare-video-m1.py --compare cpu-host.jsonl cpu-viewer.jsonl auto-host.jsonl auto-viewer.jsonl
+```
+
+- 脚本启用 `MINIREMOTE_VIDEO_TRACE=1`，保存构建号、模式、进程退出码、采集路径和 `video_start`、`video_sample` 事件。事件包含本次运行、会话和尝试 ID 及本机单调时间，不包含地址、设备 ID、验证码、按键或画面。默认启动不输出这些事件。
+- 两端分别从首次高清档采样开始预热 10 秒，统计后续 120 秒内报告的读数。两端按会话和尝试 ID 匹配。缺路径证据、自动轮回退 CPU、重复连接、版本或声音不一致、切离高清档、非 1920×1080 GPU 呈现、采样中断超过 2 秒等情况退出码为 2，保留原记录排查。此处只判断诊断数据是否适合对照。
+- 成功时打印 GPU 轮减去 CPU 轮的均值差，保存 `metrics.json`。两轮均保留各项读数的样本数、均值和 p95，替换计数另列总数。缺失字段不按零计算。被控端采集耗时以微秒计，主控端耗时以毫秒计。各项为约每秒报告值的统计，p95 反映这些报告值的分布。Qt 换帧和分段耗时不能证明物理呈现帧率及输入反馈延迟。A2 仍记 `NOT_RUN`，按设计稿另做三轮唯一源帧和物理反馈测量。
+
+**仅检查 Windows 发送端 GPU 纹理路径**
 
 在被控端的 `bin` 目录打开新的 PowerShell 窗口。以下命令每次启动正常界面。第一轮按正常流程开启协助、验证连接、测试并退出被控端，再运行第二轮。关闭该 PowerShell 窗口即可清除本次测试的环境变量。
 
@@ -332,10 +351,10 @@ python -B .\scripts\run-desktop-m0.py .\artifacts\m0-win-local\desktop-001
 
 ## Windows M1 视频检查（06–08）
 
-在 Windows 交互式桌面使用 Python 3，从仓库根目录执行。两个模式各自保存 `artifacts/<build-id>/video-678-*/manifest.json`。退出码 `0` 表示三项通过，`1` 表示有失败，`2` 表示缺少证据。
+在 Windows 交互式桌面使用 Python 3.9 或更高版本，从新版 Windows `full` 包根目录或仓库根目录执行。两个模式各自保存 `artifacts/<build-id>/video-678-*/manifest.json`。退出码 `0` 表示三项通过，`1` 表示有失败，`2` 表示缺少证据。
 
-- **双机联测**　使用同一提交的 Windows `full` 包，按正常流程授权并连接真实主屏，在被控端播放动态画面。把 `scripts/run-video-m1.py` 复制到主控端，运行 `python run-video-m1.py --session --build-id <提交短号>`，逐项输入 `y`、`n` 或 `s`。这份记录由操作者填写。对照会话信息中的采集方式、H.264 硬件编解码和「GPU · D3D11 纹理」，并在任务管理器中核对被控端 NVIDIA Video Encode 和主控端 Video Decode 活动。另行记录两端显卡和驱动，截图遮挡地址及设备信息。
-- **单机自动探针**　使用带测试的 Windows `full` 源码构建，确保 Qt 运行库可用。在动态桌面下运行 `python scripts/run-video-m1.py --build-id <提交短号>`。默认从 `out/build/windows-release` 读取两个程序，可用 `--bin` 指定目录。DXGI 默认采集 10 秒，保留探针原始输出。NVENC 使用编解码回环和码率切换验证，依赖本机 NVDEC。未执行回环时第 07 项为 `NOT_RUN`。新版探针额外检查 640×360 BGRA 缩至 320×180 NV12、NVENC/NVDEC 红色回环、码率变化和纹理池复用。清单顶层 `texture_input` 单独记录结果，旧探针缺少这项证据时记 `NOT_RUN`。纹理测试失败记第 07 项失败，尚未执行的第 08 项记 `NOT_RUN`。第 08 项检查硬解、分辨率切换、D3D11 纹理颜色和旧帧生命周期。
+- **双机联测**　使用同一提交的 Windows `full` 包，按正常流程授权并连接真实主屏，在被控端播放动态画面。在主控端运行 `python scripts/run-video-m1.py --session --build-id <提交短号>`，逐项输入 `y`、`n` 或 `s`。这份记录由操作者填写。对照会话信息中的采集方式、H.264 硬件编解码和「GPU · D3D11 纹理」，并在任务管理器中核对被控端 NVIDIA Video Encode 和主控端 Video Decode 活动。另行记录两端显卡和驱动，截图遮挡地址及设备信息。
+- **单机自动探针**　新版 Windows `full` 包已随附两个探针。也可使用带测试的源码构建，并确保 Qt 运行库可用。在动态桌面下运行 `python scripts/run-video-m1.py --build-id <提交短号>`。源码构建默认从 `out/build/windows-release` 读取，解压包从 `bin` 读取。可用 `--bin` 指定目录。DXGI 默认采集 10 秒，保留探针原始输出。NVENC 使用编解码回环和码率切换验证，依赖本机 NVDEC。未执行回环时第 07 项为 `NOT_RUN`。新版探针额外检查 640×360 BGRA 缩至 320×180 NV12、NVENC/NVDEC 红色回环、码率变化和纹理池复用。清单顶层 `texture_input` 单独记录结果，旧探针缺少这项证据时记 `NOT_RUN`。纹理测试失败记第 07 项失败，尚未执行的第 08 项记 `NOT_RUN`。第 08 项检查硬解、分辨率切换、D3D11 纹理颜色和旧帧生命周期。
 
 单机结果和双机人工观察分开记录。两者都不替代 A2 的帧率与端到端延迟测量。
 

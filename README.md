@@ -64,6 +64,8 @@ M0 的固定版本 WebRTC 构建入口、Qt 探针和验收步骤见 [实验手�
 
 `full` 被控端在 WebRTC 就绪后才通过 DXGI 采集主屏幕。后台线程按档位取最新画面，桌面静止时低频复用本次连接的最近一帧。切换系统显示模式导致采集失效时会结束会话，待显示器稳定后重新连接。
 
+新版 Windows `full` 包在 `bin` 中提供 DXGI 和 H.264 探针。用 Python 3.9 或更高版本在包根目录执行 `python scripts/run-video-m1.py --seconds 30` 检查本机采集、硬编和硬解。排查双机卡顿时，按[对照步骤](docs/lab.md#Windows-双机卡顿复测)用 `scripts/compare-video-m1.py` 启动两端并汇总 CPU 回读与 GPU 直通的分段耗时。
+
 每次连接时，被控端检查编码器、主控端检查解码器。Windows 被控端可用 NVIDIA NVENC，且主控端可用 Windows NVDEC 或 macOS VideoToolbox 硬解时，优先使用 H.264 High 4.2。Windows 编解码能力探测使用 CUDA 设备 0。仅有集显的 Windows 端、Mac 测试图发送端或硬件探测失败时，双方支持 VP8 就使用 libvpx 软件编解码。无需安装 FFmpeg。
 
 Windows 被控端协商到 H.264 且主屏直连 NVIDIA 显卡、未旋转时，默认尝试用 D3D11 缩放桌面纹理并转换为 NV12，直接交给 NVENC。纹理路径不可用时，回到 CPU 回读并继续使用 H.264 硬编。可在启动被控端前设置 `MINIREMOTE_FORCE_CPU_CAPTURE=1` 做对照。被控端日志的 `capture_path` 记录实际路径，主控端的「画面传递」只描述接收端呈现。详见[双机复测](docs/lab.md#Windows-双机卡顿复测)。

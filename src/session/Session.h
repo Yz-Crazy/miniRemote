@@ -88,6 +88,7 @@ public:
     bool hasPreviewFrame() const { return !previewFrame_.isNull(); }
     QVariantMap sessionInfo() const;
     QVariantMap liveStats() const { return liveStats_; }
+    Q_INVOKABLE void tracePresentation(double fps, double swapMs, bool gpuTexture) const;
     void setCaptureMethod(const QString &method);
     void enablePreview();
     bool previewRequested() const { return state_ == Connected && previewRequested_; }
@@ -171,6 +172,7 @@ private:
     void receivePreview(const QByteArray &jpeg);
     void startVideo();
     void sampleStats();
+    void traceVideo(const char *event, QJsonObject fields = {}) const;
     bool stopInput(const char *trigger, QDeadlineTimer started = QDeadlineTimer::current(Qt::PreciseTimer));
     void startAudio();
     void stopAudio();
@@ -206,6 +208,7 @@ private:
     QVariantMap liveStats_;
     QTimer statsTimer_;
     QElapsedTimer statsClock_;
+    const bool videoTrace_ = qEnvironmentVariableIntValue("MINIREMOTE_VIDEO_TRACE") == 1;
     RemoteVideoStats previousStats_;
     struct StageTime {
         qint64 totalUs = 0;

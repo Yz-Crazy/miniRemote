@@ -8,6 +8,9 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location("video", Path(__file__).resolve().parents[1] / "scripts/run-video-m1.py")
 video = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(video)
+spec = importlib.util.spec_from_file_location("diagnostics", Path(__file__).resolve().parents[1] / "scripts/compare-video-m1.py")
+diagnostics = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(diagnostics)
 
 DECODE = """PASS: H.264 High 4.2 320x180 red IDR/P/IDR
 PASS: hardware decoder 320x180 -> 640x360 -> 320x180
@@ -67,6 +70,94 @@ class VideoChecks(unittest.TestCase):
             report = json.loads(next(Path(tmp).rglob("manifest.json")).read_text())
             self.assertEqual(report["results"]["07_nvenc"], "NOT_RUN")
             self.assertFalse(report["commands"])
+
+
+class VideoComparison(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.files = [self.root / f"{index}.jsonl" for index in range(4)]
+        for index, mode in enumerate(("cpu", "viewer", "auto", "viewer")):
+            viewer = mode == "viewer"
+            session = str(index // 2)
+            common = {"session_id": session, "attempt_id": "try" + session, "run_id": str(index),
+                      "role": "viewer" if viewer else "host"}
+            clock = (10000 if viewer else 100) * 1000000
+            rows = [{"build_id": "a" * 40, "mode": mode},
+                    dict(common, event="video_start", hardware_h264=True, audio=False,
+                         loopback=False, monotonic_us=clock)]
+            if not viewer:
+                rows.append({"capture_path": diagnostics.CPU if mode == "cpu" else diagnostics.GPU})
+            for second in range(136):
+                sample = dict(common, event="video_sample", quality_index=0 if second < 2 else 2,
+                              monotonic_us=clock + (second + 1) * 1000000)
+                if viewer:
+                    sample.update(width=1920, height=1080, gpu_texture=True, qt_fps=59, receive_fps=60,
+                                  swap_ms=5, decode_ms=2, sink_replaced=0)
+                else:
+                    sample.update(queue_us=second, encode_us=1200, submit_us=500-index*100, replaced=1)
+                    if mode == "cpu":
+                        sample.update(readback_us=4300)
+                rows.append(sample)
+            rows.append({"exit_code": 0})
+            self.write(index, rows)
+
+    def write(self, index, rows):
+        self.files[index].write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    def test_warmup_local_clocks_missing_values_and_no_a2_claim(self):
+        result = diagnostics.compare(self.files)
+        self.assertEqual(result["A2"], "NOT_RUN")
+        self.assertEqual(result["gpu_minus_cpu_mean"]["submit_us"], -200)
+        self.assertNotIn("readback_us", result["gpu_minus_cpu_mean"])
+        metrics = result["cpu"]["host"]["metrics"]
+        self.assertEqual(metrics["queue_us"], {"mean": 72.5, "p95": 126, "n": 120})
+        self.assertEqual(metrics["replaced"]["total"], 120)
+
+    def test_reject_mixed_invalid_or_missing_evidence(self):
+        for index, change in [
+                (2, lambda rows: rows.insert(-1, {"capture_path": "cpu_readback reason=nvenc_texture_encode"})),
+                (2, lambda rows: rows.pop(2)),
+                (0, lambda rows: rows[0].update(build_id="b" * 40)),
+                (0, lambda rows: rows[1].update(audio=True)),
+                (0, lambda rows: rows[1].update(hardware_h264=False)),
+                (2, lambda rows: rows[30].update(readback_us=20)),
+                (1, lambda rows: rows[30].update(gpu_texture=False)),
+                (1, lambda rows: rows[30].update(width=1280)),
+                (1, lambda rows: rows[30].update(quality_index=0)),
+                (1, lambda rows: rows[30].update(qt_fps=float("nan"))),
+                (3, lambda rows: rows[30].update(attempt_id="wrong")),
+                (3, lambda rows: rows.insert(30, rows[1])),
+                (3, lambda rows: rows.__delitem__(slice(30, 50))),
+                (3, lambda rows: rows.__delitem__(slice(100, -1))),
+                (3, lambda rows: rows.pop())]:
+            with self.subTest(index=index, mutation=change):
+                original = self.files[index].read_bytes()
+                rows = [json.loads(line) for line in original.splitlines()]
+                change(rows)
+                self.write(index, rows)
+                with self.assertRaises(ValueError):
+                    diagnostics.compare(self.files)
+                self.files[index].write_bytes(original)
+        with self.assertRaisesRegex(ValueError, "different connections"):
+            diagnostics.compare([self.files[i] for i in (0, 3, 2, 1)])
+
+    def test_record_limits_environment_and_filters_unrelated_messages(self):
+        (self.root / "miniremote-revision.txt").write_text("a" * 40 + "\n", encoding="ascii")
+        with patch.object(diagnostics, "BIN", self.root), patch.object(diagnostics.subprocess, "Popen") as launch:
+            child = launch.return_value.__enter__.return_value
+            child.stderr = [b'unrelated message\n', b'video_trace={"event":"video_start"}\n',
+                            b'capture_path=cpu_readback reason=forced\n']
+            child.wait.return_value = 0
+            with self.assertRaisesRegex(ValueError, "hardware H.264"):
+                diagnostics.record("cpu", self.root)
+            env = launch.call_args.kwargs["env"]
+            self.assertEqual(env["MINIREMOTE_FORCE_CPU_CAPTURE"], "1")
+            self.assertEqual(env["MINIREMOTE_VIDEO_TRACE"], "1")
+        lines = next(self.root.rglob("host.jsonl")).read_bytes().splitlines()
+        self.assertEqual([json.loads(line) for line in lines[1:]],
+                         [{"event": "video_start"}, {"capture_path": diagnostics.CPU}, {"exit_code": 0}])
 
 
 if __name__ == "__main__":

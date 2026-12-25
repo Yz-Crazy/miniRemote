@@ -14,6 +14,8 @@
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSslSocket>
 #include <QTcpServer>
 #include <QTemporaryDir>
@@ -238,6 +240,46 @@ private slots:
         QVERIFY(!keyboard->isEnabled());
         QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
         QVERIFY(host.listening() && !host.controlAllowed() && !host.keyboardAllowed());
+    }
+
+    void videoTraceIncludesBothLocalSamplesWithoutOpeningInfo()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        const auto previous = qgetenv("MINIREMOTE_VIDEO_TRACE");
+        const auto restore = qScopeGuard([previous] {
+            if (previous.isNull())
+                qunsetenv("MINIREMOTE_VIDEO_TRACE");
+            else
+                qputenv("MINIREMOTE_VIDEO_TRACE", previous);
+        });
+        qputenv("MINIREMOTE_VIDEO_TRACE", "1");
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(test::TestPeer::factory);
+        viewer.setVideoFactory(test::TestPeer::factory);
+        PreviewSource source(host, [] {
+            QImage frame(320, 180, QImage::Format_RGB32);
+            frame.fill(Qt::blue);
+            return frame;
+        });
+        QVERIFY2(host.startListening(0), qPrintable(host.status()));
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)}, {"monospaceFamily", "Monospace"}});
+        engine.load(QUrl("qrc:/viewer/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        for (const auto &role : {QStringLiteral("host"), QStringLiteral("viewer")}) {
+            const auto prefix = QStringLiteral("^video_trace=(?=.*\"role\":\"%1\")(?=.*\"session_id\":)"
+                                               "(?=.*\"attempt_id\":)(?!.*127\\.0\\.0\\.1)").arg(role);
+            QTest::ignoreMessage(QtInfoMsg, QRegularExpression(prefix + ".*\"event\":\"video_start\""));
+            const auto fields = role == "host" ? "(?=.*\"submit_us\":)" : "(?=.*\"qt_fps\":)(?=.*\"swap_ms\":)";
+            QTest::ignoreMessage(QtInfoMsg, QRegularExpression(prefix + fields + ".*\"event\":\"video_sample\""));
+        }
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY(viewer.hasPreviewFrame());
+        QTRY_VERIFY(viewer.liveStats().contains("submitMs"));
+        viewer.disconnectPeer();
+        QTRY_COMPARE(host.state(), Session::Idle);
     }
 
     void mouseForwarding()

@@ -142,8 +142,14 @@ bool saveKey(void *context, const uint8_t *data, size_t size, bool key)
 
 }
 
-int main()
+int main(int argc, char **argv)
 {
+    if (argc == 2 && std::strcmp(argv[1], "--help") == 0) {
+        qInfo("Run without arguments to check hardware H.264. Exit 77 if no decoder is available.");
+        return 0;
+    }
+    if (argc != 1)
+        return 1;
     const auto &api = remote::hardwareVideo();
     using Handle = std::unique_ptr<void, void (*)(void *)>;
     Handle decoder(api.openDecoder(), api.closeDecoder);

@@ -863,6 +863,47 @@ QVariantMap Session::sessionInfo() const
     return info;
 }
 
+void Session::traceVideo(const char *event, QJsonObject fields) const
+{
+    static const auto runId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    fields.insert("event", event);
+    fields.insert("run_id", runId);
+    fields.insert("session_id", encode(transcript_.session));
+    fields.insert("attempt_id", encode(transcript_.attempt));
+    fields.insert("role", role_ == Host ? "host" : "viewer");
+    fields.insert("monotonic_us", QDeadlineTimer::current(Qt::PreciseTimer).deadlineNSecs() / 1000);
+    fields.insert("quality_index", qualityIndex_);
+    qInfo("video_trace=%s", QJsonDocument(fields).toJson(QJsonDocument::Compact).constData());
+}
+
+void Session::tracePresentation(double fps, double swapMs, bool gpuTexture) const
+{
+    if (!videoTrace_ || role_ != Viewer || !videoReady_ || liveStats_.isEmpty())
+        return;
+    // Keep addresses, device identifiers and other session metadata out of diagnostics.
+    const auto size = previewFrame_.size();
+    QJsonObject fields{{"width", size.width()}, {"height", size.height()}, {"gpu_texture", gpuTexture}};
+    if (fps >= 0)
+        fields.insert("qt_fps", fps);
+    if (swapMs >= 0)
+        fields.insert("swap_ms", swapMs);
+    const auto add = [&](const char *key, const char *name) {
+        const auto value = liveStats_.value(key);
+        if (value.isValid())
+            fields.insert(name, value.toDouble());
+    };
+    add("fps", "receive_fps");
+    add("frameMs", "frame_ms");
+    add("rttMs", "rtt_ms");
+    add("lossPercent", "loss_percent");
+    add("videoMbps", "video_mbps");
+    add("jitterBufferMs", "jitter_buffer_ms");
+    add("decodeMs", "decode_ms");
+    add("sinkWaitMs", "sink_wait_ms");
+    add("sinkReplaced", "sink_replaced");
+    traceVideo("video_sample", fields);
+}
+
 void Session::sampleStats()
 {
     if (state_ != Connected || !socket_ || heartbeatDeadline_.hasExpired())
@@ -897,6 +938,8 @@ void Session::sampleStats()
                 hostTiming_.insert("encode_us", qRound(metrics.value("encodeMs").toDouble() * 1000));
             if (metrics.contains("sendDelayMs"))
                 hostTiming_.insert("send_delay_us", qRound(metrics.value("sendDelayMs").toDouble() * 1000));
+            if (videoTrace_)
+                traceVideo("video_sample", hostTiming_);
             return;
         }
         const auto read = [&](const char *key, const char *name) {
@@ -1229,6 +1272,9 @@ void Session::pollVideo()
         statsTimer_.start();
         if (videoProfile_.audio)
             startAudio();
+        if (videoTrace_)
+            traceVideo("video_start", {{"hardware_h264", videoProfile_.codec == VideoCodec::H264Hardware},
+                                       {"audio", videoProfile_.audio}, {"loopback", socket_->peerAddress().isLoopback()}});
         const auto codec = videoProfile_.codec == VideoCodec::Vp8Libvpx ? tr("VP8 软件编解码") : tr("H.264 硬件编解码");
         transition(Connected, videoProfile_.audio ? tr("WebRTC 视频已连接（%1 + Opus 系统声音）。").arg(codec)
                                                   : tr("WebRTC 视频已连接（%1）。").arg(codec));

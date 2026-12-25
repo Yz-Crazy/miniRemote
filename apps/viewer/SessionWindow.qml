@@ -44,6 +44,7 @@ ApplicationWindow {
         function onStatsChanged() {
             sessionInfo.presentationFps = preview.samplePresentationFps()
             sessionInfo.swapDelayMs = preview.sampleSwapDelayMs()
+            remoteWindow.session.tracePresentation(sessionInfo.presentationFps, sessionInfo.swapDelayMs, preview.gpuTexture)
         }
         function onChanged() {
             if (remoteWindow.session.state === Session.Idle) {

@@ -16,7 +16,11 @@ def check_stage(stage, variant):
     programs = [("remote-host", "--smoke-test"), ("remote-viewer", "--smoke-test"),
                 ("remote-m1-audio-probe", "--help")]
     if variant == "full":
-        programs.extend([("remote-m0-h264-probe",), ("remote-m0-h264-rtp-probe", "--self-test")])
+        programs.extend([("remote-m0-h264-probe",), ("remote-m0-h264-rtp-probe", "--self-test"),
+                         ("remote-m0-dxgi-probe", "--help"), ("m1-h264-tests", "--help")])
+        for script in ("run-video-m1.py", "compare-video-m1.py"):
+            subprocess.run([sys.executable, "-B", stage.parent / "scripts" / script, "--help"],
+                           cwd=stage, env=env, timeout=20, check=True)
 
     for name, *arguments in programs:
         print("Starting", name, *arguments, flush=True)
