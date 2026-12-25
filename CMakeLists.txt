@@ -203,7 +203,7 @@ if(hardware_video_source)
             target_link_libraries(m1-h264-tests PRIVATE d3d11 dxgi)
             install(TARGETS m1-h264-tests RUNTIME DESTINATION bin)
             install(FILES scripts/run-video-m1.py scripts/compare-video-m1.py scripts/m1_camera.py
-                scripts/m0_markers.py DESTINATION scripts)
+                scripts/m0_markers.py scripts/check-av-m1.py DESTINATION scripts)
         endif()
         add_test(NAME m1-h264-hardware COMMAND m1-h264-tests)
         set_tests_properties(m1-h264-hardware PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
@@ -323,6 +323,9 @@ if(BUILD_TESTING)
         add_test(NAME m1-a2-camera COMMAND Python3::Interpreter -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/M1CameraTest.py")
         set_tests_properties(m1-a2-camera PROPERTIES TIMEOUT 30)
+        add_test(NAME m1-a9-av COMMAND Python3::Interpreter -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/M1AVSyncTest.py")
+        set_tests_properties(m1-a9-av PROPERTIES TIMEOUT 30)
         add_test(NAME m0-webrtc-build COMMAND Python3::Interpreter -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/M0WebRTCBuildTest.py")
         set_tests_properties(m0-webrtc-build PROPERTIES TIMEOUT 10)

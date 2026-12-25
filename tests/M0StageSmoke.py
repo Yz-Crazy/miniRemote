@@ -21,7 +21,7 @@ def check_stage(stage, variant):
                 raise FileNotFoundError(module)
         programs.extend([("remote-m0-h264-probe",), ("remote-m0-h264-rtp-probe", "--self-test"),
                          ("remote-m0-dxgi-probe", "--help"), ("m1-h264-tests", "--help")])
-        for script in ("run-video-m1.py", "compare-video-m1.py"):
+        for script in ("run-video-m1.py", "compare-video-m1.py", "check-av-m1.py"):
             subprocess.run([sys.executable, "-B", stage.parent / "scripts" / script, "--help"],
                            cwd=stage, env=env, timeout=20, check=True)
 
