@@ -9,6 +9,22 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(MINIREMOTE_API_ONLY "Configure only the Qt-free public API target" OFF)
+add_library(remote-api INTERFACE)
+target_include_directories(remote-api INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_sources(remote-api INTERFACE
+    src/api/Connection.h
+    src/api/InputEvent.h
+    src/api/SessionState.h
+    src/api/SessionStats.h
+    src/api/VideoFrame.h
+    src/api/VideoQuality.h
+)
+
+if(MINIREMOTE_API_ONLY)
+    return()
+endif()
+
 option(MINIREMOTE_BUILD_QT_APPS "Build the Qt host and viewer applications" ON)
 include(CTest)
 
@@ -29,17 +45,6 @@ if(APPLE AND TARGET WrapOpenGL::WrapOpenGL)
 endif()
 find_package(OpenSSL 3.6.0 REQUIRED COMPONENTS Crypto)
 qt_standard_project_setup(REQUIRES 6.8)
-
-add_library(remote-api INTERFACE)
-target_include_directories(remote-api INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_sources(remote-api INTERFACE
-    src/api/Connection.h
-    src/api/InputEvent.h
-    src/api/SessionState.h
-    src/api/SessionStats.h
-    src/api/VideoFrame.h
-    src/api/VideoQuality.h
-)
 
 add_library(remote-core STATIC
     src/core/Identity.cpp

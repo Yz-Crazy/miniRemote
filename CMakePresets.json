@@ -3,6 +3,14 @@
   "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
   "configurePresets": [
     {
+      "name": "macos-api",
+      "displayName": "macOS · Qt-free public API",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "MINIREMOTE_API_ONLY": "ON" }
+    },
+    {
       "name": "macos-dev",
       "displayName": "macOS · Local preview development",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
@@ -30,6 +38,7 @@
     }
   ],
   "buildPresets": [
+    { "name": "macos-api", "configurePreset": "macos-api" },
     { "name": "macos-rtc", "configurePreset": "macos-rtc" },
     { "name": "macos-dev", "configurePreset": "macos-dev" },
     { "name": "windows-release", "configurePreset": "windows-release" }
