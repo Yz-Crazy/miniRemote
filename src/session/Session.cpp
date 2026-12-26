@@ -49,22 +49,6 @@ bool isSiteAddress(const QHostAddress &address)
             (address.toIPv4Address() & 255) != 255);
 }
 
-std::optional<double> metricValue(const QVariantMap &metrics, const char *key)
-{
-    const auto value = metrics.value(QLatin1String(key));
-    return value.isValid() ? std::optional<double>(value.toDouble()) : std::nullopt;
-}
-
-std::optional<std::uint64_t> metricCount(const QVariantMap &metrics, const char *key)
-{
-    const auto value = metrics.value(QLatin1String(key));
-    if (!value.isValid())
-        return std::nullopt;
-    bool ok = false;
-    const auto count = value.toULongLong(&ok);
-    return ok ? std::optional<std::uint64_t>(count) : std::nullopt;
-}
-
 QVariantMap metricsMap(const SessionStats &stats)
 {
     QVariantMap result;
@@ -96,36 +80,6 @@ QVariantMap metricsMap(const SessionStats &stats)
     else if (stats.route == SessionRoute::Relay)
         result.insert("route", "relay");
     return result;
-}
-
-SessionStats sessionStats(const QVariantMap &metrics)
-{
-    SessionStats stats;
-    stats.rttMs = metricValue(metrics, "rttMs");
-    stats.frameMs = metricValue(metrics, "frameMs");
-    stats.fps = metricValue(metrics, "fps");
-    stats.videoMbps = metricValue(metrics, "videoMbps");
-    stats.downMbps = metricValue(metrics, "downMbps");
-    stats.upMbps = metricValue(metrics, "upMbps");
-    stats.lossPercent = metricValue(metrics, "lossPercent");
-    stats.acquireMs = metricValue(metrics, "acquireMs");
-    stats.readbackMs = metricValue(metrics, "readbackMs");
-    stats.captureQueueMs = metricValue(metrics, "captureQueueMs");
-    stats.captureReplaced = metricCount(metrics, "captureReplaced");
-    stats.submitMs = metricValue(metrics, "submitMs");
-    stats.encoderWaitMs = metricValue(metrics, "encoderWaitMs");
-    stats.encodeMs = metricValue(metrics, "encodeMs");
-    stats.sendDelayMs = metricValue(metrics, "sendDelayMs");
-    stats.jitterBufferMs = metricValue(metrics, "jitterBufferMs");
-    stats.decodeMs = metricValue(metrics, "decodeMs");
-    stats.sinkWaitMs = metricValue(metrics, "sinkWaitMs");
-    stats.sinkReplaced = metricCount(metrics, "sinkReplaced");
-    const auto route = metrics.value("route").toString();
-    if (route == "direct_udp")
-        stats.route = SessionRoute::DirectUdp;
-    else if (route == "relay")
-        stats.route = SessionRoute::Relay;
-    return stats;
 }
 
 QByteArray hostInfoBytes(const Transcript &transcript, const QJsonObject &info)
@@ -1045,23 +999,24 @@ void Session::tracePresentation(double fps, double swapMs, bool gpuTexture) cons
         fields.insert("qt_fps", fps);
     if (swapMs >= 0)
         fields.insert("swap_ms", swapMs);
-    const auto metrics = metricsMap(liveStats_);
-    const auto add = [&](const char *key, const char *name) {
-        const auto value = metrics.value(key);
-        if (value.isValid())
-            fields.insert(name, value.toDouble());
+    const auto add = [&](const char *name, const std::optional<double> &value) {
+        if (value)
+            fields.insert(name, *value);
     };
-    add("fps", "receive_fps");
-    add("frameMs", "frame_ms");
-    add("rttMs", "rtt_ms");
-    add("lossPercent", "loss_percent");
-    add("videoMbps", "video_mbps");
-    add("jitterBufferMs", "jitter_buffer_ms");
-    add("decodeMs", "decode_ms");
-    add("sinkWaitMs", "sink_wait_ms");
-    add("sinkReplaced", "sink_replaced");
-    if (metrics.value("route").isValid())
-        fields.insert("route", metrics.value("route").toString());
+    add("receive_fps", liveStats_.fps);
+    add("frame_ms", liveStats_.frameMs);
+    add("rtt_ms", liveStats_.rttMs);
+    add("loss_percent", liveStats_.lossPercent);
+    add("video_mbps", liveStats_.videoMbps);
+    add("jitter_buffer_ms", liveStats_.jitterBufferMs);
+    add("decode_ms", liveStats_.decodeMs);
+    add("sink_wait_ms", liveStats_.sinkWaitMs);
+    if (liveStats_.sinkReplaced)
+        fields.insert("sink_replaced", double(*liveStats_.sinkReplaced));
+    if (liveStats_.route == SessionRoute::DirectUdp)
+        fields.insert("route", "direct_udp");
+    else if (liveStats_.route == SessionRoute::Relay)
+        fields.insert("route", "relay");
     traceVideo("video_sample", fields);
 }
 
@@ -1087,14 +1042,14 @@ void Session::sampleStats()
     const auto elapsed = statsClock_.restart();
     if (elapsed <= 0)
         return;
-    QVariantMap metrics;
+    SessionStats metrics;
     if (videoReady_) {
         const auto sample = video_->sampleStats();
         if (sample)
             metrics = videoMetrics(previousStats_, *sample);
         previousStats_ = sample.value_or(RemoteVideoStats{});
         if (role_ == Host) {
-            const auto rate = metrics.value("videoMbps", -1).toDouble();
+            const auto rate = metrics.videoMbps.value_or(-1);
             videoKbps_ = rate >= 0 && rate <= 1000 ? qRound(rate * 1000) : -1;
             hostTiming_ = {};
             const auto add = [this](const char *key, const StageTime &stage) {
@@ -1108,47 +1063,47 @@ void Session::sampleStats()
             if (captureStats_.queue.samples)
                 hostTiming_.insert("replaced", captureStats_.replaced);
             captureStats_ = {};
-            if (metrics.contains("encoderWaitMs"))
-                hostTiming_.insert("encoder_wait_us", qRound64(metrics.value("encoderWaitMs").toDouble() * 1000));
-            if (metrics.contains("encodeMs"))
-                hostTiming_.insert("encode_us", qRound(metrics.value("encodeMs").toDouble() * 1000));
-            if (metrics.contains("sendDelayMs"))
-                hostTiming_.insert("send_delay_us", qRound(metrics.value("sendDelayMs").toDouble() * 1000));
+            if (metrics.encoderWaitMs)
+                hostTiming_.insert("encoder_wait_us", qRound64(*metrics.encoderWaitMs * 1000));
+            if (metrics.encodeMs)
+                hostTiming_.insert("encode_us", qRound(*metrics.encodeMs * 1000));
+            if (metrics.sendDelayMs)
+                hostTiming_.insert("send_delay_us", qRound(*metrics.sendDelayMs * 1000));
             if (videoTrace_)
                 traceVideo("video_sample", hostTiming_);
             return;
         }
-        const auto read = [&](const char *key, const char *name) {
+        const auto read = [&](const char *key, std::optional<double> &target) {
             const auto us = hostTiming_.value(key).toInt(-1);
             if (us >= 0 && us <= HeartbeatTimeoutMs * 1000)
-                metrics.insert(name, us / 1000.0);
+                target = us / 1000.0;
         };
-        read("acquire_us", "acquireMs");
-        read("readback_us", "readbackMs");
-        read("queue_us", "captureQueueMs");
-        read("submit_us", "submitMs");
-        read("encoder_wait_us", "encoderWaitMs");
-        read("encode_us", "encodeMs");
-        read("send_delay_us", "sendDelayMs");
+        read("acquire_us", metrics.acquireMs);
+        read("readback_us", metrics.readbackMs);
+        read("queue_us", metrics.captureQueueMs);
+        read("submit_us", metrics.submitMs);
+        read("encoder_wait_us", metrics.encoderWaitMs);
+        read("encode_us", metrics.encodeMs);
+        read("send_delay_us", metrics.sendDelayMs);
         const auto replaced = hostTiming_.value("replaced").toInt(-1);
         if (replaced >= 0 && replaced <= 10000)
-            metrics.insert("captureReplaced", replaced);
+            metrics.captureReplaced = std::uint64_t(replaced);
         if (videoKbps_ >= 0 && videoKbps_ <= 1'000'000)
-            metrics.insert("videoMbps", videoKbps_ / 1000.0);
+            metrics.videoMbps = videoKbps_ / 1000.0;
     } else {
         if (pongMs_ >= 0)
-            metrics.insert("rttMs", std::exchange(pongMs_, -1));
+            metrics.rttMs = std::exchange(pongMs_, -1);
         if (previewAvailable_) {
-            metrics.insert("downMbps", 0.008 * jpegBytes_ / elapsed);
+            metrics.downMbps = 0.008 * jpegBytes_ / elapsed;
             if (receivedFrames_)
-                metrics.insert("frameMs", jpegDecodeNs_ / 1e6 / receivedFrames_);
+                metrics.frameMs = jpegDecodeNs_ / 1e6 / receivedFrames_;
             jpegBytes_ = jpegDecodeNs_ = 0;
         }
         socket_->ping("stats");
     }
     if (previewAvailable_)
-        metrics.insert("fps", 1000.0 * std::exchange(receivedFrames_, 0) / elapsed);
-    liveStats_ = sessionStats(metrics);
+        metrics.fps = 1000.0 * std::exchange(receivedFrames_, 0) / elapsed;
+    liveStats_ = metrics;
     emit statsChanged();
 }
 
