@@ -14,7 +14,7 @@ CPU = "cpu_readback reason=forced"
 GPU = "d3d11_nv12_nvenc"
 HOST = ("acquire_us", "readback_us", "queue_us", "submit_us", "encoder_wait_us",
         "encode_us", "send_delay_us", "replaced")
-VIEWER = ("receive_fps", "qt_fps", "swap_ms", "frame_ms", "rtt_ms", "loss_percent",
+VIEWER = ("receive_fps", "qt_fps", "swap_ms", "dxgi_present_fps", "dxgi_present_ms", "frame_ms", "rtt_ms", "loss_percent",
           "video_mbps", "jitter_buffer_ms", "decode_ms", "sink_wait_ms", "sink_replaced")
 
 
@@ -78,7 +78,7 @@ def read_trace(path, mode):
     for row in samples:
         if "capture_path" in row:
             continue
-        if row.get("event") in ("video_first_swap", "video_end"):
+        if row.get("event") in ("video_first_swap", "video_first_present", "video_end"):
             continue
         stamp = row.get("monotonic_us")
         if (row.get("event") != "video_sample" or row.get("role") != role
@@ -113,7 +113,13 @@ def read_trace(path, mode):
                         "p95": values[(95 * len(values) - 1) // 100]}
         if key in ("replaced", "sink_replaced"):
             metrics[key]["total"] = sum(values)
-    required = ("receive_fps", "qt_fps", "swap_ms", "decode_ms") if role == "viewer" else ("queue_us", "submit_us", "encode_us")
+    required = ("queue_us", "submit_us", "encode_us")
+    if role == "viewer":
+        native = "dxgi_present_fps" in metrics or "dxgi_present_ms" in metrics
+        if native and ("qt_fps" in metrics or "swap_ms" in metrics):
+            raise ValueError(f"{path}: mixed DXGI and Qt measurements")
+        timing = ("dxgi_present_fps", "dxgi_present_ms") if native else ("qt_fps", "swap_ms")
+        required = ("receive_fps", "decode_ms", *timing)
     if any(key not in metrics for key in required) or (mode == "cpu" and "readback_us" not in metrics):
         raise ValueError(f"{path}: missing stage measurements")
     if mode == "auto" and "readback_us" in metrics:
@@ -132,6 +138,8 @@ def compare(files):
     if cpu["session_id"] == auto["session_id"] or any(
             row[key] != cpu[key] for row in (viewer1, auto, viewer2) for key in ("build_id", "audio")):
         raise ValueError("Expected two separate sessions with the same build and audio setting")
+    if ("dxgi_present_fps" in viewer1["metrics"]) != ("dxgi_present_fps" in viewer2["metrics"]):
+        raise ValueError("Viewer recordings use different presentation paths")
     delta = {}
     for before, after in ((cpu, auto), (viewer1, viewer2)):
         for key, metric in before["metrics"].items():

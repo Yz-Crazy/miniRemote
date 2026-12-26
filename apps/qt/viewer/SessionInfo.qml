@@ -10,6 +10,9 @@ Popup {
     required property Session presentation
     required property size frameSize
     required property bool gpuTexture
+    required property bool nativeVideo
+    required property string dxgiError
+    required property bool dxgiActive
     required property string qualityName
     property real presentationFps: -1
     property real swapDelayMs: -1
@@ -122,8 +125,8 @@ Popup {
                 }
                 Detail { name: qsTr("接收帧率"); value: panel.metric(panel.stats.fps, 1, " fps") }
                 Detail {
-                    name: qsTr("呈现帧率 · Qt 换帧")
-                    value: panel.presentationFps < 0 ? "—" : panel.metric(panel.presentationFps, 1, " fps")
+                    name: panel.nativeVideo ? qsTr("提交帧率 · DXGI") : qsTr("呈现帧率 · Qt 换帧")
+                    value: panel.dxgiError.length > 0 || panel.presentationFps < 0 ? "—" : panel.metric(panel.presentationFps, 1, " fps")
                 }
                 Detail {
                     visible: panel.rtc
@@ -175,8 +178,8 @@ Popup {
                 }
                 Detail {
                     visible: panel.rtc
-                    name: qsTr("预览接帧至 Qt 换帧")
-                    value: panel.swapDelayMs < 0 ? "—" : panel.metric(panel.swapDelayMs, 2, " ms")
+                    name: panel.nativeVideo ? qsTr("预览接帧至 DXGI 提交") : qsTr("预览接帧至 Qt 换帧")
+                    value: panel.dxgiError.length > 0 || panel.swapDelayMs < 0 ? "—" : panel.metric(panel.swapDelayMs, 2, " ms")
                 }
                 Section { text: qsTr("连接与媒体") }
                 Detail { name: qsTr("加密通道"); value: panel.channel }
@@ -202,10 +205,13 @@ Popup {
                     value: !panel.info.videoReady ? "—" : panel.info.hardwareVideo ? qsTr("硬件解码") : qsTr("软件解码 · libvpx")
                 }
                 Detail {
-                    visible: panel.info.hardwareVideo === true
+                    visible: panel.info.hardwareVideo === true || (panel.nativeVideo && panel.rtc)
                     name: qsTr("画面传递")
-                    value: !panel.presentation.hasPreviewFrame ? "—" : !panel.gpuTexture ? qsTr("CPU · 图像转换")
-                           : Qt.platform.os === "osx" ? qsTr("GPU · Metal 纹理") : qsTr("GPU · D3D11 纹理")
+                    value: panel.dxgiError.length ? qsTr("DXGI 呈现失败")
+                           : !panel.presentation.hasPreviewFrame ? "—"
+                           : panel.nativeVideo && !panel.dxgiActive ? qsTr("等待 DXGI 提交")
+                           : panel.dxgiActive ? qsTr("GPU · DXGI 独立交换链")
+                           : panel.gpuTexture ? qsTr("GPU · Metal 纹理") : qsTr("CPU · 图像转换")
                 }
                 Detail { name: qsTr("采集方式"); value: panel.capture }
                 Section { text: qsTr("被控端") }

@@ -67,6 +67,7 @@ def analyze(path, role, mode, required_route, duration_s, max_gap_ms):
         raise ValueError(f"{path}: invalid video_start timestamp")
     intervals = []
     fps_values = []
+    fps_key = "dxgi_present_fps" if "dxgi_present_fps" in samples[0] else "qt_fps"
     zero_fps = 0
     routes = {}
     quality = {}
@@ -91,12 +92,14 @@ def analyze(path, role, mode, required_route, duration_s, max_gap_ms):
             fps = row.get("receive_fps")
             if type(fps) not in (int, float) or not 0 <= fps < 1000:
                 raise ValueError(f"{path}: invalid receive_fps")
-            qt_fps = row.get("qt_fps")
-            if type(qt_fps) not in (int, float) or not 0 <= qt_fps < 1000:
-                raise ValueError(f"{path}: invalid qt_fps")
-            if fps <= 0 or qt_fps <= 0:
+            presented = row.get(fps_key)
+            if "qt_fps" in row and "dxgi_present_fps" in row:
+                raise ValueError(f"{path}: mixed DXGI and Qt measurements")
+            if type(presented) not in (int, float) or not 0 <= presented < 1000:
+                raise ValueError(f"{path}: invalid {fps_key}")
+            if fps <= 0 or presented <= 0:
                 zero_fps += 1
-            fps_values.append({"receive_fps": fps, "qt_fps": qt_fps})
+            fps_values.append({"receive_fps": fps, fps_key: presented})
             route = row.get("route")
             if route not in ("direct_udp", "relay"):
                 raise ValueError(f"{path}: sample is missing a recognized selected ICE route")
@@ -121,14 +124,14 @@ def analyze(path, role, mode, required_route, duration_s, max_gap_ms):
     if duration_us < duration_s * 1_000_000:
         raise ValueError(f"{path}: sampled session lasted only {duration_us / 1e6:.3f} s")
     if zero_fps:
-        raise StabilityFailure(f"{path}: {zero_fps} viewer samples had zero receive or Qt presentation FPS")
+        raise StabilityFailure(f"{path}: {zero_fps} viewer samples had zero receive or presentation FPS")
     return {"build_id": build, "role": role, "mode": mode, **ids, "audio": start["audio"],
             "duration_s": duration_us / 1_000_000, "sample_count": len(samples),
             "max_sample_gap_ms": max(intervals) / 1000,
             "zero_fps_samples": zero_fps, "quality_samples": quality, "end_trigger":
             end.get("trigger") if end else None, "routes": routes, "capture_paths": capture_paths,
             "min_receive_fps": min((row["receive_fps"] for row in fps_values), default=None),
-            "min_qt_fps": min((row["qt_fps"] for row in fps_values), default=None)}
+            f"min_{fps_key}": min((row[fps_key] for row in fps_values), default=None)}
 
 
 def measure(host_path, viewer_path, required_route="any", duration_s=DEFAULT_DURATION_S,

@@ -55,6 +55,16 @@ class FirstFrameTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             first_frame.measure([self.write(rows + [rows[-1]])])
 
+    def test_dxgi_submission_is_separate_from_qt_swap(self):
+        rows = [row("video_start", 0), row("video_first_present", 0, authorization_to_first_present_ms=30,
+                                           click_to_first_present_ms=40, gpu_texture=True)]
+        report = first_frame.measure([self.write(rows)], attempts=1)
+        self.assertEqual(report["p95_authorization_to_first_present_ms"], 30)
+        self.assertEqual(report["first_frame_status"], "NOT_RUN")
+        self.assertNotIn("p95_authorization_to_first_swap_ms", report)
+        with self.assertRaises(ValueError):
+            first_frame.measure([self.write(rows + [row("video_first_swap", 1)])])
+
     def test_no_trace_is_not_run(self):
         report = first_frame.measure([self.write([])])
         self.assertEqual(report["first_frame_status"], "NOT_RUN")

@@ -1,0 +1,143 @@
+#include "DxgiPreview.h"
+
+namespace remote {
+using Microsoft::WRL::ComPtr;
+
+DxgiPreview::~DxgiPreview()
+{
+    chain_.Reset();
+    if (child_ && IsWindow(child_))
+        DestroyWindow(child_);
+}
+
+void DxgiPreview::hide()
+{
+    if (child_)
+        ShowWindow(child_, SW_HIDE);
+}
+
+bool DxgiPreview::open(HWND parent)
+{
+    // Match the CUDA decoder on hybrid laptops even when Qt uses the integrated GPU.
+    ComPtr<IDXGIFactory2> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
+        return false;
+    for (UINT i = 0; ; ++i) {
+        ComPtr<IDXGIAdapter1> adapter;
+        DXGI_ADAPTER_DESC1 desc{};
+        if (FAILED(factory->EnumAdapters1(i, &adapter)) || FAILED(adapter->GetDesc1(&desc)))
+            return false;
+        if (desc.VendorId != 0x10de || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
+            continue;
+        if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+                                     D3D11_SDK_VERSION, &device_, nullptr, &context_)))
+            return false;
+        break;
+    }
+    child_ = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, L"STATIC", L"miniRemote.DXGI",
+                            WS_CHILD | WS_DISABLED | WS_CLIPSIBLINGS, 0, 0, 1, 1, parent,
+                            nullptr, GetModuleHandleW(nullptr), nullptr);
+    return child_ != nullptr;
+}
+
+bool DxgiPreview::position(HWND parent, QRect target, QRect panel, QRect menu)
+{
+    if (!parent || target.isEmpty() || (!child_ && !open(parent)) || GetParent(child_) != parent)
+        return false;
+    if (target == target_ && panel == panel_ && menu == menu_)
+        return true;
+    if (target != target_ && !SetWindowPos(child_, HWND_TOP, target.x(), target.y(), target.width(),
+                                           target.height(), SWP_NOACTIVATE))
+        return false;
+
+    // The child sits above the Qt scene graph. Cut out local popups in physical pixels.
+    HRGN region = CreateRectRgn(0, 0, target.width(), target.height());
+    if (!region)
+        return false;
+    for (auto area : {panel, menu}) {
+        if (!area.intersects(target))
+            continue;
+        area.translate(-target.topLeft());
+        HRGN hole = CreateRectRgn(area.x(), area.y(), area.right() + 1, area.bottom() + 1);
+        const bool ok = hole && CombineRgn(region, region, hole, RGN_DIFF) != ERROR;
+        if (hole)
+            DeleteObject(hole);
+        if (!ok) {
+            DeleteObject(region);
+            return false;
+        }
+    }
+    if (!SetWindowRgn(child_, region, TRUE)) {
+        DeleteObject(region);
+        return false;
+    }
+    target_ = target;
+    panel_ = panel;
+    menu_ = menu;
+    return true;
+}
+
+bool DxgiPreview::prepareBuffers(UINT width, UINT height)
+{
+    if (!chain_) {
+        ComPtr<IDXGIDevice> dxgi;
+        ComPtr<IDXGIAdapter> adapter;
+        ComPtr<IDXGIFactory2> factory;
+        if (FAILED(device_.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)) ||
+            FAILED(adapter->GetParent(IID_PPV_ARGS(&factory))))
+            return false;
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width = width;
+        desc.Height = height;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount = 2;
+        desc.Scaling = DXGI_SCALING_STRETCH;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        if (FAILED(factory->CreateSwapChainForHwnd(device_.Get(), child_, &desc, nullptr, nullptr, &chain_)))
+            return false;
+    } else if ((width != width_ || height != height_) &&
+               FAILED(chain_->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0))) {
+        return false;
+    }
+    width_ = width;
+    height_ = height;
+    return true;
+}
+
+bool DxgiPreview::copyTexture(const VideoFrame &frame, ID3D11Texture2D *buffer)
+{
+    auto *source = static_cast<ID3D11Texture2D *>(frame.getNativeResource(frame.context, device_.Get()));
+    if (!source)
+        return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    source->GetDesc(&desc);
+    ComPtr<ID3D11Device> owner;
+    source->GetDevice(&owner);
+    if (owner.Get() != device_.Get() || desc.Width != width_ || desc.Height != height_ ||
+        desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM || desc.MipLevels != 1 || desc.ArraySize != 1 ||
+        desc.SampleDesc.Count != 1)
+        return false;
+    context_->CopyResource(buffer, source);
+    return true;
+}
+
+DxgiPreview::Result DxgiPreview::present(const VideoFrame &frame)
+{
+    if (!frame.isValid() || !frame.getNativeResource || !prepareBuffers(frame.width, frame.height))
+        return Result::Failed;
+    ComPtr<ID3D11Texture2D> buffer;
+    if (FAILED(chain_->GetBuffer(0, IID_PPV_ARGS(&buffer))) || !copyTexture(frame, buffer.Get()))
+        return Result::Failed;
+    const auto result = chain_->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
+    if (result == DXGI_ERROR_WAS_STILL_DRAWING || result == DXGI_STATUS_OCCLUDED)
+        return Result::Busy;
+    if (result != S_OK)
+        return Result::Failed;
+    if (!IsWindowVisible(child_))
+        ShowWindow(child_, SW_SHOWNOACTIVATE);
+    return Result::Presented;
+}
+
+} // namespace remote

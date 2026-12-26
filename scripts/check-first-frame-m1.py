@@ -32,6 +32,7 @@ def measure(paths, attempts=DEFAULT_ATTEMPTS, limit_ms=DEFAULT_LIMIT_MS):
     starts = {}
     swaps = {}
     builds = set()
+    timing_event = None
     for path in paths:
         for row in load(path):
             if row.get("role") != "viewer":
@@ -39,7 +40,7 @@ def measure(paths, attempts=DEFAULT_ATTEMPTS, limit_ms=DEFAULT_LIMIT_MS):
             event = row.get("event")
             session = row.get("session_id")
             attempt = row.get("attempt_id")
-            if event not in ("video_start", "video_first_swap"):
+            if event not in ("video_start", "video_first_swap", "video_first_present"):
                 continue
             if not isinstance(session, str) or not session or not isinstance(attempt, str) or not attempt:
                 raise ValueError(f"{path}: {event} is missing session_id or attempt_id")
@@ -55,10 +56,14 @@ def measure(paths, attempts=DEFAULT_ATTEMPTS, limit_ms=DEFAULT_LIMIT_MS):
                 if isinstance(build, str) and build:
                     builds.add(build)
             else:
+                if timing_event and event != timing_event:
+                    raise ValueError("Cannot combine DXGI submission and Qt swap timings")
+                timing_event = event
+                timing = "present" if event == "video_first_present" else "swap"
                 if key in swaps:
-                    raise ValueError(f"{path}: duplicate video_first_swap for {key}")
-                value = row.get("authorization_to_first_swap_ms")
-                click = row.get("click_to_first_swap_ms")
+                    raise ValueError(f"{path}: duplicate {event} for {key}")
+                value = row.get(f"authorization_to_first_{timing}_ms")
+                click = row.get(f"click_to_first_{timing}_ms")
                 if (type(value) not in (int, float) or not 0 <= value < 120_000 or
                         type(click) not in (int, float) or not 0 <= click < 120_000):
                     raise ValueError(f"{path}: invalid first-frame timing for {key}")
@@ -73,22 +78,26 @@ def measure(paths, attempts=DEFAULT_ATTEMPTS, limit_ms=DEFAULT_LIMIT_MS):
     unexpected = sorted(set(swaps) - set(starts))
     if unexpected:
         raise ValueError(f"first-frame events without video_start: {unexpected}")
+    native = timing_event == "video_first_present"
+    authorization = "authorization_to_first_present_ms" if native else "authorization_to_first_swap_ms"
+    click = "click_to_first_present_ms" if native else "click_to_first_swap_ms"
     samples = []
     for key in sorted(swaps, key=lambda item: swaps[item]["monotonic_us"]):
         row = swaps[key]
         samples.append({"session_id": key[0], "attempt_id": key[1],
-                        "authorization_to_first_swap_ms": row["authorization_to_first_swap_ms"],
-                        "click_to_first_swap_ms": row["click_to_first_swap_ms"],
+                        authorization: row[authorization], click: row[click],
                         "gpu_texture": row["gpu_texture"]})
     status = "NOT_RUN"
     p95 = None
     if not missing and len(samples) == attempts:
-        p95 = percentile([sample["authorization_to_first_swap_ms"] for sample in samples])
-        status = "PASS" if p95 <= limit_ms else "FAIL"
+        p95 = percentile([sample[authorization] for sample in samples])
+        # DXGI submission is diagnostic only. Keep the M1 Qt timing gate unchanged.
+        if not native:
+            status = "PASS" if p95 <= limit_ms else "FAIL"
     return {"first_frame_status": status, "expected_attempts": attempts,
             "attempts": len(starts), "samples": samples, "missing_attempts": missing,
-            "p95_authorization_to_first_swap_ms": p95, "max_authorization_to_first_swap_ms":
-            max((sample["authorization_to_first_swap_ms"] for sample in samples), default=None),
+            f"p95_{authorization}": p95, f"max_{authorization}":
+            max((sample[authorization] for sample in samples), default=None),
             "limit_ms": limit_ms, "builds": sorted(builds)}
 
 

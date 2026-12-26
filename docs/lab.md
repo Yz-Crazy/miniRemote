@@ -69,13 +69,13 @@ ctest --test-dir "$root/build" --output-on-failure -R '^(m15-api-types|m1-core|m
 
 ## M1 主控点击至首帧（A9 辅助诊断）
 
-从主控端点击「请求连接」起，记录到会话窗口画出首张非空图像后第一次 Qt 换帧的耗时。会话窗口标题显示「点击至首帧 … ms」。数值使用主控端单调时钟，包含发现、认证、建链、解码与绘制，不能作为被控端授权至主控物理显示的耗时。
+Windows full 使用原生 DXGI 提交，macOS 和 WSS 预览使用 Qt 换帧。记录从主控端点击「请求连接」到首帧提交或换帧的耗时。DXGI 提交仅表示 Present 调用成功，不证明画面已扫描到物理显示器。会话窗口标题显示「点击至首帧 … ms」。数值使用主控端单调时钟，包含发现、认证、建链、解码与绘制，不能作为被控端授权至主控物理显示的耗时。
 
 用同一构建的两个客户端连接，记录构建号、测试图或实际桌面、网络环境和每次连接的标题读数。错误验证码应无读数，正常连接每次只显示一个结果，缩放、重绘不改变结果，断开后复连重新计时。未出现画面时记录失败，不填 0。A9 正式 LAN 验收仍需用同一采集时钟或有误差上界的对齐证据测量 10 次授权至显示，p95 ≤2 秒。
 
 ### M1 首帧自动汇总（A9 辅助诊断）
 
-Windows `full` 或 macOS 开发包在本轮测试中设置 `MINIREMOTE_VIDEO_TRACE=1`。主控端每次 WebRTC 授权后首次完成 Qt 换帧会输出一个 `video_first_swap` 事件，其中 `authorization_to_first_swap_ms` 使用主控端单调时钟，起点是收到签名授权，终点是首帧完成换帧。`click_to_first_swap_ms` 仍保留为界面点击至首帧的对照值。事件只写入标准错误，不包含设备 ID、地址或验证码。
+Windows `full` 或 macOS 开发包在本轮测试中设置 `MINIREMOTE_VIDEO_TRACE=1`。主控端首次完成呈现会输出 `video_first_swap`（Qt）或 `video_first_present`（DXGI）。相应的 `authorization_to_first_swap_ms` 或 `authorization_to_first_present_ms` 使用主控端单调时钟，起点是收到签名授权，终点是对应的 Qt 换帧或 DXGI Present 成功。点击耗时字段也随事件名称使用 `swap` 或 `present`。事件只写入标准错误，不包含设备 ID、地址或验证码。
 
 把同一轮 10 次连接的主控端日志保存为 JSONL 后运行：
 
@@ -84,7 +84,7 @@ python scripts/check-first-frame-m1.py .\viewer-1.jsonl .\viewer-2.jsonl .\viewe
 $LASTEXITCODE
 ```
 
-脚本要求 10 个不同的会话尝试都同时有 `video_start` 和 `video_first_swap`。它按最近秩计算 `authorization_to_first_swap_ms` 的 p95，默认阈值为 2,000 ms。样本不足、缺首帧、重复事件或字段损坏时输出 `NOT_RUN` 并返回 2，10 次完整样本超出阈值时输出 `FAIL` 并返回 1，完整且过线时输出 `PASS` 并返回 0。该日志使用主控端时钟，不能替代两台物理设备同一采集时钟的正式 A9 首帧证据。
+脚本要求 10 个不同的会话尝试都同时有 `video_start` 和对应的首帧事件。Qt 换帧样本按最近秩计算 `authorization_to_first_swap_ms` 的 p95，默认阈值为 2,000 ms。样本不足、缺首帧、重复事件或字段损坏时输出 `NOT_RUN` 并返回 2，10 次完整样本超出阈值时输出 `FAIL` 并返回 1，完整且过线时输出 `PASS` 并返回 0。该日志使用主控端时钟，不能替代两台物理设备同一采集时钟的正式 A9 首帧证据。
 
 ### M1 30 分钟会话稳定性日志（A9 辅助诊断）
 
@@ -217,7 +217,7 @@ Select-String -Path .\capture-cpu.log,.\capture-auto.log -Pattern "capture_path=
 | 视频编码、发送等待 | WebRTC 累计编码时间增量除以新增编码帧数，累计发送等待增量除以新增发送包数。 |
 | 接收抖动缓冲、视频解码 | WebRTC 累计缓冲时间增量除以移出缓冲的新增帧数，累计解码时间增量除以新增解码帧数。两者与「收包至解码」有重叠。 |
 | 解码交付后排队、被替换的解码帧 | 视频接收回调至会话线程取走该帧的等待时间，另计本期在接收槽中被新帧覆盖的次数。 |
-| 预览接帧至 Qt 换帧 | 从预览组件接到新画面至该画面首次触发 `frameSwapped`，排除重复重绘。实际显示和输入反馈按 A2 单独测量。 |
+| 预览接帧至呈现 | Qt 路径记录新画面首次触发 `frameSwapped`。Windows full 记录新帧到 DXGI `Present` 成功的时间。实际显示和输入反馈按 A2 单独测量。 |
 
 被控端在现有 WSS 心跳中附带可选的 `video_timing_v1` 对象。耗时以整数微秒传递，包含有样本的 `acquire_us`、`readback_us`、`queue_us`、`submit_us`、`encoder_wait_us`、`encode_us`、`send_delay_us`，另用 `replaced` 记录帧数。主控忽略未知字段，缺样本时清空对应读数。断开后清空所有统计。旧端可忽略该对象，JPEG 会话不显示此分组。
 
@@ -236,7 +236,7 @@ Windows `full` 使用已锁定的 `MINIREMOTE_NV_HEADERS` 编译，运行时从�
 1. 重新构建原生库（含 `remoteVideoCreateV6`、`remoteVideoSendTexture`、`remoteVideoTakeFrame`、`remoteVideoSetWakeup`、`remoteVideoCanSubmit` 和 `remoteVideoStatsV3`），运行 `m1-video` 和 `pairing`，核对双端能力匹配、回退、无交集、签名绑定、旧版请求及重连清理。原生构建的 `nativeH264BridgeLoopback` 用固定 IDR 和编解码替身检查真实 PeerConnection、发送端可提交状态、错误 profile 拒绝、纹理引用释放、纹理失败后恢复 CPU 输入、奇数裁边、NV12 转换和编码失败上报，不能代替硬件验收。
 2. 源码构建可运行 `ctest --preset windows-release -R m1-h264-hardware -V`（Mac 换成 `macos-rtc`）。检查红色 IDR/P 帧和 320×180 → 640×360 → 320×180 切换。无硬解时跳过，记 `NOT_RUN`；仅在同时可用 NVENC 时额外检查编解码回环和码率切换。测试程序不放入发布包。
 3. 使用同提交 Windows `full` 被控端和 Windows `full` 或 macOS `macos-rtc` 主控端，先用测试图，再用实际主屏。Windows 仅有集显时确认 VP8 软件编解码。换用能运行 NVENC 的被控端搭配 NVDEC 或 VideoToolbox 主控端，确认「会话信息」为 H.264 硬件编解码，同时核对系统 GPU 视频引擎活动。记录两端版本、显卡、驱动、所选模式及出画情况。
-4. 两种模式都按下节切档、开启声音验证 Opus、断开重连，核对画面更新、控制授权和清屏。Windows 主控用 D3D11 且与 CUDA 设备匹配时，检查「会话信息 → 画面传递」显示「GPU · D3D11 纹理」。用 Qt 软件后端复测，核对「CPU · 图像转换」及颜色、比例和鼠标映射。Mac 主控使用硬解和 Qt Metal 后端时核对「GPU · Metal 纹理」，切到软件后端或 VP8 后应显示「CPU · 图像转换」。以上不计为 A2 性能通过。
+4. 两种模式都按下节切档、开启声音验证 Opus、断开重连，核对画面更新、控制授权和清屏。Windows full 用 DXGI 交换链呈现 H.264 或 VP8。H.264 检查「GPU · DXGI 独立交换链」，VP8 检查「VP8 上传 · DXGI 独立交换链」。故意提交没有原生纹理的 H.264 帧，确认窗口显示错误、清除视频并停用键鼠转发；重连确认恢复呈现。无桌面硬件条件的 CTest 不计入 A3。Mac 主控使用硬解和 Qt Metal 后端时核对「GPU · Metal 纹理」，切到软件后端或 VP8 后应显示「CPU · 图像转换」。以上不计为 A2 性能通过。
 
 在有图形会话和硬解的 Mac 上运行 `ctest --preset macos-dev -R m1-metal-preview -V`，确认 `metalPreview` 实际执行。用固定红色 IDR 验证 VideoToolbox 解码、Metal 颜色转换、Qt 窗口画面和清屏。测试在 CPU 回读时返回蓝色，检查 GPU 模式下回读次数为零，并验证无原生纹理时回退到蓝色。窗口抓图仅用于测试，不能替代双机 WebRTC 联测。
 

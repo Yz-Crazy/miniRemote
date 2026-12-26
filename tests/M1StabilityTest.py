@@ -59,6 +59,17 @@ class StabilityTest(unittest.TestCase):
         self.assertEqual(report["viewer"]["routes"], {"direct_udp": 5})
         self.assertEqual(report["physical_freeze_check"], "NOT_RUN")
 
+    def test_dxgi_submission_requires_continuous_samples(self):
+        host, viewer = traces()
+        for row in viewer[2:-2]:
+            row["dxgi_present_fps"] = row.pop("qt_fps")
+        report = stability.measure(self.write(host), self.write(viewer), duration_s=5)
+        self.assertEqual(report["viewer"]["min_dxgi_present_fps"], 60)
+        self.assertEqual(report["A9"], "NOT_RUN")
+        viewer[3]["dxgi_present_fps"] = 0
+        with self.assertRaises(stability.StabilityFailure):
+            stability.measure(self.write(host), self.write(viewer), duration_s=5)
+
     def test_detects_zero_fps_route_change_and_sample_gap(self):
         cases = [(traces(zero_at=3), "any", 2500),
                  (traces(route="relay"), "direct_udp", 2500),

@@ -124,6 +124,21 @@ class VideoComparison(unittest.TestCase):
         self.assertEqual(metrics["queue_us"], {"mean": 72.5, "p95": 126, "n": 120})
         self.assertEqual(metrics["replaced"]["total"], 120)
 
+    def test_dxgi_timings_must_match_across_recordings(self):
+        for index in (1, 3):
+            rows = trace_rows("viewer", str(index // 2))
+            rows[2] = dict(event="video_first_present")
+            for row in rows[3:-2]:
+                row["dxgi_present_fps"] = row.pop("qt_fps")
+                row["dxgi_present_ms"] = row.pop("swap_ms")
+            self.write(index, rows)
+            if index == 1:
+                with self.assertRaises(ValueError):
+                    diagnostics.compare(self.files)
+        delta = diagnostics.compare(self.files)["gpu_minus_cpu_mean"]
+        self.assertEqual(delta["dxgi_present_ms"], 0)
+        self.assertNotIn("swap_ms", delta)
+
     def test_reject_mixed_invalid_or_missing_evidence(self):
         for index, change in [
                 (2, lambda rows: rows.insert(-1, {"capture_path": "cpu_readback reason=nvenc_texture_encode"})),

@@ -63,8 +63,8 @@ public:
     bool hasPreviewFrame() const { return !previewFrame_.isNull(); }
     SessionDetails details() const override;
     SessionStats stats() const override { return liveStats_; }
-    void tracePresentation(double fps, double swapMs, bool gpuTexture) const;
-    void traceFirstSwap(qint64 clickToFirstSwapMs, bool gpuTexture) const;
+    void tracePresentation(double fps, double swapMs, bool gpuTexture, bool dxgi) const;
+    void traceFirstSwap(qint64 clickToFirstSwapMs, bool gpuTexture, bool dxgi) const;
     void setCaptureMethod(const QString &method);
     void enablePreview();
     bool previewRequested() const { return state() == Connected && previewRequested_; }
@@ -92,6 +92,7 @@ public:
     bool usesVideo() const { return videoFactory_.capabilities && videoFactory_.create; }
     const VideoQuality &videoQuality() const { return VideoQualities[qualityState_.currentTier()]; }
     bool requestQuality(int index) override;
+    bool vp8Video() const { return videoReady_ && videoProfile_.codec == VideoCodec::Vp8Libvpx; }
     bool hardwareEncoding() const { return role_ == Host && videoProfile_.codec == VideoCodec::H264Hardware; }
     void submitVideo(const CaptureFrame &image, const CaptureTiming &timing);
     void captureFailed(const QString &reason);

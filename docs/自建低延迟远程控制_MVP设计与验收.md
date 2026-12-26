@@ -21,7 +21,7 @@
 | 语言与构建 | **C++20、Qt 6 Quick/QML、CMake Presets**。两端媒体和设备层直接接 Windows/D3D11 接口，RTC 与 UI 各自经 C++ 接口衔接。原生 libwebrtc 用上游 GN/Ninja 单独构建，CMake 导入固定提交的头文件和产物。M0 固定 Qt、RTC 提交、编译器、运行库、SDK 和构建参数，并验证整应用链接与分发。 |
 | RTC | C++ libwebrtc `PeerConnection`，一路 H.264 视频、一路 Opus 音频、两个 DataChannel。通过编码器和解码器工厂接入硬件实现，使用 RTC 拥塞控制、反馈、发送配速、ICE、DTLS-SRTP 和 SCTP。 |
 | 被控端 | DXGI Desktop Duplication 取桌面，D3D11 做缩放和像素格式转换，NVIDIA NVENC 编 H.264，WASAPI loopback 采系统声并接入 RTC 音频设备适配层，`SendInput` 执行普通桌面会话的键鼠输入。 |
-| 主控端 | NVIDIA NVDEC 硬解 H.264，GPU 上将 NV12 转换为 RGBA D3D11 纹理。M0–M1 由 Qt Quick 渲染线程呈现，M2 计划切换到原生 D3D11 和 DXGI 交换链。WASAPI 播放音频。首版双端均采用 NVIDIA 参考机，以实际启用硬编、硬解和 GPU 纹理路径为验收项。 |
+| 主控端 | NVIDIA NVDEC 硬解 H.264，GPU 上将 NV12 转换为 RGBA D3D11 纹理。Windows `full` 主控只通过原生 D3D11 和 DXGI 交换链呈现，Qt Quick 管理会话界面。H.264 使用 NVIDIA CUDA RGBA 纹理交接，VP8 软件解码后上传到 D3D11。WASAPI 播放音频。首版双端均采用 NVIDIA 参考机，以实际启用硬编、硬解和 GPU 纹理路径为验收项。 |
 | 自建服务器 | Linux 上运行 C++/Qt Core + Network + WebSockets 的小型信令进程，用 OpenSSL 验证设备签名。WSS 在部署入口终止 TLS，内部信令端口仅限回环访问。coturn 提供 STUN 和 TURN/UDP，同一套配置可自建部署。每个实例手动预登记设备与允许路由的设备对，服务端无账号体系。 |
 
 M0 先实测 `1080p120` 的 H.264 profile/level 协商、无 B 帧码流和硬解实际吞吐。Qt 窗口用 D3D11 后端，视频纹理避免 CPU 回读。解码输出经 CUDA/D3D11 互操作写入预注册的 RGBA 纹理池，Qt 在场景图渲染线程包装纹理并保留其生命周期，按 GPU 同步结果交接和归还。记录实际 GPU 拷贝。Windows 两端均需实测，硬件规格或解码器宣称支持某个 level 不能替代测试。参考资料见末尾。
@@ -231,10 +231,11 @@ Qt Quick 继续负责会话窗口、工具栏和会话信息。视频画面按�
 
 - **M1 后半段**　Windows 双机局域网键鼠稳定后，并行验证 macOS 主控预览。通过 `CVMetalTextureCache` 将 VideoToolbox 输出的 `CVPixelBuffer` 映射为 Metal 纹理，在 GPU 上完成颜色转换，由 Qt Quick 缩放和呈现。
 - **M2 初期**　macOS 主控试用 MetalKit 的 `MTKView` 按帧绘制，复用 VideoToolbox 解码和 Metal 纹理转换，与 M1 的 Qt Quick 预览对照。
-- **M2 初期**　Windows 主控保留 Qt Quick 会话窗口、工具栏和会话信息。先在视频区域试用原生子窗口（`HWND`），复用 NVDEC 和 CUDA 输出的 D3D11 纹理，通过独立的 DXGI 交换链呈现。保留 M1 的 Qt Quick 纹理路径用于对照和回退。
+- **M2 初期**　Windows 主控保留 Qt Quick 会话窗口、工具栏和会话信息。视频区域使用原生子窗口（`HWND`）和独立的 DXGI 交换链。H.264 复用 NVDEC 与 CUDA 输出的 D3D11 纹理。呈现失败时显示错误并停止键鼠转发。
+  - **进度（2026-12-27）**　Windows `full` 主控只协商 H.264 硬解并使用原生 DXGI，不呈现 VP8 或 JPEG。H.264 原生纹理、失败显示、输入停用、窗口隐藏恢复、面板避让及清屏重连由专项用例覆盖。同机结果见 `artifacts/04f8c26-local/m2-native-h264-001/`。此结果不代表双机 A3 帧率和输入延迟通过。NVIDIA RGBA 纹理经同设备 D3D11 `CopyResource` 送入交换链，尚未实现直接 NV12 扫描输出。
   - 验证窗口缩放、切换全屏和不同显示缩放比例下的画面与鼠标坐标。工具栏和会话信息应完整可见、可操作，点击本地控件时不得把操作转发到被控端。
   - 本轮协助开启期间，按被控端选择的权限为每次通过验证的连接授权，主动撤销后重连仍为只读。打开和关闭会话信息时保留键鼠转发，面板内操作留在本地，面板外的远程画面继续接收输入。会话窗口失焦、授权撤销或断线时，释放已按下的键和鼠标按钮。
-  - 交互回归通过后，在同一台 Windows 真机上对比两条路径。确认输入到画面的反馈延迟有稳定改善且实际呈现帧率符合 A3 要求后，再将原生路径设为默认。
+  - 在 NVIDIA Windows 真机及双机拓扑补齐 A3 真实显示帧率和输入反馈延迟测量。
 - **M2 中期**　优化渲染调度、帧队列深度和垂直同步。在相同设备、刷新率、视频源和网络条件下对比切换前后的实际呈现帧率、丢帧和输入到画面的反馈延迟。macOS 预览结果单独归档。
 - **M2 验收**　Windows 双机按 A3 验证 `1080p120`，在局域网模拟弱网并按 A7 的同等门槛验证降档与恢复。`1440p60` 清晰档单独记录实测结果。在线 A7 仍在 M3 验收。
 

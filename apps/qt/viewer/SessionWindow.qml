@@ -46,7 +46,8 @@ ApplicationWindow {
         function onStatsChanged() {
             sessionInfo.presentationFps = preview.samplePresentationFps()
             sessionInfo.swapDelayMs = preview.sampleSwapDelayMs()
-            remoteWindow.presentation.tracePresentation(sessionInfo.presentationFps, sessionInfo.swapDelayMs, preview.gpuTexture)
+            remoteWindow.presentation.tracePresentation(sessionInfo.presentationFps, sessionInfo.swapDelayMs,
+                                                        preview.gpuTexture, preview.nativeVideo)
         }
         function onChanged() {
             if (remoteWindow.presentation.state === Session.Idle) {
@@ -100,6 +101,7 @@ ApplicationWindow {
                 visible: remoteWindow.presentation.controlAllowed
                 enabled: visible && remoteWindow.active && remoteWindow.visibility !== Window.Minimized
                          && remoteWindow.presentation.state === Session.Connected && remoteWindow.presentation.hasPreviewFrame
+                         && (!preview.nativeVideo || remoteWindow.info.rtc !== true || preview.dxgiActive)
                 onEnabledChanged: if (!enabled) checked = false
             }
             CheckBox {
@@ -166,6 +168,9 @@ ApplicationWindow {
         presentation: remoteWindow.presentation
         frameSize: preview.frameSize
         gpuTexture: preview.gpuTexture
+        nativeVideo: preview.nativeVideo
+        dxgiActive: preview.dxgiActive
+        dxgiError: preview.dxgiError
         qualityName: remoteWindow.qualityNames[remoteWindow.info.qualityIndex] || "—"
         parent: Overlay.overlay
         x: parent.width - width - 10
@@ -177,7 +182,12 @@ ApplicationWindow {
     PreviewItem {
         id: preview
         anchors.fill: parent
-        visible: remoteWindow.presentation.hasPreviewFrame
+        visible: remoteWindow.presentation.hasPreviewFrame && !preview.dxgiError.length
+        panelArea: sessionInfo.visible ? Qt.rect(sessionInfo.x, sessionInfo.y, sessionInfo.width, sessionInfo.height)
+                                       : Qt.rect(0, 0, 0, 0)
+        menuArea: qualityMenu.visible ? qualityButton.mapToItem(null, qualityMenu.x, qualityMenu.y,
+                                                              qualityMenu.width, qualityMenu.height)
+                                      : Qt.rect(0, 0, 0, 0)
         mouseSession: forwardMouse.enabled && forwardMouse.checked ? remoteWindow.presentation : null
         keyboardSession: forwardKeyboard.enabled && forwardKeyboard.checked && activeFocus ? remoteWindow.presentation : null
         onActiveFocusChanged: if (!activeFocus) forwardKeyboard.checked = false
@@ -188,15 +198,17 @@ ApplicationWindow {
         frameSource: remoteWindow.presentation
         onFirstSwapChanged: {
             if (clickToFirstSwapMs >= 0) {
-                remoteWindow.presentation.traceFirstSwap(clickToFirstSwapMs, preview.gpuTexture)
+                remoteWindow.presentation.traceFirstSwap(clickToFirstSwapMs, preview.gpuTexture, preview.nativeVideo)
                 remoteWindow.finishAttempt(clickToFirstSwapMs)
             }
         }
     }
     Label {
+        objectName: "previewStatus"
         anchors.centerIn: parent
-        visible: !remoteWindow.presentation.hasPreviewFrame
+        visible: !remoteWindow.presentation.hasPreviewFrame || preview.dxgiError.length > 0
         color: Theme.muted
-        text: remoteWindow.presentation.previewAvailable ? qsTr("等待画面") : qsTr("被控端未提供画面")
+        text: preview.dxgiError.length > 0 ? preview.dxgiError
+              : remoteWindow.presentation.previewAvailable ? qsTr("等待画面") : qsTr("被控端未提供画面")
     }
 }

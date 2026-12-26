@@ -1,6 +1,8 @@
 #include "PreviewItem.h"
-
-#include <QMouseEvent>
+#ifdef MINIREMOTE_NATIVE_DXGI
+#include "windows/media/DxgiPreview.h"
+#include <QTimer>
+#endif
 #include <QSGSimpleTextureNode>
 #include <QSGTexture>
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
@@ -9,10 +11,141 @@
 #ifdef Q_OS_MACOS
 #include "apple/media/MetalVideo.h"
 #endif
+#include <QMouseEvent>
 #include <QQuickWindow>
 #include <limits>
 
 using remote::InputEvent;
+
+PreviewItem::PreviewItem(QQuickItem *parent) : QQuickItem(parent)
+{
+    setFlag(ItemHasContents);
+#ifdef MINIREMOTE_NATIVE_DXGI
+    connect(this, &PreviewItem::overlaysChanged, this, &QQuickItem::polish);
+#endif
+}
+
+PreviewItem::~PreviewItem() = default;
+
+bool PreviewItem::nativeVideo() const
+{
+#ifdef MINIREMOTE_NATIVE_DXGI
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool PreviewItem::nativeRtcVideo() const
+{
+    return nativeVideo();
+}
+
+#ifdef MINIREMOTE_NATIVE_DXGI
+void PreviewItem::setDxgiError(const QString &error)
+{
+    if (error == dxgiError_)
+        return;
+    dxgiError_ = error;
+    emit dxgiErrorChanged();
+}
+
+void PreviewItem::stopDxgi()
+{
+    dxgi_.reset();
+    presentationClock_.invalidate();
+    presentedFrames_ = swapSamples_ = 0;
+    swapDelayNs_ = 0;
+    if (gpuTexture_) {
+        gpuTexture_ = false;
+        emit gpuTextureChanged();
+    }
+    if (dxgiActive_) {
+        dxgiActive_ = false;
+        emit dxgiActiveChanged();
+    }
+}
+
+void PreviewItem::itemChange(ItemChange change, const ItemChangeData &data)
+{
+    QQuickItem::itemChange(change, data);
+    if (change == ItemSceneChange)
+        stopDxgi();
+    if (change == ItemVisibleHasChanged && !data.boolValue && dxgi_)
+        dxgi_->hide();
+    if (change == ItemSceneChange || change == ItemVisibleHasChanged || change == ItemDevicePixelRatioHasChanged)
+        polish();
+}
+
+void PreviewItem::updatePolish()
+{
+    if (nativeRtcVideo() && dxgiError_.isEmpty() && frame_.isValid())
+        presentDxgi();
+}
+
+void PreviewItem::presentDxgi()
+{
+    if (!window() || !isVisible() || frameRect().isEmpty()) {
+        if (dxgi_)
+            dxgi_->hide();
+        return;
+    }
+    if (!presentationClock_.isValid())
+        presentationClock_.start();
+    const auto scale = window()->effectiveDevicePixelRatio();
+    const auto pixels = [scale](QRectF area) {
+        return QRectF(area.topLeft() * scale, area.size() * scale).toAlignedRect();
+    };
+    if (!dxgi_)
+        dxgi_ = std::make_unique<remote::DxgiPreview>();
+    using Result = remote::DxgiPreview::Result;
+    auto result = Result::Failed;
+    if (dxgi_->position(reinterpret_cast<HWND>(window()->winId()), pixels(mapRectToScene(frameRect())),
+                        pixels(panelArea_), pixels(menuArea_))) {
+        if (dxgiActive_ && lastPainted_ == revision_ && dxgi_->visible())
+            return;
+        result = dxgi_->present(frame_);
+    }
+    if (result == Result::Busy) {
+        // Keep just the current frame. A later arrival supersedes this retry.
+        if (!retryPending_) {
+            retryPending_ = true;
+            QTimer::singleShot(4, this, [this] {
+                retryPending_ = false;
+                if (dxgi_ && (lastPainted_ != revision_ || !dxgi_->visible()))
+                    presentDxgi();
+            });
+        }
+        return;
+    }
+    if (result == Result::Failed) {
+        releaseInput();
+        stopDxgi();
+        setDxgiError(tr("DXGI 视频呈现失败，请断开后重新连接。"));
+        qWarning("DXGI video presentation failed");
+        return;
+    }
+    if (!dxgiActive_) {
+        dxgiActive_ = true;
+        emit dxgiActiveChanged();
+    }
+    if (gpuTexture_ != bool(frame_.getNativeResource)) {
+        gpuTexture_ = bool(frame_.getNativeResource);
+        emit gpuTextureChanged();
+    }
+    if (lastPainted_ == revision_)
+        return;
+    lastPainted_ = revision_;
+    ++presentedFrames_;
+    swapDelayNs_ += frameClock_.nsecsElapsed();
+    ++swapSamples_;
+    if (clickTimer_.isValid()) {
+        firstSwapMs_ = clickTimer_.elapsed();
+        clickTimer_.invalidate();
+        emit firstSwapChanged();
+    }
+}
+#endif
 
 static qint16 buttonCode(Qt::MouseButton button)
 {
@@ -34,6 +167,9 @@ void PreviewItem::beginAttempt()
 
 void PreviewItem::resetAttempt()
 {
+#ifdef MINIREMOTE_NATIVE_DXGI
+    setFrame({});
+#endif
     ++attempt_;
     clickTimer_.invalidate();
     presentationClock_.invalidate();
@@ -101,9 +237,25 @@ void PreviewItem::setFrame(const remote::VideoFrame &frame)
     const bool resized = QSize(frame.width, frame.height) != frameSize();
     if (resized)
         releaseInput();
+#ifdef MINIREMOTE_NATIVE_DXGI
+    if (nativeVideo() && !frame.isValid()) {
+        releaseInput();
+        stopDxgi();
+        setDxgiError({});
+    }
+#endif
     frame_ = frame;
     frameClock_.start();
     ++revision_;
+#ifdef MINIREMOTE_NATIVE_DXGI
+    if (nativeRtcVideo()) {
+        if (frame.isValid() && dxgiError_.isEmpty())
+            presentDxgi();
+        if (resized)
+            emit frameChanged();
+        return;
+    }
+#endif
     if (!frame.isValid() && gpuTexture_) {
         gpuTexture_ = false;
         emit gpuTextureChanged();
@@ -270,6 +422,17 @@ void PreviewItem::wheelEvent(QWheelEvent *event)
                        forwardMouse(event->position(), InputEvent::Wheel, qint16(delta)));
 }
 
+void PreviewItem::geometryChange(const QRectF &next, const QRectF &previous)
+{
+    QQuickItem::geometryChange(next, previous);
+#ifdef MINIREMOTE_NATIVE_DXGI
+    if (nativeRtcVideo())
+        polish();
+#endif
+    if (next.size() != previous.size())
+        update();
+}
+
 namespace {
 
 // Destroy the scene graph wrapper before returning its surface to the decoder.
@@ -293,16 +456,13 @@ struct PreviewNode final : QSGNode {
 
 }
 
-void PreviewItem::geometryChange(const QRectF &next, const QRectF &previous)
-{
-    QQuickItem::geometryChange(next, previous);
-    if (next.size() != previous.size())
-        update();
-}
-
 QSGNode *PreviewItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
 {
     std::unique_ptr<PreviewNode> node(static_cast<PreviewNode *>(old));
+#ifdef MINIREMOTE_NATIVE_DXGI
+    if (nativeRtcVideo() && frame_.isValid())
+        return nullptr;
+#endif
     const auto target = frameRect();
     if (target.isEmpty() || !window())
         return nullptr;

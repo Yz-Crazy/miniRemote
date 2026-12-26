@@ -892,7 +892,7 @@ void Session::traceVideo(const char *event, QJsonObject fields) const
     qInfo("video_trace=%s", QJsonDocument(fields).toJson(QJsonDocument::Compact).constData());
 }
 
-void Session::tracePresentation(double fps, double swapMs, bool gpuTexture) const
+void Session::tracePresentation(double fps, double swapMs, bool gpuTexture, bool dxgi) const
 {
     if (!videoTrace_ || role_ != Viewer || !videoReady_ || !liveStats_.hasValues())
         return;
@@ -900,9 +900,9 @@ void Session::tracePresentation(double fps, double swapMs, bool gpuTexture) cons
     const auto size = previewFrame_.size();
     QJsonObject fields{{"width", size.width()}, {"height", size.height()}, {"gpu_texture", gpuTexture}};
     if (fps >= 0)
-        fields.insert("qt_fps", fps);
+        fields.insert(dxgi ? "dxgi_present_fps" : "qt_fps", fps);
     if (swapMs >= 0)
-        fields.insert("swap_ms", swapMs);
+        fields.insert(dxgi ? "dxgi_present_ms" : "swap_ms", swapMs);
     const auto add = [&](const char *name, const std::optional<double> &value) {
         if (value)
             fields.insert(name, *value);
@@ -924,7 +924,7 @@ void Session::tracePresentation(double fps, double swapMs, bool gpuTexture) cons
     traceVideo("video_sample", fields);
 }
 
-void Session::traceFirstSwap(qint64 clickToFirstSwapMs, bool gpuTexture) const
+void Session::traceFirstSwap(qint64 clickToFirstSwapMs, bool gpuTexture, bool dxgi) const
 {
     if (!videoTrace_ || role_ != Viewer || !videoReady_ || authorizationMonotonicUs_ < 0 ||
         clickToFirstSwapMs < 0)
@@ -932,6 +932,14 @@ void Session::traceFirstSwap(qint64 clickToFirstSwapMs, bool gpuTexture) const
     const auto now = QDeadlineTimer::current(Qt::PreciseTimer).deadlineNSecs() / 1000;
     if (now < authorizationMonotonicUs_)
         return;
+    if (dxgi) {
+        traceVideo("video_first_present", {
+            {"authorization_to_first_present_ms", (now - authorizationMonotonicUs_) / 1000.0},
+            {"click_to_first_present_ms", clickToFirstSwapMs},
+            {"gpu_texture", gpuTexture}
+        });
+        return;
+    }
     traceVideo("video_first_swap", {
         {"authorization_to_first_swap_ms", (now - authorizationMonotonicUs_) / 1000.0},
         {"click_to_first_swap_ms", clickToFirstSwapMs},
@@ -1436,8 +1444,11 @@ void Session::receiveHello(const QJsonObject &message)
             return;
         }
         requestedDecoders_ = videoFactory_.capabilities(false);
+#ifdef MINIREMOTE_NATIVE_DXGI
+        requestedDecoders_ &= VideoCodecs(VideoCodec::H264Hardware);
+#endif
         if (!requestedDecoders_) {
-            finish(tr("主控端没有可用的视频解码器。"), "close");
+            finish(tr("主控端没有可用的 H.264 硬件解码器。"), "close");
             return;
         }
         request.insert("video_decoders", requestedDecoders_.toInt());
@@ -1522,6 +1533,12 @@ void Session::receiveRequest(const QJsonObject &message)
 void Session::receiveAuthorization(const QJsonObject &message)
 {
     const bool rtc = message.contains("video");
+#ifdef MINIREMOTE_NATIVE_DXGI
+    if (!rtc) {
+        finish(tr("Windows full 主控仅支持原生 H.264 视频，请升级被控端后重连。"), "close");
+        return;
+    }
+#endif
     if ((rtc && !usesVideo()) || (usesVideo() && message.contains("preview")) ||
         (requestedDecoders_ && !rtc) || (!requestedDecoders_ && message.contains("video_encoders"))) {
         finish(tr("两端视频版本不匹配，请使用同一版本的客户端。"), "close");

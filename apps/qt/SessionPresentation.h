@@ -89,6 +89,7 @@ public:
     remote::VideoFrame videoFrame() const { return session_.videoFrame(); }
     bool hasPreviewFrame() const { return session_.hasPreviewFrame(); }
 
+    Q_INVOKABLE bool rtcVideo() const { return session_.details().rtc; }
     Q_INVOKABLE void disconnectPeer() { session_.disconnectPeer(); }
     Q_INVOKABLE void stopListening() { session_.stopListening(); }
     Q_INVOKABLE void setControlAllowed(bool allowed) { session_.setControlAllowed(allowed); }
@@ -111,11 +112,14 @@ public:
         return session_.setRefreshPolicy(static_cast<remote::Session::RefreshPolicy>(policy));
     }
     Q_INVOKABLE bool requestQuality(int index) { return session_.requestQuality(index); }
-    Q_INVOKABLE void tracePresentation(double fps, double swapMs, bool gpuTexture) const
+    Q_INVOKABLE void tracePresentation(double fps, double swapMs, bool gpuTexture, bool dxgi) const
     {
-        session_.tracePresentation(fps, swapMs, gpuTexture);
+        session_.tracePresentation(fps, swapMs, gpuTexture, dxgi);
     }
-    Q_INVOKABLE void traceFirstSwap(qint64 ms, bool gpuTexture) const { session_.traceFirstSwap(ms, gpuTexture); }
+    Q_INVOKABLE void traceFirstSwap(qint64 ms, bool gpuTexture, bool dxgi) const
+    {
+        session_.traceFirstSwap(ms, gpuTexture, dxgi);
+    }
     bool sendInput(const remote::InputEvent &event) { return session_.sendInput(event); }
 
 signals:
