@@ -34,6 +34,7 @@ add_library(remote-core STATIC
     src/api/Connection.h
     src/api/InputEvent.h
     src/api/SessionState.h
+    src/api/SessionStats.h
     src/api/VideoFrame.h
     src/api/VideoQuality.h
     src/core/Identity.cpp

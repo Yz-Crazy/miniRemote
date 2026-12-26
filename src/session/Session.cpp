@@ -25,6 +25,7 @@
 #include <QtEndian>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <utility>
 
 namespace remote {
@@ -46,6 +47,85 @@ bool isSiteAddress(const QHostAddress &address)
     return address == QHostAddress::LocalHost ||
            (address.protocol() == QAbstractSocket::IPv4Protocol && address.isPrivateUse() &&
             (address.toIPv4Address() & 255) != 255);
+}
+
+std::optional<double> metricValue(const QVariantMap &metrics, const char *key)
+{
+    const auto value = metrics.value(QLatin1String(key));
+    return value.isValid() ? std::optional<double>(value.toDouble()) : std::nullopt;
+}
+
+std::optional<std::uint64_t> metricCount(const QVariantMap &metrics, const char *key)
+{
+    const auto value = metrics.value(QLatin1String(key));
+    if (!value.isValid())
+        return std::nullopt;
+    bool ok = false;
+    const auto count = value.toULongLong(&ok);
+    return ok ? std::optional<std::uint64_t>(count) : std::nullopt;
+}
+
+QVariantMap metricsMap(const SessionStats &stats)
+{
+    QVariantMap result;
+    const auto add = [&result](const char *key, const auto &value) {
+        if (value)
+            result.insert(QLatin1String(key), *value);
+    };
+    add("rttMs", stats.rttMs);
+    add("frameMs", stats.frameMs);
+    add("fps", stats.fps);
+    add("videoMbps", stats.videoMbps);
+    add("downMbps", stats.downMbps);
+    add("upMbps", stats.upMbps);
+    add("lossPercent", stats.lossPercent);
+    add("acquireMs", stats.acquireMs);
+    add("readbackMs", stats.readbackMs);
+    add("captureQueueMs", stats.captureQueueMs);
+    add("captureReplaced", stats.captureReplaced);
+    add("submitMs", stats.submitMs);
+    add("encoderWaitMs", stats.encoderWaitMs);
+    add("encodeMs", stats.encodeMs);
+    add("sendDelayMs", stats.sendDelayMs);
+    add("jitterBufferMs", stats.jitterBufferMs);
+    add("decodeMs", stats.decodeMs);
+    add("sinkWaitMs", stats.sinkWaitMs);
+    add("sinkReplaced", stats.sinkReplaced);
+    if (stats.route == SessionRoute::DirectUdp)
+        result.insert("route", "direct_udp");
+    else if (stats.route == SessionRoute::Relay)
+        result.insert("route", "relay");
+    return result;
+}
+
+SessionStats sessionStats(const QVariantMap &metrics)
+{
+    SessionStats stats;
+    stats.rttMs = metricValue(metrics, "rttMs");
+    stats.frameMs = metricValue(metrics, "frameMs");
+    stats.fps = metricValue(metrics, "fps");
+    stats.videoMbps = metricValue(metrics, "videoMbps");
+    stats.downMbps = metricValue(metrics, "downMbps");
+    stats.upMbps = metricValue(metrics, "upMbps");
+    stats.lossPercent = metricValue(metrics, "lossPercent");
+    stats.acquireMs = metricValue(metrics, "acquireMs");
+    stats.readbackMs = metricValue(metrics, "readbackMs");
+    stats.captureQueueMs = metricValue(metrics, "captureQueueMs");
+    stats.captureReplaced = metricCount(metrics, "captureReplaced");
+    stats.submitMs = metricValue(metrics, "submitMs");
+    stats.encoderWaitMs = metricValue(metrics, "encoderWaitMs");
+    stats.encodeMs = metricValue(metrics, "encodeMs");
+    stats.sendDelayMs = metricValue(metrics, "sendDelayMs");
+    stats.jitterBufferMs = metricValue(metrics, "jitterBufferMs");
+    stats.decodeMs = metricValue(metrics, "decodeMs");
+    stats.sinkWaitMs = metricValue(metrics, "sinkWaitMs");
+    stats.sinkReplaced = metricCount(metrics, "sinkReplaced");
+    const auto route = metrics.value("route").toString();
+    if (route == "direct_udp")
+        stats.route = SessionRoute::DirectUdp;
+    else if (route == "relay")
+        stats.route = SessionRoute::Relay;
+    return stats;
 }
 
 QByteArray hostInfoBytes(const Transcript &transcript, const QJsonObject &info)
@@ -907,6 +987,11 @@ QVariantMap Session::sessionInfo() const
     return info;
 }
 
+QVariantMap Session::liveStats() const
+{
+    return metricsMap(liveStats_);
+}
+
 void Session::traceVideo(const char *event, QJsonObject fields) const
 {
     static const auto runId = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -922,7 +1007,7 @@ void Session::traceVideo(const char *event, QJsonObject fields) const
 
 void Session::tracePresentation(double fps, double swapMs, bool gpuTexture) const
 {
-    if (!videoTrace_ || role_ != Viewer || !videoReady_ || liveStats_.isEmpty())
+    if (!videoTrace_ || role_ != Viewer || !videoReady_ || !liveStats_.hasValues())
         return;
     // Keep addresses, device identifiers and other session metadata out of diagnostics.
     const auto size = previewFrame_.size();
@@ -931,8 +1016,9 @@ void Session::tracePresentation(double fps, double swapMs, bool gpuTexture) cons
         fields.insert("qt_fps", fps);
     if (swapMs >= 0)
         fields.insert("swap_ms", swapMs);
+    const auto metrics = metricsMap(liveStats_);
     const auto add = [&](const char *key, const char *name) {
-        const auto value = liveStats_.value(key);
+        const auto value = metrics.value(key);
         if (value.isValid())
             fields.insert(name, value.toDouble());
     };
@@ -945,8 +1031,8 @@ void Session::tracePresentation(double fps, double swapMs, bool gpuTexture) cons
     add("decodeMs", "decode_ms");
     add("sinkWaitMs", "sink_wait_ms");
     add("sinkReplaced", "sink_replaced");
-    if (liveStats_.value("route").isValid())
-        fields.insert("route", liveStats_.value("route").toString());
+    if (metrics.value("route").isValid())
+        fields.insert("route", metrics.value("route").toString());
     traceVideo("video_sample", fields);
 }
 
@@ -1033,7 +1119,7 @@ void Session::sampleStats()
     }
     if (previewAvailable_)
         metrics.insert("fps", 1000.0 * std::exchange(receivedFrames_, 0) / elapsed);
-    liveStats_ = std::move(metrics);
+    liveStats_ = sessionStats(metrics);
     emit statsChanged();
 }
 
@@ -1695,7 +1781,7 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     statsTimer_.stop();
     hostInfo_.clear();
     authorizationMonotonicUs_ = -1;
-    liveStats_.clear();
+    liveStats_ = {};
     previousStats_ = {};
     captureStats_ = {};
     hostTiming_ = {};

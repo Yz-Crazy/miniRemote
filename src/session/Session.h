@@ -5,6 +5,7 @@
 #include "api/VideoQuality.h"
 #include "api/Connection.h"
 #include "api/SessionState.h"
+#include "api/SessionStats.h"
 #include "api/VideoFrame.h"
 #include "core/VideoQualityState.h"
 #include "input/DesktopKeyboard.h"
@@ -96,7 +97,8 @@ public:
     QImage previewFrame() const { return previewFrame_.image(); }
     bool hasPreviewFrame() const { return !previewFrame_.isNull(); }
     QVariantMap sessionInfo() const;
-    QVariantMap liveStats() const { return liveStats_; }
+    SessionStats stats() const { return liveStats_; }
+    QVariantMap liveStats() const;
     Q_INVOKABLE void tracePresentation(double fps, double swapMs, bool gpuTexture) const;
     Q_INVOKABLE void traceFirstSwap(qint64 clickToFirstSwapMs, bool gpuTexture) const;
     void setCaptureMethod(const QString &method);
@@ -217,7 +219,7 @@ private:
     QTimer previewFrameTimer_;
     QString captureMethod_;
     QVariantMap hostInfo_;
-    QVariantMap liveStats_;
+    SessionStats liveStats_;
     QTimer statsTimer_;
     QElapsedTimer statsClock_;
     const bool videoTrace_ = qEnvironmentVariableIntValue("MINIREMOTE_VIDEO_TRACE") == 1;
