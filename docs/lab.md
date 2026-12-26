@@ -18,7 +18,7 @@
 
 新增 Qt-free `SessionStats`，用可选数值、整数帧替换计数和路由枚举表达现有实时指标。`Session::stats()` 返回该结构，原 `liveStats()` 将它转换成 QML 使用的 `QVariantMap`。性能面板字段和单位沿用现有行为。
 
-CMake 新增不链接 Qt 的 `remote-api` 接口目标，集中提供上述公共头文件和 include 路径，并向使用方声明 C++20 要求。`macos-api` 预设可在不查找 Qt、OpenSSL 或 WebRTC 的情况下单独配置该目标，供原生端通过 CMake 子目录方式导入。共享核心也通过该目标公开 API。完整客户端构建流程不变。
+CMake 新增不链接 Qt 的 `remote-api` 接口目标，集中提供上述公共头文件和 include 路径，并向使用方声明 C++20 要求。新增 Qt-free `SessionDetails` 承载连接地址、双方版本和系统、采集方式及媒体协商状态，Qt `sessionInfo()` 负责转换成兼容 QML 的 `QVariantMap`。`macos-api` 预设可在不查找 Qt、OpenSSL 或 WebRTC 的情况下单独配置该目标，供原生端通过 CMake 子目录方式导入。完整客户端构建流程不变。
 
 在开发机构建中运行 `ctest --preset macos-dev -R '^m1-core$' --output-on-failure`，验证核心消息边界、媒体能力签名绑定、会话标识匹配、身份签名校验、输入包会话绑定和重放拒绝、本地授权在会话限制及重连间的状态规则、画质协商规则，以及会话生命周期阶段迁移。M1.5 的无 Qt Quick/QML 源码副本构建和连接、授权、视频帧及断线释放回归已通过。后续仍需将 Qt 网络与事件循环依赖从共享会话实现中抽离，并完成 Windows 构建和双机验收。
 

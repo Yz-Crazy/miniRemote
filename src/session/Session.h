@@ -4,6 +4,7 @@
 #include "core/InputAuthorization.h"
 #include "api/VideoQuality.h"
 #include "api/Connection.h"
+#include "api/SessionDetails.h"
 #include "api/SessionState.h"
 #include "api/SessionStats.h"
 #include "api/VideoFrame.h"
@@ -97,6 +98,7 @@ public:
     QImage previewFrame() const { return previewFrame_.image(); }
     bool hasPreviewFrame() const { return !previewFrame_.isNull(); }
     QVariantMap sessionInfo() const;
+    SessionDetails details() const;
     SessionStats stats() const { return liveStats_; }
     QVariantMap liveStats() const;
     Q_INVOKABLE void tracePresentation(double fps, double swapMs, bool gpuTexture) const;
@@ -218,7 +220,7 @@ private:
     PreviewFrame previewFrame_;
     QTimer previewFrameTimer_;
     QString captureMethod_;
-    QVariantMap hostInfo_;
+    SessionDetails hostDetails_;
     SessionStats liveStats_;
     QTimer statsTimer_;
     QElapsedTimer statsClock_;

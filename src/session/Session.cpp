@@ -968,23 +968,52 @@ QVariantMap Session::sessionInfo() const
 {
     if (role_ != Viewer || state() != Connected || !socket_)
         return {};
-    auto info = hostInfo_;
-    info.insert("viewerIp", socket_->localAddress().toString());
-    info.insert("hostIp", socket_->peerAddress().toString());
-    info.insert("loopback", socket_->peerAddress().isLoopback());
-    info.insert("viewerVersion", QCoreApplication::applicationVersion());
-    info.insert("viewerSystem", QSysInfo::prettyProductName());
-    info.insert("rtc", previewAvailable_ && usesVideo());
-    info.insert("videoReady", videoReady_);
-    info.insert("qualityIndex", qualityState_.currentTier());
-    info.insert("qualityPending", qualityState_.pendingTier() >= 0);
-    info.insert("qualityRejected", qualityState_.rejected());
-    info.insert("audio", videoProfile_.audio);
-    if (videoReady_) {
-        info.insert("videoCodec", videoProfile_.codec == VideoCodec::Vp8Libvpx ? "VP8" : "H.264");
-        info.insert("hardwareVideo", videoProfile_.codec == VideoCodec::H264Hardware);
+    const auto current = details();
+    QVariantMap info{
+        {"hostSystem", QString::fromStdString(current.hostSystem)},
+        {"hostVersion", QString::fromStdString(current.hostVersion)},
+        {"capture", QString::fromStdString(current.captureMethod)},
+        {"qualitySupported", current.qualitySupported},
+        {"viewerIp", QString::fromStdString(current.viewerAddress)},
+        {"hostIp", QString::fromStdString(current.hostAddress)},
+        {"loopback", current.loopback},
+        {"viewerVersion", QString::fromStdString(current.viewerVersion)},
+        {"viewerSystem", QString::fromStdString(current.viewerSystem)},
+        {"rtc", current.rtc},
+        {"videoReady", current.videoReady},
+        {"qualityIndex", current.qualityIndex},
+        {"qualityPending", current.qualityPending},
+        {"qualityRejected", current.qualityRejected},
+        {"audio", current.audio}
+    };
+    if (current.videoReady) {
+        info.insert("videoCodec", QString::fromStdString(current.videoCodec));
+        info.insert("hardwareVideo", current.hardwareVideo);
     }
     return info;
+}
+
+SessionDetails Session::details() const
+{
+    if (role_ != Viewer || state() != Connected || !socket_)
+        return {};
+    auto current = hostDetails_;
+    current.viewerAddress = socket_->localAddress().toString().toStdString();
+    current.hostAddress = socket_->peerAddress().toString().toStdString();
+    current.loopback = socket_->peerAddress().isLoopback();
+    current.viewerVersion = QCoreApplication::applicationVersion().toStdString();
+    current.viewerSystem = QSysInfo::prettyProductName().toStdString();
+    current.rtc = previewAvailable_ && usesVideo();
+    current.videoReady = videoReady_;
+    current.qualityIndex = qualityState_.currentTier();
+    current.qualityPending = qualityState_.pendingTier() >= 0;
+    current.qualityRejected = qualityState_.rejected();
+    current.audio = videoProfile_.audio;
+    if (videoReady_) {
+        current.videoCodec = videoProfile_.codec == VideoCodec::Vp8Libvpx ? "VP8" : "H.264";
+        current.hardwareVideo = videoProfile_.codec == VideoCodec::H264Hardware;
+    }
+    return current;
 }
 
 QVariantMap Session::liveStats() const
@@ -1311,7 +1340,7 @@ bool Session::receiveVideoDescription(const QJsonObject &message)
 bool Session::requestQuality(int index)
 {
     if (role_ != Viewer || state() != Connected || !videoReady_ || !hasPreviewFrame() ||
-        !hostInfo_.value("qualitySupported").toBool() || heartbeatDeadline_.hasExpired() ||
+        !hostDetails_.qualitySupported || heartbeatDeadline_.hasExpired() ||
         !qualityState_.canRequest(index))
         return false;
     qualityState_.beginRequest(index);
@@ -1665,10 +1694,10 @@ void Session::receiveAuthorization(const QJsonObject &message)
     const auto infoSignature = field(message, "host_info_signature", 1, MaxSignatureBytes);
     if (!info.isEmpty() && !infoSignature.isEmpty() &&
         Identity::verify(transcript_.hostKey, hostInfoBytes(transcript_, info), infoSignature)) {
-        hostInfo_.insert("hostSystem", info.value("system").toString().left(96));
-        hostInfo_.insert("hostVersion", info.value("version").toString().left(32));
-        hostInfo_.insert("capture", info.value("capture").toString().left(16));
-        hostInfo_.insert("qualitySupported", rtc && info.value("quality_version").toInt() == 1);
+        hostDetails_.hostSystem = info.value("system").toString().left(96).toStdString();
+        hostDetails_.hostVersion = info.value("version").toString().left(32).toStdString();
+        hostDetails_.captureMethod = info.value("capture").toString().left(16).toStdString();
+        hostDetails_.qualitySupported = rtc && info.value("quality_version").toInt() == 1;
     }
     videoProfile_ = profile;
     authorizationMonotonicUs_ = rtc && role_ == Viewer
@@ -1779,7 +1808,7 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     emit stopCapture();
     videoTimer_.stop();
     statsTimer_.stop();
-    hostInfo_.clear();
+    hostDetails_ = {};
     authorizationMonotonicUs_ = -1;
     liveStats_ = {};
     previousStats_ = {};

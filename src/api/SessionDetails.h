@@ -1,0 +1,28 @@
+#pragma once
+
+#include <string>
+
+namespace remote {
+
+/** Connection and media details presented by a connected viewer session. */
+struct SessionDetails {
+    std::string viewerAddress;
+    std::string hostAddress;
+    std::string hostVersion;
+    std::string viewerVersion;
+    std::string hostSystem;
+    std::string viewerSystem;
+    std::string captureMethod;
+    std::string videoCodec;
+    bool loopback = false;
+    bool qualitySupported = false;
+    bool rtc = false;
+    bool videoReady = false;
+    bool qualityPending = false;
+    bool qualityRejected = false;
+    bool audio = false;
+    bool hardwareVideo = false;
+    int qualityIndex = 0;
+};
+
+} // namespace remote

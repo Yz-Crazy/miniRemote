@@ -16,6 +16,7 @@ target_compile_features(remote-api INTERFACE cxx_std_20)
 target_sources(remote-api INTERFACE
     src/api/Connection.h
     src/api/InputEvent.h
+    src/api/SessionDetails.h
     src/api/SessionState.h
     src/api/SessionStats.h
     src/api/VideoFrame.h
