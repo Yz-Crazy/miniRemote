@@ -12,6 +12,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(MINIREMOTE_API_ONLY "Configure only the Qt-free public API target" OFF)
 add_library(remote-api INTERFACE)
 target_include_directories(remote-api INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(remote-api INTERFACE cxx_std_20)
 target_sources(remote-api INTERFACE
     src/api/Connection.h
     src/api/InputEvent.h
