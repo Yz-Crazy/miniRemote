@@ -1,4 +1,4 @@
-#include "InputStream.h"
+#include "core/InputStream.h"
 
 #include "core/Protocol.h"
 

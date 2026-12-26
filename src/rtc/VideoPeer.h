@@ -1,6 +1,6 @@
 #pragma once
 
-#include "input/InputStream.h"
+#include "core/InputStream.h"
 #include "media/AudioFrames.h"
 #include "media/CaptureFrame.h"
 #include "media/PreviewFrame.h"

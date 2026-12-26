@@ -1,4 +1,5 @@
 #include "core/Identity.h"
+#include "core/InputStream.h"
 #include "core/Protocol.h"
 
 #include <QTemporaryDir>
@@ -49,6 +50,27 @@ private slots:
         QVERIFY(!signature.isEmpty());
         QVERIFY(Identity::verify(identity.publicKey, message, signature));
         QVERIFY(!Identity::verify(identity.publicKey, QByteArray("other"), signature));
+    }
+
+    void inputPacketsBindSessionAndRejectReplay()
+    {
+        Transcript transcript;
+        transcript.session = QByteArray(16, 's');
+        transcript.attempt = QByteArray(16, 'a');
+        Transcript other = transcript;
+        other.attempt = QByteArray(16, 'b');
+
+        InputStream sender;
+        InputStream receiver;
+        const auto down = sender.encode(transcript, {InputEvent::KeyDown, 65});
+        QVERIFY(!down.bytes.isEmpty());
+        QCOMPARE(receiver.decode(transcript, down).value(), (InputEvent{InputEvent::KeyDown, 65}));
+        QVERIFY(!receiver.decode(transcript, down));
+        QVERIFY(!receiver.decode(other, down));
+        QVERIFY(sender.encode(transcript, {InputEvent::KeyDown, 0}).bytes.isEmpty());
+
+        const auto release = sender.encode(transcript, {InputEvent::ReleaseAll});
+        QVERIFY(receiver.decode(transcript, release).has_value());
     }
 };
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "InputStream.h"
+#include "core/InputStream.h"
 
 #include <QList>
 #include <functional>

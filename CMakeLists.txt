@@ -23,6 +23,8 @@ qt_standard_project_setup(REQUIRES 6.8)
 add_library(remote-core STATIC
     src/core/Identity.cpp
     src/core/Identity.h
+    src/core/InputStream.cpp
+    src/core/InputStream.h
     src/core/Protocol.cpp
     src/core/Protocol.h
     src/rtc/VideoCodec.h
@@ -41,8 +43,6 @@ add_library(remote-session STATIC
     src/input/DesktopKeyboard.h
     src/input/DesktopMouse.cpp
     src/input/DesktopMouse.h
-    src/input/InputStream.cpp
-    src/input/InputStream.h
     src/media/MediaWakeup.h
     src/media/CaptureTiming.h
     src/media/CaptureFrame.h
