@@ -17,7 +17,10 @@ struct VideoQuality {
     int fps;
     int maxBitrate;
 
-    constexpr auto interval() const { return std::chrono::nanoseconds(1'000'000'000 / fps); }
+    constexpr auto interval() const
+    {
+        return std::chrono::nanoseconds(fps > 0 ? 1'000'000'000 / fps : 0);
+    }
 };
 
 inline constexpr std::array VideoQualities{
