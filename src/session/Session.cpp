@@ -1339,7 +1339,8 @@ void Session::submitVideo(const CaptureFrame &image, const CaptureTiming &timing
         return;
     QElapsedTimer submit;
     submit.start();
-    const auto limit = videoQuality().limit;
+    const auto qualityLimit = videoQuality().limit;
+    const QSize limit(qualityLimit.width, qualityLimit.height);
     bool submitted = false;
     if (image.texture) {
         // A quality change or an asynchronous encoder failure may have overtaken this frame.

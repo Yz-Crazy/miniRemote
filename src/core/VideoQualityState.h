@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/VideoQuality.h"
+#include "api/VideoQuality.h"
 
 #include <limits>
 

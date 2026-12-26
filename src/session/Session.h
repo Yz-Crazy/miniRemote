@@ -2,7 +2,7 @@
 
 #include "core/Identity.h"
 #include "core/InputAuthorization.h"
-#include "core/VideoQuality.h"
+#include "api/VideoQuality.h"
 #include "core/VideoQualityState.h"
 #include "input/DesktopKeyboard.h"
 #include "input/DesktopMouse.h"

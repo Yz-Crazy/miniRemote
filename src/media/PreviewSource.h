@@ -2,7 +2,7 @@
 
 #include "CaptureFrame.h"
 #include "CaptureTiming.h"
-#include "core/VideoQuality.h"
+#include "api/VideoQuality.h"
 
 #include <QChronoTimer>
 #include <QImage>

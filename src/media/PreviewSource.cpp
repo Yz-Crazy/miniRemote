@@ -78,7 +78,8 @@ PreviewSource::OpenStream PreviewSource::forHost(Session &session, bool testPict
                        (QString &, const VideoQuality &quality, CaptureTiming &) mutable {
             ++frameNumber;
             const QRect canvas(0, 0, 640, 360);
-            QImage image(rtc ? quality.limit : canvas.size(), QImage::Format_RGB32);
+            const QSize size(quality.limit.width, quality.limit.height);
+            QImage image(rtc ? size : canvas.size(), QImage::Format_RGB32);
             image.fill(QColor("#15202b"));
             QPainter painter(&image);
             painter.scale(double(image.width()) / canvas.width(), double(image.height()) / canvas.height());

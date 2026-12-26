@@ -166,16 +166,17 @@ private:
                 return;
             }
             const bool fresh = updated;
+            const QSize limit(quality.limit.width, quality.limit.height);
             if (SUCCEEDED(read.code) && (cached_ || staging_) &&
-                (updated || lastLimit != quality.limit || (cached_ && !route_->enabled()))) {
+                (updated || lastLimit != limit || (cached_ && !route_->enabled()))) {
                 if (!fresh)
                     acquired = Clock::now();
                 if (cached_) {
                     D3D11_TEXTURE2D_DESC desc{};
                     cached_->GetDesc(&desc);
                     QSize size(int(desc.Width), int(desc.Height));
-                    if (size.width() > quality.limit.width() || size.height() > quality.limit.height())
-                        size.scale(quality.limit, Qt::KeepAspectRatio);
+                    if (size.width() > limit.width() || size.height() > limit.height())
+                        size.scale(limit, Qt::KeepAspectRatio);
                     size = QSize(size.width() & ~1, size.height() & ~1);
                     if (size.isEmpty())
                         route_->fallback("invalid_target");
@@ -189,10 +190,10 @@ private:
                 }
                 if (SUCCEEDED(read.code) && staging_) {
                     QImage image;
-                    read = readTexture(image, quality.limit);
+                    read = readTexture(image, limit);
                     desktop = std::move(image);
                 }
-                lastLimit = quality.limit;
+                lastLimit = limit;
                 updated = true;
             }
             if (FAILED(read.code)) {

@@ -515,7 +515,8 @@ private slots:
         click(standard);
         QTRY_COMPARE(viewer.sessionInfo().value("qualityIndex").toInt(), 1);
         QTRY_VERIFY(!menu->property("visible").toBool());
-        QCOMPARE(host.videoQuality().limit, QSize(1920, 1080));
+        QCOMPARE(host.videoQuality().limit.width, 1920);
+        QCOMPARE(host.videoQuality().limit.height, 1080);
         QCOMPARE(preview->frameSize(), QSize(320, 180));
         QVERIFY(!toggle->property("checked").toBool() && !mouse->property("checked").toBool());
         events.clear();

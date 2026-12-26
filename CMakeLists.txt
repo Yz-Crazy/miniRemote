@@ -31,6 +31,8 @@ find_package(OpenSSL 3.6.0 REQUIRED COMPONENTS Crypto)
 qt_standard_project_setup(REQUIRES 6.8)
 
 add_library(remote-core STATIC
+    src/api/InputEvent.h
+    src/api/VideoQuality.h
     src/core/Identity.cpp
     src/core/Identity.h
     src/core/InputAuthorization.h
@@ -39,7 +41,6 @@ add_library(remote-core STATIC
     src/core/Protocol.cpp
     src/core/Protocol.h
     src/core/SessionLifecycle.h
-    src/core/VideoQuality.h
     src/core/VideoQualityState.h
     src/rtc/VideoCodec.h
 )
@@ -338,6 +339,11 @@ if(WIN32 AND MINIREMOTE_M0_RTC_DIR)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(m15-api-types-tests tests/M15ApiTypesTest.cpp)
+    target_include_directories(m15-api-types-tests PRIVATE src)
+    add_test(NAME m15-api-types COMMAND m15-api-types-tests)
+    set_tests_properties(m15-api-types PROPERTIES TIMEOUT 10)
+
     if(MINIREMOTE_BUILD_QT_APPS)
         foreach(role IN ITEMS host viewer)
             add_test(NAME m0-${role}-startup COMMAND remote-${role} --smoke-test)

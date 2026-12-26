@@ -1,0 +1,38 @@
+{
+  "build_id": "m15-api-20261226",
+  "run_id": "public-types-extraction",
+  "base_commit": "3c1e5cb",
+  "platform": "macOS 14.7, x86_64, AppleClang 16.0.0.26.6",
+  "source_layout": {
+    "full_source_root": "/Users/zhangyun/src/miniRemote",
+    "standalone_source_root": "/private/tmp/miniremote-m15-core-20261226",
+    "apps_qt_present_in_standalone_root": false
+  },
+  "commands": [
+    "cmake --build --preset macos-dev --parallel 4",
+    "ctest --test-dir out/build/macos-dev --output-on-failure -R '^(m15-api-types|m1-core|m1-video|pairing|m1-viewer|m1-viewer-scale-150)$'",
+    "cmake -S /private/tmp/miniremote-m15-core-20261226 -B /private/tmp/miniremote-m15-core-20261226/build -DBUILD_TESTING=ON -DMINIREMOTE_BUILD_QT_APPS=OFF -DCMAKE_BUILD_TYPE=Debug",
+    "cmake --build /private/tmp/miniremote-m15-core-20261226/build --parallel 4",
+    "ctest --test-dir /private/tmp/miniremote-m15-core-20261226/build --output-on-failure -R '^(m15-api-types|m1-core|m1-video|pairing)$'",
+    "git diff --check",
+    "python3 -m json.tool artifacts/m15-api-20261226/manifest.json"
+  ],
+  "results": {
+    "full_qt_build": "PASS",
+    "full_qt_tests": "PASS, 6/6",
+    "standalone_no_qt_build": "PASS",
+    "standalone_no_qt_tests": "PASS, 4/4",
+    "diff_check": "PASS",
+    "manifest_json": "PASS"
+  },
+  "changes": [
+    "Added Qt-free public InputEvent and VideoQuality types under src/api/.",
+    "Updated session, RTC, media, Windows capture, and viewer test consumers.",
+    "Added m15-api-types, a standard C++ compile and behavior check."
+  ],
+  "limitations": [
+    "The public types are extracted, while remote-session still uses Qt Core, Network, and Gui.",
+    "Windows native compilation and dual-PC hardware acceptance remain unverified."
+  ],
+  "exit_code": 0
+}

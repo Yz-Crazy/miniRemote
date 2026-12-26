@@ -1,13 +1,19 @@
 #pragma once
 
-#include <QSize>
 #include <array>
 #include <chrono>
 
 namespace remote {
 
+struct VideoSize {
+    int width;
+    int height;
+
+    constexpr bool operator==(const VideoSize &) const = default;
+};
+
 struct VideoQuality {
-    QSize limit;
+    VideoSize limit;
     int fps;
     int maxBitrate;
 
@@ -20,4 +26,4 @@ inline constexpr std::array VideoQualities{
     VideoQuality{{1920, 1080}, 60, 8'000'000},
 };
 
-}
+} // namespace remote

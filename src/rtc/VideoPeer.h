@@ -4,7 +4,7 @@
 #include "media/AudioFrames.h"
 #include "media/CaptureFrame.h"
 #include "media/PreviewFrame.h"
-#include "core/VideoQuality.h"
+#include "api/VideoQuality.h"
 #include "rtc/VideoCodec.h"
 #include "webrtc-m0/VideoStats.h"
 
