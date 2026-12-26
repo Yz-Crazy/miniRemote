@@ -14,6 +14,8 @@
 
 同日新增 Qt-free `SessionRole`、`SessionPhase` 和 `SessionSnapshot`，由 Qt `Session::snapshot()` 提供角色、生命周期、就绪/监听、视频和输入授权状态。现有 QML 属性继续由原 getter 提供。快照不包含本地化文案、网络端点或视频帧，分别留给 UI 适配和后续帧交接 API。
 
+新增 Qt-free `VideoFrame` 值类型和 `Session::videoFrame()` 适配入口。帧租约以共享所有权保活，可同步复制为 ARGB32，也可向平台渲染器借出原生资源；调用方须在停止解码器或销毁图形设备前释放租约。该入口当前包装现有 Qt `PreviewFrame`，尚未让主控渲染路径改用公共 API。
+
 在开发机构建中运行 `ctest --preset macos-dev -R '^m1-core$' --output-on-failure`，验证核心消息边界、媒体能力签名绑定、会话标识匹配、身份签名校验、输入包会话绑定和重放拒绝、本地授权在会话限制及重连间的状态规则、画质协商规则，以及会话生命周期阶段迁移。M1.5 的无 Qt Quick/QML 源码副本构建和连接、授权、视频帧及断线释放回归已通过。后续仍需将 Qt 网络与事件循环依赖从共享会话实现中抽离，并完成 Windows 构建和双机验收。
 
 ## M1 主控点击至首帧（A9 辅助诊断）

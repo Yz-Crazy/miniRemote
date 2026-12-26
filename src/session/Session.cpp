@@ -23,6 +23,7 @@
 #include <QWebSocket>
 #include <QWebSocketServer>
 #include <QtEndian>
+#include <cstring>
 #include <limits>
 #include <utility>
 
@@ -236,6 +237,36 @@ SessionSnapshot Session::snapshot() const
     }
     return {role_ == Host ? SessionRole::Host : SessionRole::Viewer, phase, ready_, listening(),
             previewAvailable_, controlAllowed(), keyboardAllowed()};
+}
+
+VideoFrame Session::videoFrame() const
+{
+    if (previewFrame_.isNull())
+        return {};
+    auto lease = std::make_shared<PreviewFrame>(previewFrame_);
+    VideoFrame frame;
+    frame.width = lease->size().width();
+    frame.height = lease->size().height();
+    frame.context = lease.get();
+    frame.lease = lease;
+    frame.copyArgb32 = [](const void *context, std::span<std::uint8_t> destination, std::size_t stride) {
+        const auto source = static_cast<const PreviewFrame *>(context)->image();
+        const auto rowBytes = std::size_t(source.width()) * 4;
+        if (source.isNull() || stride < rowBytes ||
+            std::size_t(source.height()) > std::numeric_limits<std::size_t>::max() / stride ||
+            destination.size() < stride * std::size_t(source.height()))
+            return false;
+        for (int row = 0; row < source.height(); ++row)
+            std::memcpy(destination.data() + stride * std::size_t(row), source.constScanLine(row), rowBytes);
+        return true;
+    };
+    frame.getNativeResource = [](const void *context, void *device) -> void * {
+        const auto &source = *static_cast<const PreviewFrame *>(context);
+        return source.native && source.native->texture
+                   ? source.native->texture(source.native->handle, device)
+                   : nullptr;
+    };
+    return frame;
 }
 
 QStringList Session::listenAddresses() const

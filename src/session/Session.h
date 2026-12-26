@@ -5,6 +5,7 @@
 #include "api/VideoQuality.h"
 #include "api/Connection.h"
 #include "api/SessionState.h"
+#include "api/VideoFrame.h"
 #include "core/VideoQualityState.h"
 #include "input/DesktopKeyboard.h"
 #include "input/DesktopMouse.h"
@@ -76,6 +77,7 @@ public:
 
     State state() const { return static_cast<State>(lifecycle_.phase()); }
     SessionSnapshot snapshot() const;
+    VideoFrame videoFrame() const;
     QString status() const { return status_; }
     QString endpoint() const { return endpoint_; }
     QString listenPort() const { return listenPort_; }
