@@ -7,6 +7,7 @@ import "Theme.js" as Theme
 ApplicationWindow {
     id: window
     required property Session session
+    property var presentation: null
     required property string monospaceFamily
     width: 610
     height: 570
@@ -28,6 +29,7 @@ ApplicationWindow {
     SessionWindow {
         id: sessionWindow
         session: window.session
+        presentation: window.presentation
         deviceId: deviceIdField.text
         palette: window.palette
         onAttemptFinished: milliseconds => historyDialog.record(milliseconds)

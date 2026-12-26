@@ -1,4 +1,5 @@
 #include "PreviewItem.h"
+#include "SessionPresentation.h"
 #include "media/PreviewCodec.h"
 #include "media/PreviewSource.h"
 #include "session/Session.h"
@@ -126,6 +127,7 @@ int main(int argc, char *argv[])
     logStartup(startup, "creating_session");
     remote::Session session(mode, smoke ? profile->path()
                                         : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+    SessionPresentation presentation(session);
 #ifdef MINIREMOTE_WEBRTC_VIDEO
     session.setVideoFactory(remote::nativeVideoFactory);
 #ifdef Q_OS_WIN
@@ -157,7 +159,9 @@ int main(int argc, char *argv[])
     qmlRegisterType<PreviewItem>("MiniRemote.Session", 1, 0, "PreviewItem");
     QQuickStyle::setStyle("Basic");
     QQmlApplicationEngine engine;
-    QVariantMap properties{{"session", QVariant::fromValue(&session)}, {"monospaceFamily", monospace}};
+    QVariantMap properties{{"session", QVariant::fromValue(&session)},
+                           {"presentation", QVariant::fromValue(&presentation)},
+                           {"monospaceFamily", monospace}};
     if (mode == remote::Session::Host)
         properties.insert("previewDescription", previewDescription);
     engine.setInitialProperties(properties);

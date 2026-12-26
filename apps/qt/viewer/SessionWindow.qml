@@ -8,9 +8,10 @@ ApplicationWindow {
     id: remoteWindow
     objectName: "sessionWindow"
     required property Session session
+    property var presentation: null
     required property string deviceId
     property bool waitingForSwap: false
-    readonly property var info: session.sessionInfo
+    readonly property var info: presentation ? presentation.sessionInfo : session.sessionInfo
     readonly property bool compact: width < 730
     readonly property var qualityNames: [qsTr("流畅 · 720p30"), qsTr("标准 · 1080p30"), qsTr("高清 · 1080p60")]
     signal attemptFinished(real milliseconds)
@@ -162,6 +163,7 @@ ApplicationWindow {
     SessionInfo {
         id: sessionInfo
         session: remoteWindow.session
+        presentation: remoteWindow.presentation
         frameSize: preview.frameSize
         gpuTexture: preview.gpuTexture
         qualityName: remoteWindow.qualityNames[remoteWindow.info.qualityIndex] || "—"
