@@ -1,11 +1,11 @@
 #pragma once
 
-#include "Identity.h"
+#include "core/Identity.h"
 #include "input/DesktopKeyboard.h"
 #include "input/DesktopMouse.h"
 #include "media/CaptureTiming.h"
 #include "rtc/VideoPeer.h"
-#include "signaling/Protocol.h"
+#include "core/Protocol.h"
 
 #include <QDeadlineTimer>
 #include <QElapsedTimer>

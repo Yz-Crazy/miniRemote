@@ -141,7 +141,7 @@ capture/                   # 必要的抓包、呈现和拍屏原始数据
 
 ```text
 apps/{host,viewer,signald}/            # 三个进程入口与 Qt 界面
-src/{session,signaling,rtc,media,input,telemetry}/
+src/{core,session,rtc,media,input,telemetry}/
 tests/{unit,integration,lab}/
 deploy/                              # Compose、TLS 入口、coturn、设备登记和配置样例
 scripts/                             # 网络夹具调用、证据收集和阈值判定
@@ -183,7 +183,7 @@ M1.5 按模块迁移客户端代码，保留 `remote-host` 和 `remote-viewer` �
 | --- | --- |
 | `apps/qt/` | 收纳 `apps/host/`、`apps/viewer/`、`apps/main.cpp` 和 `PreviewItem`。Qt 适配层把会话状态提供给 QML，把窗口和键鼠事件转换为核心接口调用。 |
 | `src/api/` | 定义共享 C++ 公共接口，覆盖连接与授权、会话状态、视频帧与渲染器交接、输入事件和统计。公共头文件不暴露 Qt 类型。 |
-| `src/session/`、`src/signaling/`、`src/rtc/`、`src/media/`、`src/input/` | 保留会话生命周期、身份与权限校验、信令、传输及通用音视频和输入逻辑。核心不依赖客户端目录或 QML。 |
+| `src/core/`、`src/session/`、`src/rtc/`、`src/media/`、`src/input/` | `core` 保留协议、身份与签名工具，`session` 管理会话生命周期和权限，其他目录分别承载传输、通用音视频和输入逻辑。核心不依赖客户端目录或 QML。 |
 | `platform/windows/`、`platform/apple/` | 分别放置 Windows 平台实现和 Apple 平台可复用的编解码、渲染与音频实现。视频帧直接交给渲染器，UI 只订阅状态。 |
 
 M2 后开发 macOS 原生客户端时，在 `apps/macos/` 实现 SwiftUI 界面和 AppKit 窗口与输入处理，通过 `bindings/apple/` 的 Objective-C++ 桥接层调用共享核心，复用 VideoToolbox 和 Metal 渲染模块。

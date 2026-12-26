@@ -1,6 +1,6 @@
 #include "InputStream.h"
 
-#include "signaling/Protocol.h"
+#include "core/Protocol.h"
 
 #include <QDataStream>
 #include <QIODevice>

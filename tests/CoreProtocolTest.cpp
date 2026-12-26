@@ -1,0 +1,56 @@
+#include "core/Identity.h"
+#include "core/Protocol.h"
+
+#include <QTemporaryDir>
+#include <QtTest>
+
+using namespace remote;
+
+class CoreProtocolTest : public QObject {
+    Q_OBJECT
+
+private slots:
+    void messageRoundTripAndBounds()
+    {
+        const auto encoded = writeMessage({{"type", "hello"}, {"payload", "ok"}});
+        const auto message = readMessage(encoded);
+        QCOMPARE(message.value("type").toString(), QStringLiteral("hello"));
+        QCOMPARE(message.value("payload").toString(), QStringLiteral("ok"));
+        QVERIFY(readMessage(encoded, encoded.size() - 1).isEmpty());
+        QVERIFY(readMessage(QStringLiteral("{}"), MaxMessageBytes).isEmpty());
+    }
+
+    void profileAndTranscriptBindCapabilities()
+    {
+        const VideoProfile profile{VideoCodec::H264Hardware, true, true, true};
+        QCOMPARE(profile.name(), QByteArray("rtc-h264-opus-keyboard-mouse-v1"));
+        QCOMPARE(VideoProfile::parse(QString::fromLatin1(profile.name()), profile.codec).name(), profile.name());
+        QVERIFY(VideoProfile::parse(QStringLiteral("rtc-h264-keyboard-v1"), profile.codec).name().isEmpty());
+
+        Transcript transcript;
+        transcript.session = QByteArray(16, 's');
+        transcript.attempt = QByteArray(16, 'a');
+        const auto message = transcript.message(QStringLiteral("approve"));
+        QVERIFY(transcript.matches(message));
+        auto stale = message;
+        stale.insert("attempt", encode(QByteArray(16, 'b')));
+        QVERIFY(!transcript.matches(stale));
+    }
+
+    void identitySignsAndVerifies()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto identity = Identity::load(directory.filePath("identity.pem"));
+        QVERIFY(!identity.privateKey.isEmpty());
+        QVERIFY(Identity::validPublicKey(identity.publicKey));
+        const QByteArray message("core-contract");
+        const auto signature = identity.sign(message);
+        QVERIFY(!signature.isEmpty());
+        QVERIFY(Identity::verify(identity.publicKey, message, signature));
+        QVERIFY(!Identity::verify(identity.publicKey, QByteArray("other"), signature));
+    }
+};
+
+QTEST_MAIN(CoreProtocolTest)
+#include "CoreProtocolTest.moc"

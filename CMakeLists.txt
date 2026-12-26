@@ -20,6 +20,22 @@ endif()
 find_package(OpenSSL 3.6.0 REQUIRED COMPONENTS Crypto)
 qt_standard_project_setup(REQUIRES 6.8)
 
+add_library(remote-core STATIC
+    src/core/Identity.cpp
+    src/core/Identity.h
+    src/core/Protocol.cpp
+    src/core/Protocol.h
+    src/rtc/VideoCodec.h
+)
+target_include_directories(remote-core PUBLIC src third_party)
+target_link_libraries(remote-core PUBLIC Qt6::Core Qt6::Network OpenSSL::Crypto)
+
+if(MSVC)
+    target_compile_options(remote-core PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(remote-core PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 add_library(remote-session STATIC
     src/input/DesktopKeyboard.cpp
     src/input/DesktopKeyboard.h
@@ -40,15 +56,11 @@ add_library(remote-session STATIC
     src/rtc/VideoCodec.h
     src/rtc/VideoPeer.h
     src/rtc/VideoMetrics.h
-    src/session/Identity.cpp
-    src/session/Identity.h
     src/session/Session.cpp
     src/session/Session.h
-    src/signaling/Protocol.cpp
-    src/signaling/Protocol.h
 )
 target_include_directories(remote-session PUBLIC src third_party)
-target_link_libraries(remote-session PUBLIC Qt6::Gui Qt6::WebSockets PRIVATE OpenSSL::Crypto)
+target_link_libraries(remote-session PUBLIC remote-core Qt6::Gui Qt6::WebSockets)
 if(APPLE)
     enable_language(OBJCXX)
     set(CMAKE_OBJCXX_STANDARD 20)
@@ -360,6 +372,10 @@ if(BUILD_TESTING)
     add_test(NAME m0-texture-sequence COMMAND m0-texture-sequence-tests)
     set_tests_properties(m0-texture-sequence PROPERTIES TIMEOUT 10)
     qt_add_executable(pairing-tests tests/PairingTest.cpp)
+    qt_add_executable(m1-core-tests tests/CoreProtocolTest.cpp)
+    target_link_libraries(m1-core-tests PRIVATE remote-core Qt6::Test)
+    add_test(NAME m1-core COMMAND m1-core-tests -o -,txt)
+    set_tests_properties(m1-core PROPERTIES TIMEOUT 15)
     qt_add_executable(audio-frame-tests tests/M1AudioFramesTest.cpp tests/M1AudioTone.h src/media/AudioFrames.h)
     target_include_directories(audio-frame-tests PRIVATE src)
     target_link_libraries(audio-frame-tests PRIVATE Qt6::Test)
