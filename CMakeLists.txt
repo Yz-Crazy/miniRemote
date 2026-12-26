@@ -23,6 +23,7 @@ qt_standard_project_setup(REQUIRES 6.8)
 add_library(remote-core STATIC
     src/core/Identity.cpp
     src/core/Identity.h
+    src/core/InputAuthorization.h
     src/core/InputStream.cpp
     src/core/InputStream.h
     src/core/Protocol.cpp

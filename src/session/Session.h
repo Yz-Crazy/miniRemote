@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Identity.h"
+#include "core/InputAuthorization.h"
 #include "input/DesktopKeyboard.h"
 #include "input/DesktopMouse.h"
 #include "media/CaptureTiming.h"
@@ -102,8 +103,8 @@ public:
     bool setDesktopInput(DesktopMouse::Send mouse, DesktopKeyboard::Send keyboard);
     bool desktopInput() const { return desktopMouse_.has_value(); }
     bool controlSupported() const { return role_ == Host && usesVideo() && previewEnabled_; }
-    bool controlAllowed() const { return controlAllowed_; }
-    bool keyboardAllowed() const { return controlAllowed_ && videoProfile_.keyboard; }
+    bool controlAllowed() const { return inputAuthorization_.sessionInputAllowed(); }
+    bool keyboardAllowed() const { return inputAuthorization_.sessionKeyboardAllowed(); }
     QString inputReleaseReport() const { return inputReleaseReport_; }
     Q_INVOKABLE void grantControl(bool keyboard);
     void setControlAllowed(bool allowed);
@@ -241,9 +242,7 @@ private:
     bool desktopFrameSent_ = false;
     bool waitingForEncoder_ = false;
     InputStream inputStream_;
-    enum class ControlGrant { None, Mouse, KeyboardAndMouse };
-    ControlGrant assistanceGrant_ = ControlGrant::None;
-    bool controlAllowed_ = false;
+    InputAuthorization inputAuthorization_;
     QString inputReleaseReport_;
     AudioDriver audioDriver_;
     bool shareSystemAudio_ = false;

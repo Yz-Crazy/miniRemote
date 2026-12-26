@@ -1,4 +1,5 @@
 #include "core/Identity.h"
+#include "core/InputAuthorization.h"
 #include "core/InputStream.h"
 #include "core/Protocol.h"
 
@@ -71,6 +72,32 @@ private slots:
 
         const auto release = sender.encode(transcript, {InputEvent::ReleaseAll});
         QVERIFY(receiver.decode(transcript, release).has_value());
+    }
+
+    void inputAuthorizationKeepsLocalGrantAcrossSessions()
+    {
+        InputAuthorization authorization;
+        QVERIFY(!authorization.sessionInputAllowed());
+
+        authorization.grantLocal(true);
+        QVERIFY(authorization.localInputAllowed());
+        QVERIFY(authorization.sessionInputAllowed());
+        QVERIFY(authorization.sessionKeyboardAllowed());
+
+        authorization.setSession(false, false);
+        QVERIFY(authorization.localInputAllowed());
+        QVERIFY(!authorization.sessionInputAllowed());
+        authorization.restoreLocal();
+        QVERIFY(authorization.sessionInputAllowed());
+        QVERIFY(authorization.sessionKeyboardAllowed());
+
+        authorization.revokeLocal();
+        QVERIFY(!authorization.localInputAllowed());
+        QVERIFY(authorization.sessionInputAllowed());
+        authorization.revokeSession();
+        authorization.restoreLocal();
+        QVERIFY(!authorization.sessionInputAllowed());
+        QVERIFY(!authorization.sessionKeyboardAllowed());
     }
 };
 

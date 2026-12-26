@@ -758,7 +758,7 @@ void Session::receive(const QString &text)
                type == (role_ == Host ? "video_quality" : "video_quality_ack")) {
         if (!receiveQuality(message))
             finish(tr("画质协商失败。"), "close");
-    } else if (role_ == Viewer && state_ == Connected && videoProfile_.input && controlAllowed_ &&
+    } else if (role_ == Viewer && state_ == Connected && videoProfile_.input && controlAllowed() &&
                type == "input_revoked" && !heartbeatDeadline_.hasExpired()) {
         const auto signature = field(message, "signature", 1, MaxSignatureBytes);
         if (!Identity::verify(transcript_.hostKey, transcript_.bytes("input_revoked"), signature)) {
@@ -1010,7 +1010,7 @@ bool Session::setInputReceiver(InputReceiver receiver)
 bool Session::setDesktopInput(DesktopMouse::Send mouse, DesktopKeyboard::Send keyboard)
 {
     if (!mouse || !keyboard || role_ != Host || !ready_ || !usesVideo() || state_ != Idle || listening() ||
-        controlAllowed_ || desktopMouse_ || inputReceiver_)
+        controlAllowed() || desktopMouse_ || inputReceiver_)
         return false;
     desktopMouse_.emplace(std::move(mouse));
     desktopKeyboard_.emplace(std::move(keyboard));
@@ -1019,28 +1019,27 @@ bool Session::setDesktopInput(DesktopMouse::Send mouse, DesktopKeyboard::Send ke
 
 void Session::grantControl(bool keyboard)
 {
-    if (!ready_ || !controlSupported() || controlAllowed_ || state_ != Idle || listening())
+    if (!ready_ || !controlSupported() || controlAllowed() || state_ != Idle || listening())
         return;
     if (desktopInput() && (desktopMouse_->hasHeldButtons() || desktopKeyboard_->hasHeldKeys())) {
         transition(Idle, tr("上次未能释放键鼠，请检查本机按键状态并重启被控端。"));
         return;
     }
-    assistanceGrant_ = keyboard ? ControlGrant::KeyboardAndMouse : ControlGrant::Mouse;
+    inputAuthorization_.grantLocal(keyboard);
     videoProfile_.keyboard = keyboard;
     inputReleaseReport_.clear();
-    controlAllowed_ = true;
     emit changed();
 }
 
 void Session::setControlAllowed(bool allowed)
 {
-    if (role_ != Host || allowed == controlAllowed_)
+    if (role_ != Host || allowed == controlAllowed())
         return;
     if (allowed) {
         grantControl(false);
         return;
     }
-    assistanceGrant_ = ControlGrant::None;
+    inputAuthorization_.revokeLocal();
     const bool notifyPeer = videoProfile_.input && state_ == Connected;
     if (!stopInput("control_revoked")) {
         finish(tr("键鼠释放失败，请在本机检查按键状态。"), "close");
@@ -1055,7 +1054,7 @@ void Session::setControlAllowed(bool allowed)
 
 bool Session::sendInput(const InputEvent &event)
 {
-    if (role_ != Viewer || state_ != Connected || !controlAllowed_ || !videoProfile_.input || !videoReady_ ||
+    if (role_ != Viewer || state_ != Connected || !controlAllowed() || !videoProfile_.input || !videoReady_ ||
         !video_ || heartbeatDeadline_.hasExpired())
         return false;
     if (event.isKey() && (!keyboardAllowed() || !DesktopKeyboard::supported(event.value)))
@@ -1072,8 +1071,8 @@ bool Session::sendInput(const InputEvent &event)
 
 bool Session::stopInput(const char *trigger, QDeadlineTimer started)
 {
-    const bool release = controlAllowed_ && videoProfile_.input && videoReady_;
-    controlAllowed_ = false;
+    const bool release = controlAllowed() && videoProfile_.input && videoReady_;
+    inputAuthorization_.revokeSession();
     inputStream_ = {};
     if (!release || role_ != Host || (!desktopInput() && !inputReceiver_))
         return true;
@@ -1310,7 +1309,7 @@ void Session::receiveMedia()
         for (; remaining > 0 && video_ && !heartbeatDeadline_.hasExpired(); --remaining) {
             if (!video_->readInput(packet))
                 break;
-            if (!controlAllowed_ || (!inputReceiver_ && !desktopMouse_))
+            if (!controlAllowed() || (!inputReceiver_ && !desktopMouse_))
                 continue;
             const auto event = inputStream_.decode(transcript_, packet);
             if (!event || heartbeatDeadline_.hasExpired())
@@ -1476,10 +1475,10 @@ void Session::receiveRequest(const QJsonObject &message)
         if (decoders)
             authorization.insert("video_encoders", encoders.toInt());
         videoProfile_.audio = shareSystemAudio_ && audioSupported();
-        if (desktopMouse_ && controlAllowed_ &&
+        if (desktopMouse_ && controlAllowed() &&
             (socket_->peerAddress().isLoopback() || QNetworkInterface::allAddresses().contains(socket_->peerAddress())))
-            controlAllowed_ = false;
-        videoProfile_.input = controlAllowed_;
+            inputAuthorization_.revokeSession();
+        videoProfile_.input = controlAllowed();
         videoProfile_.keyboard = keyboardAllowed();
         authorization.insert("video", QString::fromLatin1(videoProfile_.name()));
         purpose = approvalPurpose(videoProfile_, decoders, encoders);
@@ -1546,7 +1545,7 @@ void Session::receiveAuthorization(const QJsonObject &message)
     videoProfile_ = profile;
     authorizationMonotonicUs_ = rtc && role_ == Viewer
         ? QDeadlineTimer::current(Qt::PreciseTimer).deadlineNSecs() / 1000 : -1;
-    controlAllowed_ = profile.input;
+    inputAuthorization_.setSession(profile.input, profile.keyboard);
     if (rtc) {
         previewAvailable_ = true;
     } else if (message.value("preview").toInt() == PreviewVersion) {
@@ -1626,7 +1625,7 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     desktopFrameSent_ = false;
     waitingForEncoder_ = false;
     if (!listening() || !released) {
-        assistanceGrant_ = ControlGrant::None;
+        inputAuthorization_.revokeLocal();
         inputReceiver_ = {};
     }
     videoProfile_ = {};
@@ -1690,8 +1689,8 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     clearPreviewFrame();
     // Only the local choice survives. Each connection authenticates and
     // negotiates its own channels, including the desktop loopback restriction.
-    controlAllowed_ = assistanceGrant_ != ControlGrant::None;
-    videoProfile_.keyboard = assistanceGrant_ == ControlGrant::KeyboardAndMouse;
+    inputAuthorization_.restoreLocal();
+    videoProfile_.keyboard = inputAuthorization_.localKeyboardAllowed();
     const QString result = released ? status : status + tr(" 键鼠释放失败，请在本机检查按键状态。");
     if (role_ == Host && verification_.refreshAfterSession && !renewPassword()) {
         verification_.temporaryKey.clear();
