@@ -2,6 +2,7 @@
 #include "core/InputAuthorization.h"
 #include "core/InputStream.h"
 #include "core/Protocol.h"
+#include "core/VideoQualityState.h"
 
 #include <QTemporaryDir>
 #include <QtTest>
@@ -98,6 +99,36 @@ private slots:
         authorization.restoreLocal();
         QVERIFY(!authorization.sessionInputAllowed());
         QVERIFY(!authorization.sessionKeyboardAllowed());
+    }
+
+    void qualityNegotiationTracksRequestsAndAcknowledgements()
+    {
+        VideoQualityState viewer;
+        QVERIFY(viewer.canRequest(1));
+        QVERIFY(viewer.beginRequest(1));
+        QCOMPARE(viewer.sequence(), 1);
+        QCOMPARE(viewer.pendingTier(), 1);
+        QVERIFY(!viewer.canRequest(2));
+        QVERIFY(!viewer.acceptAcknowledgement(1, 2, true));
+        QVERIFY(!viewer.acceptAcknowledgement(1, 1, false));
+        QVERIFY(viewer.acceptAcknowledgement(1, 1, true));
+        QCOMPARE(viewer.currentTier(), 1);
+        QVERIFY(viewer.rejected() == false);
+
+        QVERIFY(viewer.beginRequest(2));
+        QVERIFY(viewer.acceptAcknowledgement(2, 1, true));
+        QCOMPARE(viewer.currentTier(), 1);
+        QVERIFY(viewer.rejected());
+
+        VideoQualityState host;
+        QVERIFY(host.acceptRemoteRequest(1, 2));
+        QCOMPARE(host.sequence(), 1);
+        host.setCurrentTier(2);
+        QVERIFY(!host.acceptRemoteRequest(1, 1));
+        QVERIFY(!host.acceptRemoteRequest(3, 1));
+        host.reset();
+        QCOMPARE(host.currentTier(), 0);
+        QCOMPARE(host.sequence(), 0);
     }
 };
 

@@ -28,6 +28,8 @@ add_library(remote-core STATIC
     src/core/InputStream.h
     src/core/Protocol.cpp
     src/core/Protocol.h
+    src/core/VideoQuality.h
+    src/core/VideoQualityState.h
     src/rtc/VideoCodec.h
 )
 target_include_directories(remote-core PUBLIC src third_party)
@@ -53,7 +55,6 @@ add_library(remote-session STATIC
     src/media/PreviewCodec.h
     src/media/PreviewSource.cpp
     src/media/PreviewSource.h
-    src/media/VideoQuality.h
     src/rtc/VideoCodec.h
     src/rtc/VideoPeer.h
     src/rtc/VideoMetrics.h

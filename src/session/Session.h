@@ -2,6 +2,8 @@
 
 #include "core/Identity.h"
 #include "core/InputAuthorization.h"
+#include "core/VideoQuality.h"
+#include "core/VideoQualityState.h"
 #include "input/DesktopKeyboard.h"
 #include "input/DesktopMouse.h"
 #include "media/CaptureTiming.h"
@@ -115,7 +117,7 @@ public:
     bool shareSystemAudio() const { return shareSystemAudio_; }
     void setShareSystemAudio(bool enabled);
     bool usesVideo() const { return videoFactory_.capabilities && videoFactory_.create; }
-    const VideoQuality &videoQuality() const { return VideoQualities[qualityIndex_]; }
+    const VideoQuality &videoQuality() const { return VideoQualities[qualityState_.currentTier()]; }
     Q_INVOKABLE bool requestQuality(int index);
     bool hardwareEncoding() const { return role_ == Host && videoProfile_.codec == VideoCodec::H264Hardware; }
     void submitVideo(const CaptureFrame &image, const CaptureTiming &timing);
@@ -255,10 +257,7 @@ private:
     bool remoteDescriptionSet_ = false;
     bool videoReady_ = false;
     qint64 authorizationMonotonicUs_ = -1;
-    int qualityIndex_ = 0;
-    int pendingQuality_ = -1;
-    int qualitySequence_ = 0;
-    bool qualityRejected_ = false;
+    VideoQualityState qualityState_;
     QDeadlineTimer qualityDeadline_;
     int videoKbps_ = -1;
     QString status_;
