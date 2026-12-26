@@ -4,10 +4,6 @@
 #include "PreviewCodec.h"
 #include "session/Session.h"
 
-#if defined(Q_OS_WIN) && defined(MINIREMOTE_WEBRTC_VIDEO)
-#include "windows/media/DxgiDesktop.h"
-#endif
-
 #include <QGuiApplication>
 #include <QPainter>
 #include <QScreen>
@@ -64,7 +60,8 @@ struct TestPointer {
 
 }
 
-PreviewSource::OpenStream PreviewSource::forHost(Session &session, bool testPicture, QString &description)
+PreviewSource::OpenStream PreviewSource::forHost(Session &session, bool testPicture, QString &description,
+                                                 OpenDesktop openDesktop [[maybe_unused]])
 {
     if (testPicture) {
         session.setCaptureMethod("test");
@@ -93,13 +90,14 @@ PreviewSource::OpenStream PreviewSource::forHost(Session &session, bool testPict
         };
         return [picture](Ready) { return Stream{picture, {}}; };
     }
-#if defined(Q_OS_WIN) && defined(MINIREMOTE_WEBRTC_VIDEO)
-    session.setCaptureMethod("dxgi");
-    description = QCoreApplication::translate("PreviewSource", "主屏幕（DXGI）");
-    return [&session](Ready ready) {
-        return openDxgiDesktop(std::move(ready), session.hardwareEncoding());
-    };
-#elif defined(Q_OS_WIN)
+#if defined(Q_OS_WIN)
+    if (openDesktop) {
+        session.setCaptureMethod("dxgi");
+        description = QCoreApplication::translate("PreviewSource", "主屏幕（DXGI）");
+        return [&session, openDesktop = std::move(openDesktop)](Ready ready) {
+            return openDesktop(std::move(ready), session.hardwareEncoding());
+        };
+    }
     session.setCaptureMethod("qscreen");
     description = QCoreApplication::translate("PreviewSource", "主屏幕");
     auto desktop = [](QString &, const VideoQuality &, CaptureTiming &) {

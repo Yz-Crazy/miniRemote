@@ -5,6 +5,7 @@
 
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_WEBRTC_VIDEO)
 #include "windows/input/WindowsInput.h"
+#include "windows/media/DxgiDesktop.h"
 #include "windows/media/SystemAudio.h"
 #elif defined(Q_OS_MACOS) && defined(MINIREMOTE_WEBRTC_VIDEO)
 #include "apple/media/SystemAudio.h"
@@ -138,7 +139,13 @@ int main(int argc, char *argv[])
     QString previewDescription;
     if (mode == remote::Session::Host) {
         const bool testPicture = smoke || app.arguments().contains("--test-picture");
-        capture = remote::PreviewSource::forHost(session, testPicture, previewDescription);
+        remote::PreviewSource::OpenDesktop openDesktop;
+#if defined(Q_OS_WIN) && defined(MINIREMOTE_WEBRTC_VIDEO)
+        openDesktop = [](remote::PreviewSource::Ready ready, bool hardware) {
+            return remote::openDxgiDesktop(std::move(ready), hardware);
+        };
+#endif
+        capture = remote::PreviewSource::forHost(session, testPicture, previewDescription, std::move(openDesktop));
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_WEBRTC_VIDEO)
         if (capture && !testPicture)
             remote::installWindowsInput(session);

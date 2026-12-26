@@ -8,6 +8,8 @@
 
 当前开发进度已建立 `remote-core` 静态库，承载协议编解码、会话签名、设备身份、证书工具、输入包编解码、本地/当前会话输入授权状态、画质档位协商状态和会话生命周期阶段规则。该目标只链接 Qt Core、Qt Network 与 OpenSSL，不加载 Qt Quick 或 QML。`remote-session` 通过公共目标复用它。CMake 的 `MINIREMOTE_BUILD_QT_APPS=OFF` 可在不包含 `apps/qt/` 的源码目录中构建共享库和非界面测试目标。Qt 客户端入口位于 `apps/qt/`，Apple 实现在 `platform/apple/media/`，Windows 键鼠、采集、编解码和音频实现在 `platform/windows/`。Windows 构建和双机验收仍需在目标环境验证。
 
+平台实现从 `remote-session` 拆到独立目标：Windows 键鼠注入、DXGI 桌面采集和系统音频归入 `remote-platform-windows`，Apple 系统音频归入 `remote-platform-apple`，Metal 渲染库由 Qt 应用和界面测试直接链接。Qt 入口通过 `PreviewSource::OpenDesktop` 注入 DXGI 工厂，公共预览代码不再包含 Windows 平台实现。
+
 `src/api/` 当前提供不依赖 Qt 的键鼠事件和画质档位类型，原有 `InputEvent` 编码及画质协商继续由现有模块实现。`m15-api-types` 使用纯 C++ 编译器验证头文件可用性、字段类型及基础语义。
 
 2026-12-26 开始补充连接与授权 API：新增 Qt-free `ConnectionRequest` 和 `ControlGrant` 值类型，Qt `Session` 的连接、授权入口转调这些类型对应的重载，授权协商状态也统一接收 `ControlGrant`。现有 QML 调用签名与线上消息保持不变。macOS 开发构建通过；该接口目前仍由 Qt `Session` 承载，尚未形成独立的跨平台会话服务接口。

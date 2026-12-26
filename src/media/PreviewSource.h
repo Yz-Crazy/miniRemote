@@ -26,9 +26,11 @@ public:
         std::function<QString()> pendingError = {};
     };
     using OpenStream = std::function<Stream(Ready)>;
+    using OpenDesktop = std::function<Stream(Ready, bool hardware)>;
     PreviewSource(Session &session, Capture capture);
     PreviewSource(Session &session, OpenStream open);
-    static OpenStream forHost(Session &session, bool testPicture, QString &description);
+    static OpenStream forHost(Session &session, bool testPicture, QString &description,
+                              OpenDesktop openDesktop [[maybe_unused]] = {});
 
 private:
     void deliver(Session &session);
