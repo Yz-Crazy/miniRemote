@@ -6,7 +6,7 @@
 
 ## 构建与运行
 
-GitHub Actions 的 Windows `clients`、`full` 和 macOS `macos-rtc` 使用 sccache 0.16.0 复用 CMake 的 C++ 编译结果。本地构建无需安装。首次运行可能全部未命中；在同一分支再次运行后，查看任务末尾的 `Post Set up C++ compiler cache`，对比 `Cache hits` 和 `Cache misses`。即使命中，构建日志也会列出编译任务，链接、测试和打包仍照常执行。WebRTC 和 macOS OpenSSL 使用独立的二进制缓存。
+GitHub Actions 的 Windows `clients` 和 `full` 使用 sccache 0.16.0 复用 CMake 的 C++ 编译结果。本地构建无需安装。首次运行可能全部未命中；在同一分支再次运行后，查看任务末尾的 `Post Set up C++ compiler cache`，对比 `Cache hits` 和 `Cache misses`。即使命中，构建日志也会列出编译任务，链接、测试和打包仍照常执行。macOS Actions 构建目前暂停，待 macOS 重构后恢复。
 
 需要 CMake 3.24 或以上、Qt 6.8.2（Quick、Quick Controls 2、WebSockets、Test）、OpenSSL 3.6.0 或以上、支持 C++20 的 Xcode 工具链。实际验证环境见 [third_party/versions.lock](third_party/versions.lock)。如果 Qt 或 OpenSSL 安装在自定义位置，配置时分别传入 `-DCMAKE_PREFIX_PATH=/path/to/qt` 和 `-DOPENSSL_ROOT_DIR=/path/to/openssl`。
 
@@ -22,7 +22,7 @@ macOS 被控端加 `--test-picture` 时共享带帧号的动态测试图。默�
 
 ### macOS 主控接收 Windows WebRTC 视频和系统声音
 
-Intel Mac 从同一提交的 Actions「macOS WebRTC」下载 **`miniRemote-macos-x64-apps.zip`**，用访达解压，将 `remote-viewer.app` 拖到“应用程序”后打开。包内的 `remote-host.app` 可单独安装，用于测试图联测。两端各自内置 Qt、QML、OpenSSL 和 WebRTC，无需安装开发工具。当前使用临时签名，未经 Apple 公证，首次打开可能受到 macOS 安全策略限制。
+macOS Actions 构建目前暂停，暂停期间不会产出新的安装包。Intel Mac 可按下方步骤本地构建 `macos-rtc`。恢复 CI 后，可从同一提交的 Actions「macOS WebRTC」下载 **`miniRemote-macos-x64-apps.zip`**。包内的 `remote-host.app` 可单独安装，用于测试图联测。两端各自内置 Qt、QML、OpenSSL 和 WebRTC，无需安装开发工具。当前使用临时签名，未经 Apple 公证，首次打开可能受到 macOS 安全策略限制。
 
 如需从源码构建，可下载同一提交的 `miniRemote-macos-x64-rtc`，将动态库和版本文件解压到仓库的 `out/rtc-mac/`，也可按[实验手册](docs/lab.md)编译依赖。准备好上文的开发环境后运行以下命令。
 
@@ -35,7 +35,7 @@ open out/build/macos-rtc/remote-viewer.app
 
 在 Intel Mac 上本地打包时，使用同一套 Qt 6.8.2 的 `qmake`、`macdeployqt` 和 Python 3.9 或以上版本运行 `python3 scripts/package-macos.py`。脚本解压后检查两个应用的签名、依赖和离屏启动，通过后输出 `out/miniRemote-macos-x64-apps.zip`。
 
-Actions 按工作流中固定的 SHA-256 校验 OpenSSL 3.6.5 源码，针对 macOS 13.0 编译，避免把运行器系统版本要求带入安装包。CI 打包时另加 `--check-deployment-target`，核对程序、框架、插件和动态库的 x86_64 最低系统版本。使用本机 Homebrew 依赖时，最低系统版本可能更高。该检查不能替代在目标系统上启动验证。
+恢复 Actions 构建后，工作流会按固定的 SHA-256 校验 OpenSSL 3.6.5 源码，针对 macOS 13.0 编译，避免把运行器系统版本要求带入安装包。CI 打包时另加 `--check-deployment-target`，核对程序、框架、插件和动态库的 x86_64 最低系统版本。使用本机 Homebrew 依赖时，最低系统版本可能更高。该检查不能替代在目标系统上启动验证。
 
 在 Windows `full` 包运行 `bin\remote-host.exe --test-picture`，选择与 Mac 同子网的 IPv4 地址并打开远程协助。Mac 用设备 ID 和验证码连接，确认状态为“WebRTC 视频已连接”、帧号持续变化，结束会话后画面清空。再去掉 `--test-picture` 重启 Windows 被控端测试主屏幕。两端允许本地网络通信，视频使用 UDP。协议不匹配时连接会结束，不会自动切换到 JPEG。
 

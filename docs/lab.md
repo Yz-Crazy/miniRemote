@@ -417,7 +417,7 @@ Mac 不运行 Windows 接收探针，听音结果仅作功能验证，不替代 
 
 ### 原生库与回环
 
-优先使用同一提交、同一架构的原生库，按 README 的 `macos-rtc` 步骤运行。Intel Mac 的 Actions 工作流 `macOS WebRTC` 使用固定提交和 `third_party/webrtc-m0/args.mac.gn` 构建。若要在本机从源码构建，准备足够的独立磁盘空间、与固定提交兼容的 Xcode/SDK 和 PATH 中的 depot_tools。从仓库根目录执行，`checkout` 指向新建的空目录：
+优先使用同一提交、同一架构的原生库，按 README 的 `macos-rtc` 步骤运行。macOS 重构期间 Actions 工作流 `macOS WebRTC` 已暂停。恢复后会使用固定提交和 `third_party/webrtc-m0/args.mac.gn` 构建。若要在本机从源码构建，准备足够的独立磁盘空间、与固定提交兼容的 Xcode/SDK 和 PATH 中的 depot_tools。从仓库根目录执行，`checkout` 指向新建的空目录：
 
 ```sh
 checkout="$PWD/out/webrtc-mac"

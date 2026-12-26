@@ -2,29 +2,13 @@ name: macOS WebRTC
 
 on:
   workflow_dispatch:
-  push:
-    branches: [m1/webrtc-video]
-    paths:
-      - .github/workflows/macos-rtc.yml
-      - CMakeLists.txt
-      - CMakePresets.json
-      - third_party/webrtc-m0/**
-      - third_party/versions.lock
-      - scripts/build-webrtc-m0.py
-      - scripts/package-macos.py
-      - apps/**
-      - src/**
-      - tests/M1Audio*
-      - tests/M1H*
-      - tests/M1VideoTest.cpp
-      - tests/M1ViewerTest.cpp
-      - tests/PairingTest.cpp
 
 permissions:
   contents: read
 
 jobs:
   video:
+    if: false # Paused while macOS is being refactored.
     runs-on: macos-26-intel
     timeout-minutes: 180
     env:
