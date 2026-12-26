@@ -12,6 +12,8 @@
 
 2026-12-26 开始补充连接与授权 API：新增 Qt-free `ConnectionRequest` 和 `ControlGrant` 值类型，Qt `Session` 的连接、授权入口转调这些类型对应的重载，授权协商状态也统一接收 `ControlGrant`。现有 QML 调用签名与线上消息保持不变。macOS 开发构建通过；该接口目前仍由 Qt `Session` 承载，尚未形成独立的跨平台会话服务接口。
 
+同日新增 Qt-free `SessionRole`、`SessionPhase` 和 `SessionSnapshot`，由 Qt `Session::snapshot()` 提供角色、生命周期、就绪/监听、视频和输入授权状态。现有 QML 属性继续由原 getter 提供。快照不包含本地化文案、网络端点或视频帧，分别留给 UI 适配和后续帧交接 API。
+
 在开发机构建中运行 `ctest --preset macos-dev -R '^m1-core$' --output-on-failure`，验证核心消息边界、媒体能力签名绑定、会话标识匹配、身份签名校验、输入包会话绑定和重放拒绝、本地授权在会话限制及重连间的状态规则、画质协商规则，以及会话生命周期阶段迁移。M1.5 的无 Qt Quick/QML 源码副本构建和连接、授权、视频帧及断线释放回归已通过。后续仍需将 Qt 网络与事件循环依赖从共享会话实现中抽离，并完成 Windows 构建和双机验收。
 
 ## M1 主控点击至首帧（A9 辅助诊断）

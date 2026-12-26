@@ -33,6 +33,7 @@ qt_standard_project_setup(REQUIRES 6.8)
 add_library(remote-core STATIC
     src/api/Connection.h
     src/api/InputEvent.h
+    src/api/SessionState.h
     src/api/VideoQuality.h
     src/core/Identity.cpp
     src/core/Identity.h

@@ -225,6 +225,19 @@ QString Session::peerId() const
     return key.isEmpty() ? QString{} : QString::fromLatin1(fingerprint(key).toHex());
 }
 
+SessionSnapshot Session::snapshot() const
+{
+    SessionPhase phase = SessionPhase::Idle;
+    switch (state()) {
+    case Verifying: phase = SessionPhase::Verifying; break;
+    case Waiting: phase = SessionPhase::Waiting; break;
+    case Connected: phase = SessionPhase::Connected; break;
+    case Idle: break;
+    }
+    return {role_ == Host ? SessionRole::Host : SessionRole::Viewer, phase, ready_, listening(),
+            previewAvailable_, controlAllowed(), keyboardAllowed()};
+}
+
 QStringList Session::listenAddresses() const
 {
     QStringList addresses;
