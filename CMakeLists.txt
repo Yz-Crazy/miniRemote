@@ -69,7 +69,7 @@ if(APPLE)
     set(CMAKE_OBJCXX_STANDARD 20)
     set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
     # Qt exports QSGMetalTexture::fromNative with the Objective-C protocol type.
-    set_source_files_properties(apps/PreviewItem.cpp PROPERTIES LANGUAGE OBJCXX)
+    set_source_files_properties(apps/qt/PreviewItem.cpp PROPERTIES LANGUAGE OBJCXX)
     add_library(remote-metal STATIC src/media/macos/MetalVideo.mm src/media/macos/MetalVideo.h)
     set_target_properties(remote-metal PROPERTIES AUTOMOC OFF AUTOUIC OFF OBJCXX_STANDARD 20)
     target_compile_options(remote-metal PRIVATE -fobjc-arc)
@@ -86,23 +86,23 @@ endif()
 
 function(add_remote_app role module)
     set(target remote-${role})
-    qt_add_executable(${target} WIN32 MACOSX_BUNDLE apps/main.cpp apps/PreviewItem.cpp apps/PreviewItem.h)
+    qt_add_executable(${target} WIN32 MACOSX_BUNDLE apps/qt/main.cpp apps/qt/PreviewItem.cpp apps/qt/PreviewItem.h)
     target_compile_definitions(${target} PRIVATE REMOTE_ROLE="${role}" REMOTE_QML_MODULE="${module}")
     target_link_libraries(${target} PRIVATE remote-session Qt6::Quick Qt6::QuickControls2)
     set_target_properties(${target} PROPERTIES MACOSX_BUNDLE_GUI_IDENTIFIER "org.miniremote.${role}")
-    set_source_files_properties(apps/${role}/Main.qml PROPERTIES QT_RESOURCE_ALIAS Main.qml)
+    set_source_files_properties(apps/qt/${role}/Main.qml PROPERTIES QT_RESOURCE_ALIAS Main.qml)
     qt_add_qml_module(${target} URI ${module}
-        QML_FILES apps/${role}/Main.qml apps/Theme.js ${ARGN}
+        QML_FILES apps/qt/${role}/Main.qml apps/qt/Theme.js ${ARGN}
     )
 endfunction()
 
-set_source_files_properties(apps/Theme.js PROPERTIES QT_RESOURCE_ALIAS Theme.js)
-set_source_files_properties(apps/viewer/SessionWindow.qml PROPERTIES QT_RESOURCE_ALIAS SessionWindow.qml)
-set_source_files_properties(apps/viewer/FirstSwapDialog.qml PROPERTIES QT_RESOURCE_ALIAS FirstSwapDialog.qml)
-set_source_files_properties(apps/viewer/SessionInfo.qml PROPERTIES QT_RESOURCE_ALIAS SessionInfo.qml)
+set_source_files_properties(apps/qt/Theme.js PROPERTIES QT_RESOURCE_ALIAS Theme.js)
+set_source_files_properties(apps/qt/viewer/SessionWindow.qml PROPERTIES QT_RESOURCE_ALIAS SessionWindow.qml)
+set_source_files_properties(apps/qt/viewer/FirstSwapDialog.qml PROPERTIES QT_RESOURCE_ALIAS FirstSwapDialog.qml)
+set_source_files_properties(apps/qt/viewer/SessionInfo.qml PROPERTIES QT_RESOURCE_ALIAS SessionInfo.qml)
 add_remote_app(host MiniRemote.Host)
-add_remote_app(viewer MiniRemote.Viewer apps/viewer/SessionWindow.qml apps/viewer/FirstSwapDialog.qml
-    apps/viewer/SessionInfo.qml)
+add_remote_app(viewer MiniRemote.Viewer apps/qt/viewer/SessionWindow.qml apps/qt/viewer/FirstSwapDialog.qml
+    apps/qt/viewer/SessionInfo.qml)
 
 if(WIN32)
     if(OPENSSL_ROOT_DIR)
@@ -117,7 +117,7 @@ if(WIN32)
         execute_process(
             COMMAND "$<TARGET_FILE:Qt6::windeployqt>"
                 --qtpaths "$<TARGET_FILE:Qt6::qtpaths>"
-                --qmldir "@CMAKE_CURRENT_SOURCE_DIR@/apps"
+                --qmldir "@CMAKE_CURRENT_SOURCE_DIR@/apps/qt"
                 --openssl-root "@openssl_deploy_root@"
                 --plugindir "${stage_bin}/plugins"
                 --include-plugins qjpeg,qopensslbackend
@@ -389,14 +389,14 @@ if(BUILD_TESTING)
     add_test(NAME m1-video COMMAND m1-video-tests -o -,txt)
     set_tests_properties(m1-video PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
     set_tests_properties(m1-video PROPERTIES RESOURCE_LOCK lan_discovery)
-    qt_add_executable(m1-viewer-tests tests/M1ViewerTest.cpp apps/PreviewItem.cpp apps/PreviewItem.h)
-    target_include_directories(m1-viewer-tests PRIVATE apps)
+    qt_add_executable(m1-viewer-tests tests/M1ViewerTest.cpp apps/qt/PreviewItem.cpp apps/qt/PreviewItem.h)
+    target_include_directories(m1-viewer-tests PRIVATE apps/qt)
     target_link_libraries(m1-viewer-tests PRIVATE remote-session Qt6::Quick Qt6::QuickControls2 Qt6::Test)
     qt_add_resources(m1-viewer-tests viewer_ui PREFIX "/viewer"
-        FILES apps/viewer/Main.qml apps/viewer/SessionWindow.qml apps/viewer/FirstSwapDialog.qml
-              apps/viewer/SessionInfo.qml apps/Theme.js)
+        FILES apps/qt/viewer/Main.qml apps/qt/viewer/SessionWindow.qml apps/qt/viewer/FirstSwapDialog.qml
+              apps/qt/viewer/SessionInfo.qml apps/qt/Theme.js)
     qt_add_resources(m1-viewer-tests host_ui PREFIX "/host"
-        FILES apps/host/Main.qml apps/Theme.js)
+        FILES apps/qt/host/Main.qml apps/qt/Theme.js)
     add_test(NAME m1-viewer COMMAND m1-viewer-tests -o -,txt)
     add_test(NAME m1-viewer-scale-150 COMMAND m1-viewer-tests -o -,txt)
     set_tests_properties(m1-viewer m1-viewer-scale-150 PROPERTIES TIMEOUT 60 RESOURCE_LOCK lan_discovery

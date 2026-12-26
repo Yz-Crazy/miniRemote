@@ -21,7 +21,7 @@
 | 任务 | 优先读取 |
 | --- | --- |
 | 初始化、构建、依赖 | MVP 技术选型和运行命令，`README.md`、`CMakePresets.json`、`third_party/versions.lock`、相关 `CMakeLists.txt`。 |
-| Qt 界面和入口 | MVP 客户端形态和分层职责，`apps/host/`、`apps/viewer/` 及相关会话接口。 |
+| Qt 界面和入口 | MVP 客户端形态和分层职责，`apps/qt/host/`、`apps/qt/viewer/` 及相关会话接口。 |
 | 配对、授权和离线直连 | MVP 连接模式和信任边界，`src/session/`、`src/signaling/`、`src/rtc/` 和 A1、A8。 |
 | 采集、输入、编解码和性能 | MVP 分层职责与 A2、A3、A7、A9，`src/media/`、`src/input/`、相关 RTC 代码及实测日志。 |
 | 自建信令、异地 ICE 和 TURN | MVP 信任边界和 A4–A6，`apps/signald/`、`deploy/`、候选对记录、相关集成用例。 |
@@ -30,7 +30,7 @@
 ## 4. 仓库与工作目录
 
 - `uuyc` 是原分析工作区。实现项目使用独立仓库。`linux-uuremote/` 是独立参考仓库，操作前核对 Git 根目录，避免跨仓修改或提交。
-- M1 在同一仓库构建 `remote-host.exe` 被控端与 `remote-viewer.exe` 主控端。入口在 `apps/host/`、`apps/viewer/`，会话、信令和 RTC 模块可复用。后续完整版合并为一个 Qt 客户端并封装成 Windows 安装包，独立被控端保留为 Lite。
+- M1 在同一仓库构建 `remote-host.exe` 被控端与 `remote-viewer.exe` 主控端。Qt 入口在 `apps/qt/host/`、`apps/qt/viewer/`，会话、信令和 RTC 模块可复用。后续完整版合并为一个 Qt 客户端并封装成 Windows 安装包，独立被控端保留为 Lite。
 - 按项目结构存放阶段产物。应用入口放 `apps/`，共享逻辑放 `src/`，验证放 `tests/`，部署放 `deploy/`，构建和运行产物放 `out/` 与 `artifacts/`。命令从对应仓库根目录或工具要求的目标目录运行。
 - 保留现有未提交改动，操作前确认涉及文件，交付前检查差异。提交、推送、发布、部署和改写历史按维护者已给出的授权执行。
 
