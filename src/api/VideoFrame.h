@@ -25,7 +25,10 @@ struct VideoFrame {
     CopyArgb32 copyArgb32 = nullptr;
     GetNativeResource getNativeResource = nullptr;
 
-    bool isValid() const { return width > 0 && height > 0 && lease && context; }
+    bool isValid() const
+    {
+        return width > 0 && height > 0 && lease && context && (copyArgb32 || getNativeResource);
+    }
 };
 
 } // namespace remote
