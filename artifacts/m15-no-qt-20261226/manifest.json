@@ -1,0 +1,37 @@
+{
+  "build_id": "m15-no-qt-20261226",
+  "run_id": "independent-core-session-regression",
+  "base_commit": "a75258f",
+  "working_tree": "contains uncommitted M1.5 CMake and lab documentation changes",
+  "platform": "macOS 14.7, x86_64, AppleClang 16.0.0.26.6",
+  "source_layout": {
+    "root": "/private/tmp/miniremote-m15-core-20261226",
+    "apps_qt_present": false,
+    "shared_source_directories": ["src", "third_party", "tests", "platform", "scripts"],
+    "shared_directories_method": "symbolic links to the working repository"
+  },
+  "commands": [
+    "cmake --preset macos-dev",
+    "cmake --build --preset macos-dev --parallel 4",
+    "ctest --preset macos-dev --output-on-failure -R '^(m1-core|m1-video|pairing)$'",
+    "cmake -S /private/tmp/miniremote-m15-core-20261226 -B /private/tmp/miniremote-m15-core-20261226/build -DBUILD_TESTING=ON -DMINIREMOTE_BUILD_QT_APPS=OFF -DCMAKE_BUILD_TYPE=Debug",
+    "cmake --build /private/tmp/miniremote-m15-core-20261226/build --parallel 4",
+    "ctest --test-dir /private/tmp/miniremote-m15-core-20261226/build --output-on-failure -R '^(m1-core|m1-video|pairing)$'",
+    "ctest --test-dir out/build/macos-dev --output-on-failure -R '^(m0-host-startup|m0-viewer-startup|m1-viewer|m1-viewer-scale-150)$'"
+  ],
+  "results": {
+    "normal_qt_build": "PASS",
+    "normal_qt_m1_core_video_pairing": "PASS, 3/3",
+    "no_qt_apps_configure": "PASS",
+    "no_qt_apps_build": "PASS",
+    "no_qt_apps_m1_core_video_pairing": "PASS, 3/3",
+    "normal_qt_startup_and_viewer": "PASS, 4/4",
+    "git_diff_check": "PASS"
+  },
+  "limitations": [
+    "The standalone source root omitted apps/qt but linked the other source directories to the working tree.",
+    "The standalone run verifies macOS compilation and local session behavior, not Windows compilation or dual-PC hardware acceptance.",
+    "remote-session continues to use Qt Core, Network, and Gui. Extracting those dependencies is still future work."
+  ],
+  "exit_code": 0
+}

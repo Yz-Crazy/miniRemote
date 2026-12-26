@@ -4,9 +4,11 @@
 
 ## M1.5 核心解耦进度
 
-当前开发进度已建立 `remote-core` 静态库，承载协议编解码、会话签名、设备身份、证书工具、输入包编解码、本地/当前会话输入授权状态、画质档位协商状态和会话生命周期阶段规则。该目标只链接 Qt Core、Qt Network 与 OpenSSL，不加载 Qt Quick 或 QML。`remote-session` 通过公共目标复用它。Qt 客户端入口位于 `apps/qt/`，Apple 实现在 `platform/apple/media/`，Windows 键鼠、采集、编解码和音频实现在 `platform/windows/`。Windows 构建和双机验收仍需在目标环境验证。
+2026-12-26 已在 `/private/tmp/miniremote-m15-core-20261226/` 建立独立源码根目录，未提供 `apps/qt/`，以链接方式复用 `src/`、`third_party/`、`tests/`、`platform/` 和 `scripts/`。使用 `-DMINIREMOTE_BUILD_QT_APPS=OFF` 配置并构建 `remote-core`、`remote-session` 和非界面测试目标，`m1-core`、`m1-video`、`pairing` 均通过。完整仓库默认 Qt 应用路径的构建、host/viewer 启动、`m1-viewer` 与 150% 缩放回归也通过。命令和结果记录在 `artifacts/m15-no-qt-20261226/manifest.json`。本记录验证的是 macOS 上不依赖 Qt Quick/QML 的共享代码构建和回归，不代表 Windows 原生编译或双机硬件验收。
 
-在开发机构建中运行 `ctest --preset macos-dev -R '^m1-core$' --output-on-failure`，验证核心消息边界、媒体能力签名绑定、会话标识匹配、身份签名校验、输入包会话绑定和重放拒绝、本地授权在会话限制及重连间的状态规则、画质协商规则，以及会话生命周期阶段迁移。该测试证明核心目标可独立构建，不代表 M1.5 全部完成。后续仍需提取 Qt 网络与事件循环依赖，并在不含 Qt Quick 的源码副本中完成连接、授权、视频帧和断线释放测试。
+当前开发进度已建立 `remote-core` 静态库，承载协议编解码、会话签名、设备身份、证书工具、输入包编解码、本地/当前会话输入授权状态、画质档位协商状态和会话生命周期阶段规则。该目标只链接 Qt Core、Qt Network 与 OpenSSL，不加载 Qt Quick 或 QML。`remote-session` 通过公共目标复用它。CMake 的 `MINIREMOTE_BUILD_QT_APPS=OFF` 可在不包含 `apps/qt/` 的源码目录中构建共享库和非界面测试目标。Qt 客户端入口位于 `apps/qt/`，Apple 实现在 `platform/apple/media/`，Windows 键鼠、采集、编解码和音频实现在 `platform/windows/`。Windows 构建和双机验收仍需在目标环境验证。
+
+在开发机构建中运行 `ctest --preset macos-dev -R '^m1-core$' --output-on-failure`，验证核心消息边界、媒体能力签名绑定、会话标识匹配、身份签名校验、输入包会话绑定和重放拒绝、本地授权在会话限制及重连间的状态规则、画质协商规则，以及会话生命周期阶段迁移。M1.5 的无 Qt Quick/QML 源码副本构建和连接、授权、视频帧及断线释放回归已通过。后续仍需将 Qt 网络与事件循环依赖从共享会话实现中抽离，并完成 Windows 构建和双机验收。
 
 ## M1 主控点击至首帧（A9 辅助诊断）
 

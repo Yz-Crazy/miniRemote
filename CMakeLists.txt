@@ -9,7 +9,17 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Qt6 6.8.2 EXACT REQUIRED COMPONENTS Gui Quick QuickControls2 WebSockets)
+option(MINIREMOTE_BUILD_QT_APPS "Build the Qt host and viewer applications" ON)
+include(CTest)
+
+set(qt_components Gui WebSockets)
+if(MINIREMOTE_BUILD_QT_APPS)
+    list(APPEND qt_components Quick QuickControls2)
+endif()
+if(BUILD_TESTING)
+    list(APPEND qt_components Test)
+endif()
+find_package(Qt6 6.8.2 EXACT REQUIRED COMPONENTS ${qt_components})
 if(APPLE AND TARGET WrapOpenGL::WrapOpenGL)
     # Qt 6.8.2 can find AGL on the host even when the selected SDK cannot link it.
     # Remove both forms of this unused dependency while keeping OpenGL.
@@ -64,7 +74,7 @@ add_library(remote-session STATIC
 )
 target_include_directories(remote-session PUBLIC src third_party platform)
 target_link_libraries(remote-session PUBLIC remote-core Qt6::Gui Qt6::WebSockets)
-if(APPLE)
+if(APPLE AND MINIREMOTE_BUILD_QT_APPS)
     enable_language(OBJCXX)
     set(CMAKE_OBJCXX_STANDARD 20)
     set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
@@ -96,15 +106,17 @@ function(add_remote_app role module)
     )
 endfunction()
 
-set_source_files_properties(apps/qt/Theme.js PROPERTIES QT_RESOURCE_ALIAS Theme.js)
-set_source_files_properties(apps/qt/viewer/SessionWindow.qml PROPERTIES QT_RESOURCE_ALIAS SessionWindow.qml)
-set_source_files_properties(apps/qt/viewer/FirstSwapDialog.qml PROPERTIES QT_RESOURCE_ALIAS FirstSwapDialog.qml)
-set_source_files_properties(apps/qt/viewer/SessionInfo.qml PROPERTIES QT_RESOURCE_ALIAS SessionInfo.qml)
-add_remote_app(host MiniRemote.Host)
-add_remote_app(viewer MiniRemote.Viewer apps/qt/viewer/SessionWindow.qml apps/qt/viewer/FirstSwapDialog.qml
-    apps/qt/viewer/SessionInfo.qml)
+if(MINIREMOTE_BUILD_QT_APPS)
+    set_source_files_properties(apps/qt/Theme.js PROPERTIES QT_RESOURCE_ALIAS Theme.js)
+    set_source_files_properties(apps/qt/viewer/SessionWindow.qml PROPERTIES QT_RESOURCE_ALIAS SessionWindow.qml)
+    set_source_files_properties(apps/qt/viewer/FirstSwapDialog.qml PROPERTIES QT_RESOURCE_ALIAS FirstSwapDialog.qml)
+    set_source_files_properties(apps/qt/viewer/SessionInfo.qml PROPERTIES QT_RESOURCE_ALIAS SessionInfo.qml)
+    add_remote_app(host MiniRemote.Host)
+    add_remote_app(viewer MiniRemote.Viewer apps/qt/viewer/SessionWindow.qml apps/qt/viewer/FirstSwapDialog.qml
+        apps/qt/viewer/SessionInfo.qml)
+endif()
 
-if(WIN32)
+if(WIN32 AND MINIREMOTE_BUILD_QT_APPS)
     if(OPENSSL_ROOT_DIR)
         get_filename_component(openssl_deploy_root "${OPENSSL_ROOT_DIR}" ABSOLUTE)
     else()
@@ -140,7 +152,6 @@ if(WIN32)
     install(CODE "${windows_deploy_code}")
 endif()
 
-include(CTest)
 if(WIN32 AND MSVC)
     qt_add_executable(remote-m0-dxgi-probe
         tests/M0DxgiCaptureProbe.cpp
@@ -271,14 +282,16 @@ if(MINIREMOTE_M0_RTC_DIR)
                         "$<TARGET_FILE:${target}>"
                 VERBATIM)
         endfunction()
-        foreach(app IN ITEMS remote-host remote-viewer)
-            fix_rtc_install_name(${app} "@executable_path/../Frameworks")
-            set(frameworks "$<TARGET_BUNDLE_DIR:${app}>/Contents/Frameworks")
-            add_custom_command(TARGET ${app} POST_BUILD
-                COMMAND "${CMAKE_COMMAND}" -E make_directory "${frameworks}"
-                COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${rtc_library}" "${frameworks}/${rtc_name}"
-                VERBATIM)
-        endforeach()
+        if(MINIREMOTE_BUILD_QT_APPS)
+            foreach(app IN ITEMS remote-host remote-viewer)
+                fix_rtc_install_name(${app} "@executable_path/../Frameworks")
+                set(frameworks "$<TARGET_BUNDLE_DIR:${app}>/Contents/Frameworks")
+                add_custom_command(TARGET ${app} POST_BUILD
+                    COMMAND "${CMAKE_COMMAND}" -E make_directory "${frameworks}"
+                    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${rtc_library}" "${frameworks}/${rtc_name}"
+                    VERBATIM)
+            endforeach()
+        endif()
     endif()
 endif()
 
@@ -325,15 +338,16 @@ if(WIN32 AND MINIREMOTE_M0_RTC_DIR)
 endif()
 
 if(BUILD_TESTING)
-    find_package(Qt6 6.8.2 EXACT REQUIRED COMPONENTS Test)
-    foreach(role IN ITEMS host viewer)
-        add_test(NAME m0-${role}-startup COMMAND remote-${role} --smoke-test)
-        set_tests_properties(m0-${role}-startup PROPERTIES TIMEOUT 20
-            ENVIRONMENT "QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1")
-        if(APPLE)
-            set_property(TEST m0-${role}-startup APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-        endif()
-    endforeach()
+    if(MINIREMOTE_BUILD_QT_APPS)
+        foreach(role IN ITEMS host viewer)
+            add_test(NAME m0-${role}-startup COMMAND remote-${role} --smoke-test)
+            set_tests_properties(m0-${role}-startup PROPERTIES TIMEOUT 20
+                ENVIRONMENT "QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1")
+            if(APPLE)
+                set_property(TEST m0-${role}-startup APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+            endif()
+        endforeach()
+    endif()
     find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(NAME m1-video-checks COMMAND Python3::Interpreter -B
@@ -392,25 +406,27 @@ if(BUILD_TESTING)
     add_test(NAME m1-video COMMAND m1-video-tests -o -,txt)
     set_tests_properties(m1-video PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
     set_tests_properties(m1-video PROPERTIES RESOURCE_LOCK lan_discovery)
-    qt_add_executable(m1-viewer-tests tests/M1ViewerTest.cpp apps/qt/PreviewItem.cpp apps/qt/PreviewItem.h)
-    target_include_directories(m1-viewer-tests PRIVATE apps/qt)
-    target_link_libraries(m1-viewer-tests PRIVATE remote-session Qt6::Quick Qt6::QuickControls2 Qt6::Test)
-    qt_add_resources(m1-viewer-tests viewer_ui PREFIX "/viewer"
-        FILES apps/qt/viewer/Main.qml apps/qt/viewer/SessionWindow.qml apps/qt/viewer/FirstSwapDialog.qml
-              apps/qt/viewer/SessionInfo.qml apps/qt/Theme.js)
-    qt_add_resources(m1-viewer-tests host_ui PREFIX "/host"
-        FILES apps/qt/host/Main.qml apps/qt/Theme.js)
-    add_test(NAME m1-viewer COMMAND m1-viewer-tests -o -,txt)
-    add_test(NAME m1-viewer-scale-150 COMMAND m1-viewer-tests -o -,txt)
-    set_tests_properties(m1-viewer m1-viewer-scale-150 PROPERTIES TIMEOUT 60 RESOURCE_LOCK lan_discovery
-        ENVIRONMENT "QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1")
-    set_property(TEST m1-viewer-scale-150 APPEND PROPERTY ENVIRONMENT "QT_SCALE_FACTOR=1.5")
-    if(APPLE)
-        set_property(TEST m1-viewer m1-viewer-scale-150 APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-        target_link_libraries(m1-viewer-tests PRIVATE remote-h264)
-        add_test(NAME m1-metal-preview COMMAND m1-viewer-tests metalPreview -o -,txt)
-        set_tests_properties(m1-metal-preview PROPERTIES TIMEOUT 30
-            ENVIRONMENT "QSG_RHI_BACKEND=metal;QT_FORCE_STDERR_LOGGING=1")
+    if(MINIREMOTE_BUILD_QT_APPS)
+        qt_add_executable(m1-viewer-tests tests/M1ViewerTest.cpp apps/qt/PreviewItem.cpp apps/qt/PreviewItem.h)
+        target_include_directories(m1-viewer-tests PRIVATE apps/qt)
+        target_link_libraries(m1-viewer-tests PRIVATE remote-session Qt6::Quick Qt6::QuickControls2 Qt6::Test)
+        qt_add_resources(m1-viewer-tests viewer_ui PREFIX "/viewer"
+            FILES apps/qt/viewer/Main.qml apps/qt/viewer/SessionWindow.qml apps/qt/viewer/FirstSwapDialog.qml
+                  apps/qt/viewer/SessionInfo.qml apps/qt/Theme.js)
+        qt_add_resources(m1-viewer-tests host_ui PREFIX "/host"
+            FILES apps/qt/host/Main.qml apps/qt/Theme.js)
+        add_test(NAME m1-viewer COMMAND m1-viewer-tests -o -,txt)
+        add_test(NAME m1-viewer-scale-150 COMMAND m1-viewer-tests -o -,txt)
+        set_tests_properties(m1-viewer m1-viewer-scale-150 PROPERTIES TIMEOUT 60 RESOURCE_LOCK lan_discovery
+            ENVIRONMENT "QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1")
+        set_property(TEST m1-viewer-scale-150 APPEND PROPERTY ENVIRONMENT "QT_SCALE_FACTOR=1.5")
+        if(APPLE)
+            set_property(TEST m1-viewer m1-viewer-scale-150 APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+            target_link_libraries(m1-viewer-tests PRIVATE remote-h264)
+            add_test(NAME m1-metal-preview COMMAND m1-viewer-tests metalPreview -o -,txt)
+            set_tests_properties(m1-metal-preview PROPERTIES TIMEOUT 30
+                ENVIRONMENT "QSG_RHI_BACKEND=metal;QT_FORCE_STDERR_LOGGING=1")
+        endif()
     endif()
     target_link_libraries(pairing-tests PRIVATE remote-session Qt6::Test)
     add_test(NAME pairing COMMAND pairing-tests -o -,txt -o pairing.junit.xml,junitxml)
