@@ -6,16 +6,16 @@
 namespace remote {
 
 struct VideoSize {
-    int width;
-    int height;
+    int width = 0;
+    int height = 0;
 
     constexpr bool operator==(const VideoSize &) const = default;
 };
 
 struct VideoQuality {
-    VideoSize limit;
-    int fps;
-    int maxBitrate;
+    VideoSize limit{};
+    int fps = 0;
+    int maxBitrate = 0;
 
     constexpr auto interval() const
     {
