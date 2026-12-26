@@ -1,5 +1,7 @@
 #pragma once
 
+#include "api/Connection.h"
+
 namespace remote {
 
 class InputAuthorization final {
@@ -18,8 +20,13 @@ public:
 
     void setSession(bool input, bool keyboard)
     {
-        sessionInput_ = input;
-        sessionKeyboard_ = input && keyboard;
+        setSession(ControlGrant{input, keyboard});
+    }
+
+    void setSession(const ControlGrant &grant)
+    {
+        sessionInput_ = grant.mouse;
+        sessionKeyboard_ = grant.mouse && grant.keyboard;
     }
 
     void revokeSession()

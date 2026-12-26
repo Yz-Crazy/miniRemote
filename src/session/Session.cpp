@@ -562,14 +562,19 @@ void Session::acceptConnections()
 
 void Session::connectTo(const QString &deviceId, const QString &password)
 {
+    connectTo(ConnectionRequest{deviceId.toStdString(), password.toStdString()});
+}
+
+void Session::connectTo(const ConnectionRequest &request)
+{
     if (!ready_ || role_ != Viewer || state() != Idle)
         return;
-    const auto id = deviceId.trimmed();
+    const auto id = QString::fromStdString(request.deviceId).trimmed();
     if (siteMode() && !sitePeers_.contains(id)) {
         transition(Idle, tr("站点目录未登记此设备 ID。"));
         return;
     }
-    const auto secret = verificationKey(id, password.trimmed());
+    const auto secret = verificationKey(id, QString::fromStdString(request.verificationCode).trimmed());
     if (secret.isEmpty()) {
         transition(Idle, tr("请输入被控端的 9 位设备 ID 和有效验证码。"));
         return;
@@ -1014,14 +1019,19 @@ bool Session::setDesktopInput(DesktopMouse::Send mouse, DesktopKeyboard::Send ke
 
 void Session::grantControl(bool keyboard)
 {
-    if (!ready_ || !controlSupported() || controlAllowed() || state() != Idle || listening())
+    grantControl(ControlGrant{true, keyboard});
+}
+
+void Session::grantControl(const ControlGrant &grant)
+{
+    if (!grant.mouse || !ready_ || !controlSupported() || controlAllowed() || state() != Idle || listening())
         return;
     if (desktopInput() && (desktopMouse_->hasHeldButtons() || desktopKeyboard_->hasHeldKeys())) {
         transition(Idle, tr("上次未能释放键鼠，请检查本机按键状态并重启被控端。"));
         return;
     }
-    inputAuthorization_.grantLocal(keyboard);
-    videoProfile_.keyboard = keyboard;
+    inputAuthorization_.grantLocal(grant.keyboard);
+    videoProfile_.keyboard = grant.keyboard;
     inputReleaseReport_.clear();
     emit changed();
 }
@@ -1533,7 +1543,7 @@ void Session::receiveAuthorization(const QJsonObject &message)
     videoProfile_ = profile;
     authorizationMonotonicUs_ = rtc && role_ == Viewer
         ? QDeadlineTimer::current(Qt::PreciseTimer).deadlineNSecs() / 1000 : -1;
-    inputAuthorization_.setSession(profile.input, profile.keyboard);
+    inputAuthorization_.setSession(ControlGrant{profile.input, profile.keyboard});
     if (rtc) {
         previewAvailable_ = true;
     } else if (message.value("preview").toInt() == PreviewVersion) {

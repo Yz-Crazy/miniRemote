@@ -3,6 +3,7 @@
 #include "core/Identity.h"
 #include "core/InputAuthorization.h"
 #include "api/VideoQuality.h"
+#include "api/Connection.h"
 #include "core/VideoQualityState.h"
 #include "input/DesktopKeyboard.h"
 #include "input/DesktopMouse.h"
@@ -110,6 +111,7 @@ public:
     bool keyboardAllowed() const { return inputAuthorization_.sessionKeyboardAllowed(); }
     QString inputReleaseReport() const { return inputReleaseReport_; }
     Q_INVOKABLE void grantControl(bool keyboard);
+    void grantControl(const ControlGrant &grant);
     void setControlAllowed(bool allowed);
     bool sendInput(const InputEvent &event);
     using AudioDriver = std::function<QString(VideoPeer &, const QHostAddress &, const std::function<bool()> &)>;
@@ -134,6 +136,7 @@ public:
     Q_INVOKABLE bool setRefreshPolicy(RefreshPolicy policy);
     Q_INVOKABLE bool setCustomPassword(const QString &code);
     Q_INVOKABLE void connectTo(const QString &deviceId, const QString &password);
+    void connectTo(const ConnectionRequest &request);
     Q_INVOKABLE void disconnectPeer();
 
 signals:

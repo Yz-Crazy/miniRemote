@@ -31,6 +31,7 @@ find_package(OpenSSL 3.6.0 REQUIRED COMPONENTS Crypto)
 qt_standard_project_setup(REQUIRES 6.8)
 
 add_library(remote-core STATIC
+    src/api/Connection.h
     src/api/InputEvent.h
     src/api/VideoQuality.h
     src/core/Identity.cpp
