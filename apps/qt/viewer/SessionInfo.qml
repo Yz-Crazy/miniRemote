@@ -8,14 +8,14 @@ Popup {
     id: panel
     objectName: "sessionInfoPanel"
     required property Session session
-    property var presentation: null
+    required property var presentation
     required property size frameSize
     required property bool gpuTexture
     required property string qualityName
     property real presentationFps: -1
     property real swapDelayMs: -1
-    readonly property var info: presentation ? presentation.sessionInfo : session.sessionInfo
-    readonly property var stats: presentation ? presentation.liveStats : session.liveStats
+    readonly property var info: presentation.sessionInfo
+    readonly property var stats: presentation.liveStats
     readonly property bool rtc: info.rtc === true
     readonly property string network: info.loopback ? qsTr("本机回环")
                                      : session.siteMode ? qsTr("站点直连") : qsTr("局域网直连")

@@ -1,4 +1,5 @@
 #include "PreviewItem.h"
+#include "SessionPresentation.h"
 #include "TestPeer.h"
 #include "media/PreviewSource.h"
 #include "session/Session.h"
@@ -256,6 +257,7 @@ private slots:
         qputenv("MINIREMOTE_VIDEO_TRACE", "1");
         Session host(Session::Host, data.filePath("host"));
         Session viewer(Session::Viewer, data.filePath("viewer"));
+        SessionPresentation presentation(viewer);
         host.setVideoFactory(test::TestPeer::factory);
         viewer.setVideoFactory(test::TestPeer::factory);
         PreviewSource source(host, [] {
@@ -265,7 +267,9 @@ private slots:
         });
         QVERIFY2(host.startListening(0), qPrintable(host.status()));
         QQmlApplicationEngine engine;
-        engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)}, {"monospaceFamily", "Monospace"}});
+        engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)},
+                                     {"presentation", QVariant::fromValue(&presentation)},
+                                     {"monospaceFamily", "Monospace"}});
         engine.load(QUrl("qrc:/viewer/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         for (const auto &role : {QStringLiteral("host"), QStringLiteral("viewer")}) {
@@ -290,6 +294,7 @@ private slots:
         QList<InputEvent> moves;
         Session host(Session::Host, data.filePath("host"));
         Session viewer(Session::Viewer, data.filePath("viewer"));
+        SessionPresentation presentation(viewer);
         host.setVideoFactory(test::TestPeer::factory);
         viewer.setVideoFactory(test::TestPeer::factory);
         QImage picture(640, 360, QImage::Format_RGB32);
@@ -301,7 +306,9 @@ private slots:
         host.setControlAllowed(true);
         QVERIFY2(host.startListening(0), qPrintable(host.status()));
         QQmlApplicationEngine engine;
-        engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)}, {"monospaceFamily", "Monospace"}});
+        engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)},
+                                     {"presentation", QVariant::fromValue(&presentation)},
+                                     {"monospaceFamily", "Monospace"}});
         engine.load(QUrl("qrc:/viewer/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *mainWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -410,6 +417,7 @@ private slots:
         QList<InputEvent> events;
         Session host(Session::Host, data.filePath("host"));
         Session viewer(Session::Viewer, data.filePath("viewer"));
+        SessionPresentation presentation(viewer);
         host.setVideoFactory(test::TestPeer::factory);
         viewer.setVideoFactory(test::TestPeer::factory);
         PreviewSource source(host, [] {
@@ -421,7 +429,9 @@ private slots:
         host.grantControl(true);
         QVERIFY2(host.startListening(0), qPrintable(host.status()));
         QQmlApplicationEngine engine;
-        engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)}, {"monospaceFamily", "Monospace"}});
+        engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)},
+                                     {"presentation", QVariant::fromValue(&presentation)},
+                                     {"monospaceFamily", "Monospace"}});
         engine.load(QUrl("qrc:/viewer/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *mainWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -643,6 +653,7 @@ private slots:
         QVERIFY(data.isValid());
         Session host(Session::Host, data.filePath("host"));
         Session viewer(Session::Viewer, data.filePath("viewer"));
+        SessionPresentation presentation(viewer);
 #ifdef MINIREMOTE_WEBRTC_VIDEO
         host.setVideoFactory(nativeVideoFactory);
         viewer.setVideoFactory(nativeVideoFactory);
@@ -655,7 +666,9 @@ private slots:
         });
         QVERIFY2(host.startListening(0), qPrintable(host.status()));
         QQmlApplicationEngine engine;
-        engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)}, {"monospaceFamily", "Monospace"}});
+        engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)},
+                                     {"presentation", QVariant::fromValue(&presentation)},
+                                     {"monospaceFamily", "Monospace"}});
         engine.load(QUrl("qrc:/viewer/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *mainWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().first());

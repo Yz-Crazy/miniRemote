@@ -62,8 +62,6 @@ class Session : public QObject {
     Q_PROPERTY(bool shareSystemAudio READ shareSystemAudio WRITE setShareSystemAudio NOTIFY changed)
     Q_PROPERTY(remote::PreviewFrame previewFrame READ displayFrame NOTIFY previewFrameChanged)
     Q_PROPERTY(bool hasPreviewFrame READ hasPreviewFrame NOTIFY previewFrameChanged)
-    Q_PROPERTY(QVariantMap sessionInfo READ sessionInfo NOTIFY changed)
-    Q_PROPERTY(QVariantMap liveStats READ liveStats NOTIFY statsChanged)
 
 public:
     enum Role { Host, Viewer };

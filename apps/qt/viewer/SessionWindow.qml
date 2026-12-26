@@ -8,10 +8,10 @@ ApplicationWindow {
     id: remoteWindow
     objectName: "sessionWindow"
     required property Session session
-    property var presentation: null
+    required property var presentation
     required property string deviceId
     property bool waitingForSwap: false
-    readonly property var info: presentation ? presentation.sessionInfo : session.sessionInfo
+    readonly property var info: presentation.sessionInfo
     readonly property bool compact: width < 730
     readonly property var qualityNames: [qsTr("流畅 · 720p30"), qsTr("标准 · 1080p30"), qsTr("高清 · 1080p60")]
     signal attemptFinished(real milliseconds)

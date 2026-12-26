@@ -7,7 +7,7 @@ import "Theme.js" as Theme
 ApplicationWindow {
     id: window
     required property Session session
-    property var presentation: null
+    required property var presentation
     required property string monospaceFamily
     width: 610
     height: 570

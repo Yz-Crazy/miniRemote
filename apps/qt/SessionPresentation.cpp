@@ -12,7 +12,8 @@ SessionPresentation::SessionPresentation(remote::Session &session, QObject *pare
 QVariantMap SessionPresentation::sessionInfo() const
 {
     const auto details = session_.details();
-    if (session_.state() != remote::Session::Connected)
+    const auto snapshot = session_.snapshot();
+    if (snapshot.role != remote::SessionRole::Viewer || snapshot.phase != remote::SessionPhase::Connected)
         return {};
 
     QVariantMap info{
