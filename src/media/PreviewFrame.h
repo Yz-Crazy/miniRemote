@@ -1,9 +1,9 @@
 #pragma once
 
+#include "api/VideoFrame.h"
 #include "webrtc-m0/VideoBridge.h"
 
 #include <QImage>
-#include <QMetaType>
 #include <memory>
 
 namespace remote {
@@ -24,8 +24,8 @@ struct PreviewFrame {
             return {};
         return result;
     }
+
+    VideoFrame videoFrame() const;
 };
 
-}
-
-Q_DECLARE_METATYPE(remote::PreviewFrame)
+} // namespace remote

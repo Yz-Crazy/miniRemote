@@ -3,17 +3,24 @@
 #include <QString>
 
 SessionPresentation::SessionPresentation(remote::Session &session, QObject *parent)
-    : QObject(parent), session_(session)
+    : QObject(parent), session_(session), hadFrame_(session.hasPreviewFrame())
 {
     connect(&session_, &remote::Session::changed, this, &SessionPresentation::changed);
+    connect(&session_, &remote::Session::listenPortChanged, this, &SessionPresentation::listenPortChanged);
+    connect(&session_, &remote::Session::previewFrameChanged, this, [this] {
+        emit previewFrameChanged();
+        if (hadFrame_ != hasPreviewFrame()) {
+            hadFrame_ = hasPreviewFrame();
+            emit hasPreviewFrameChanged();
+        }
+    });
     connect(&session_, &remote::Session::statsChanged, this, &SessionPresentation::statsChanged);
 }
 
 QVariantMap SessionPresentation::sessionInfo() const
 {
     const auto details = session_.details();
-    const auto snapshot = session_.snapshot();
-    if (snapshot.role != remote::SessionRole::Viewer || snapshot.phase != remote::SessionPhase::Connected)
+    if (!details.available)
         return {};
 
     QVariantMap info{

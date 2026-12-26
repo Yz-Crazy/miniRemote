@@ -14,7 +14,7 @@ class SessionPresentation final : public QObject {
     Q_PROPERTY(int state READ state NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(QString endpoint READ endpoint NOTIFY changed)
-    Q_PROPERTY(QString listenPort READ listenPort NOTIFY changed)
+    Q_PROPERTY(QString listenPort READ listenPort NOTIFY listenPortChanged)
     Q_PROPERTY(QString deviceId READ deviceId CONSTANT)
     Q_PROPERTY(QString temporaryPassword READ temporaryPassword NOTIFY changed)
     Q_PROPERTY(int verificationMode READ verificationMode NOTIFY changed)
@@ -34,15 +34,36 @@ class SessionPresentation final : public QObject {
     Q_PROPERTY(bool controlAllowed READ controlAllowed WRITE setControlAllowed NOTIFY changed)
     Q_PROPERTY(bool audioSupported READ audioSupported NOTIFY changed)
     Q_PROPERTY(bool shareSystemAudio READ shareSystemAudio WRITE setShareSystemAudio NOTIFY changed)
-    Q_PROPERTY(remote::PreviewFrame previewFrame READ previewFrame NOTIFY changed)
-    Q_PROPERTY(bool hasPreviewFrame READ hasPreviewFrame NOTIFY changed)
+    Q_PROPERTY(bool hasPreviewFrame READ hasPreviewFrame NOTIFY hasPreviewFrameChanged)
 
 public:
+    enum State {
+        Idle = remote::Session::Idle,
+        Verifying = remote::Session::Verifying,
+        Waiting = remote::Session::Waiting,
+        Connected = remote::Session::Connected
+    };
+    Q_ENUM(State)
+    enum VerificationMode {
+        RandomOnly = remote::Session::RandomOnly,
+        CustomOnly = remote::Session::CustomOnly,
+        EitherCode = remote::Session::EitherCode
+    };
+    Q_ENUM(VerificationMode)
+    enum RefreshPolicy {
+        EachSessionEnd = remote::Session::EachSessionEnd,
+        RefreshOff = remote::Session::RefreshOff,
+        Hourly = remote::Session::Hourly,
+        Every12Hours = remote::Session::Every12Hours,
+        Every24Hours = remote::Session::Every24Hours
+    };
+    Q_ENUM(RefreshPolicy)
+
     explicit SessionPresentation(remote::Session &session, QObject *parent = nullptr);
 
     QVariantMap sessionInfo() const;
     QVariantMap liveStats() const;
-    int state() const { return static_cast<int>(session_.state()); }
+    int state() const { return static_cast<int>(session_.snapshot().phase); }
     QString status() const { return session_.status(); }
     QString endpoint() const { return session_.endpoint(); }
     QString listenPort() const { return session_.listenPort(); }
@@ -53,27 +74,30 @@ public:
     bool customPasswordSet() const { return session_.customPasswordSet(); }
     QString peerId() const { return session_.peerId(); }
     QString localId() const { return session_.localId(); }
-    bool listening() const { return session_.listening(); }
-    bool ready() const { return session_.ready(); }
+    bool listening() const { return session_.snapshot().listening; }
+    bool ready() const { return session_.snapshot().ready; }
     bool siteMode() const { return session_.siteMode(); }
-    bool previewAvailable() const { return session_.previewAvailable(); }
+    bool previewAvailable() const { return session_.snapshot().videoAvailable; }
     bool previewRequested() const { return session_.previewRequested(); }
     bool controlSupported() const { return session_.controlSupported(); }
     bool desktopInput() const { return session_.desktopInput(); }
-    bool keyboardAllowed() const { return session_.keyboardAllowed(); }
+    bool keyboardAllowed() const { return session_.snapshot().keyboardAllowed; }
     QString inputReleaseReport() const { return session_.inputReleaseReport(); }
-    bool controlAllowed() const { return session_.controlAllowed(); }
+    bool controlAllowed() const { return session_.snapshot().inputAllowed; }
     bool audioSupported() const { return session_.audioSupported(); }
     bool shareSystemAudio() const { return session_.shareSystemAudio(); }
-    remote::PreviewFrame previewFrame() const { return session_.displayFrame(); }
+    remote::VideoFrame videoFrame() const { return session_.videoFrame(); }
     bool hasPreviewFrame() const { return session_.hasPreviewFrame(); }
 
     Q_INVOKABLE void disconnectPeer() { session_.disconnectPeer(); }
     Q_INVOKABLE void stopListening() { session_.stopListening(); }
     Q_INVOKABLE void setControlAllowed(bool allowed) { session_.setControlAllowed(allowed); }
     Q_INVOKABLE void setShareSystemAudio(bool enabled) { session_.setShareSystemAudio(enabled); }
-    Q_INVOKABLE void connectTo(const QString &deviceId, const QString &password) { session_.connectTo(deviceId, password); }
-    Q_INVOKABLE void grantControl(bool keyboard) { session_.grantControl(keyboard); }
+    Q_INVOKABLE void connectTo(const QString &deviceId, const QString &password)
+    {
+        session_.connectTo(remote::ConnectionRequest{deviceId.toStdString(), password.toStdString()});
+    }
+    Q_INVOKABLE void grantControl(bool keyboard) { session_.grantControl(remote::ControlGrant{true, keyboard}); }
     Q_INVOKABLE bool startListening(const QString &address, const QString &port) { return session_.startListening(address, port); }
     Q_INVOKABLE QStringList listenAddresses() const { return session_.listenAddresses(); }
     Q_INVOKABLE void refreshPassword() { session_.refreshPassword(); }
@@ -92,11 +116,16 @@ public:
         session_.tracePresentation(fps, swapMs, gpuTexture);
     }
     Q_INVOKABLE void traceFirstSwap(qint64 ms, bool gpuTexture) const { session_.traceFirstSwap(ms, gpuTexture); }
+    bool sendInput(const remote::InputEvent &event) { return session_.sendInput(event); }
 
 signals:
     void changed();
     void statsChanged();
+    void listenPortChanged();
+    void previewFrameChanged();
+    void hasPreviewFrameChanged();
 
 private:
     remote::Session &session_;
+    bool hadFrame_;
 };

@@ -14,6 +14,7 @@ struct SessionDetails {
     std::string viewerSystem;
     std::string captureMethod;
     std::string videoCodec;
+    bool available = false;
     bool loopback = false;
     bool qualitySupported = false;
     bool rtc = false;

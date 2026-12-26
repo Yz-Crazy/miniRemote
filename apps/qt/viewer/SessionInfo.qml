@@ -7,8 +7,7 @@ import "Theme.js" as Theme
 Popup {
     id: panel
     objectName: "sessionInfoPanel"
-    required property Session session
-    required property var presentation
+    required property Session presentation
     required property size frameSize
     required property bool gpuTexture
     required property string qualityName

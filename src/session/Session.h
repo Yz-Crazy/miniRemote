@@ -2,12 +2,8 @@
 
 #include "core/Identity.h"
 #include "core/InputAuthorization.h"
+#include "api/SessionApi.h"
 #include "api/VideoQuality.h"
-#include "api/Connection.h"
-#include "api/SessionDetails.h"
-#include "api/SessionState.h"
-#include "api/SessionStats.h"
-#include "api/VideoFrame.h"
 #include "core/VideoQualityState.h"
 #include "input/DesktopKeyboard.h"
 #include "input/DesktopMouse.h"
@@ -25,7 +21,6 @@
 #include <QStringList>
 #include <QTimer>
 #include <QUdpSocket>
-#include <QVariantMap>
 #include <atomic>
 #include <functional>
 
@@ -35,49 +30,21 @@ class QWebSocketServer;
 
 namespace remote {
 
-class Session : public QObject {
+class Session : public QObject, public SessionApi {
     Q_OBJECT
-    Q_PROPERTY(State state READ state NOTIFY changed)
-    Q_PROPERTY(QString status READ status NOTIFY changed)
-    Q_PROPERTY(QString endpoint READ endpoint NOTIFY changed)
-    Q_PROPERTY(QString listenPort READ listenPort NOTIFY listenPortChanged)
-    Q_PROPERTY(QString deviceId READ deviceId CONSTANT)
-    Q_PROPERTY(QString temporaryPassword READ temporaryPassword NOTIFY changed)
-    Q_PROPERTY(VerificationMode verificationMode READ verificationMode NOTIFY changed)
-    Q_PROPERTY(RefreshPolicy refreshPolicy READ refreshPolicy NOTIFY changed)
-    Q_PROPERTY(bool customPasswordSet READ customPasswordSet NOTIFY changed)
-    Q_PROPERTY(QString peerId READ peerId NOTIFY changed)
-    Q_PROPERTY(QString localId READ localId CONSTANT)
-    Q_PROPERTY(bool listening READ listening NOTIFY changed)
-    Q_PROPERTY(bool ready READ ready CONSTANT)
-    Q_PROPERTY(bool siteMode READ siteMode CONSTANT)
-    Q_PROPERTY(bool previewAvailable READ previewAvailable NOTIFY changed)
-    Q_PROPERTY(bool previewRequested READ previewRequested NOTIFY changed)
-    Q_PROPERTY(bool controlSupported READ controlSupported NOTIFY changed)
-    Q_PROPERTY(bool desktopInput READ desktopInput CONSTANT)
-    Q_PROPERTY(bool keyboardAllowed READ keyboardAllowed NOTIFY changed)
-    Q_PROPERTY(QString inputReleaseReport READ inputReleaseReport NOTIFY changed)
-    Q_PROPERTY(bool controlAllowed READ controlAllowed WRITE setControlAllowed NOTIFY changed)
-    Q_PROPERTY(bool audioSupported READ audioSupported NOTIFY changed)
-    Q_PROPERTY(bool shareSystemAudio READ shareSystemAudio WRITE setShareSystemAudio NOTIFY changed)
-    Q_PROPERTY(remote::PreviewFrame previewFrame READ displayFrame NOTIFY previewFrameChanged)
-    Q_PROPERTY(bool hasPreviewFrame READ hasPreviewFrame NOTIFY previewFrameChanged)
 
 public:
     enum Role { Host, Viewer };
     enum State { Idle, Verifying, Waiting, Connected };
-    Q_ENUM(State)
-    enum VerificationMode { RandomOnly, CustomOnly, EitherCode };
-    Q_ENUM(VerificationMode)
-    enum RefreshPolicy { EachSessionEnd = -1, RefreshOff = 0, Hourly = 1, Every12Hours = 12, Every24Hours = 24 };
-    Q_ENUM(RefreshPolicy)
+    enum VerificationMode : int { RandomOnly, CustomOnly, EitherCode };
+    enum RefreshPolicy : int { EachSessionEnd = -1, RefreshOff = 0, Hourly = 1, Every12Hours = 12, Every24Hours = 24 };
 
     Session(Role role, const QString &directory, QObject *parent = nullptr, int refreshHourMs = 3'600'000);
     ~Session() override;
 
     State state() const { return static_cast<State>(lifecycle_.phase()); }
-    SessionSnapshot snapshot() const;
-    VideoFrame videoFrame() const;
+    SessionSnapshot snapshot() const override;
+    VideoFrame videoFrame() const override { return previewFrame_.videoFrame(); }
     QString status() const { return status_; }
     QString endpoint() const { return endpoint_; }
     QString listenPort() const { return listenPort_; }
@@ -92,15 +59,12 @@ public:
     bool ready() const { return ready_; }
     bool siteMode() const { return !sitePeers_.isEmpty(); }
     bool previewAvailable() const { return previewAvailable_; }
-    PreviewFrame displayFrame() const { return previewFrame_; }
     QImage previewFrame() const { return previewFrame_.image(); }
     bool hasPreviewFrame() const { return !previewFrame_.isNull(); }
-    QVariantMap sessionInfo() const;
-    SessionDetails details() const;
-    SessionStats stats() const { return liveStats_; }
-    QVariantMap liveStats() const;
-    Q_INVOKABLE void tracePresentation(double fps, double swapMs, bool gpuTexture) const;
-    Q_INVOKABLE void traceFirstSwap(qint64 clickToFirstSwapMs, bool gpuTexture) const;
+    SessionDetails details() const override;
+    SessionStats stats() const override { return liveStats_; }
+    void tracePresentation(double fps, double swapMs, bool gpuTexture) const;
+    void traceFirstSwap(qint64 clickToFirstSwapMs, bool gpuTexture) const;
     void setCaptureMethod(const QString &method);
     void enablePreview();
     bool previewRequested() const { return state() == Connected && previewRequested_; }
@@ -116,10 +80,10 @@ public:
     bool controlAllowed() const { return inputAuthorization_.sessionInputAllowed(); }
     bool keyboardAllowed() const { return inputAuthorization_.sessionKeyboardAllowed(); }
     QString inputReleaseReport() const { return inputReleaseReport_; }
-    Q_INVOKABLE void grantControl(bool keyboard);
-    void grantControl(const ControlGrant &grant);
-    void setControlAllowed(bool allowed);
-    bool sendInput(const InputEvent &event);
+    void grantControl(bool keyboard);
+    void grantControl(const ControlGrant &grant) override;
+    void setControlAllowed(bool allowed) override;
+    bool sendInput(const InputEvent &event) override;
     using AudioDriver = std::function<QString(VideoPeer &, const QHostAddress &, const std::function<bool()> &)>;
     void setAudioDriver(AudioDriver driver);
     bool audioSupported() const { return usesVideo() && bool(audioDriver_); }
@@ -127,23 +91,23 @@ public:
     void setShareSystemAudio(bool enabled);
     bool usesVideo() const { return videoFactory_.capabilities && videoFactory_.create; }
     const VideoQuality &videoQuality() const { return VideoQualities[qualityState_.currentTier()]; }
-    Q_INVOKABLE bool requestQuality(int index);
+    bool requestQuality(int index) override;
     bool hardwareEncoding() const { return role_ == Host && videoProfile_.codec == VideoCodec::H264Hardware; }
     void submitVideo(const CaptureFrame &image, const CaptureTiming &timing);
     void captureFailed(const QString &reason);
 
     bool startListening(int port);
     bool startListening(const QString &address, int port);
-    Q_INVOKABLE bool startListening(const QString &address, const QString &portText);
-    Q_INVOKABLE QStringList listenAddresses() const;
-    Q_INVOKABLE void stopListening();
-    Q_INVOKABLE void refreshPassword();
-    Q_INVOKABLE bool setVerificationMode(VerificationMode mode);
-    Q_INVOKABLE bool setRefreshPolicy(RefreshPolicy policy);
-    Q_INVOKABLE bool setCustomPassword(const QString &code);
-    Q_INVOKABLE void connectTo(const QString &deviceId, const QString &password);
-    void connectTo(const ConnectionRequest &request);
-    Q_INVOKABLE void disconnectPeer();
+    bool startListening(const QString &address, const QString &portText);
+    QStringList listenAddresses() const;
+    void stopListening();
+    void refreshPassword();
+    bool setVerificationMode(VerificationMode mode);
+    bool setRefreshPolicy(RefreshPolicy policy);
+    bool setCustomPassword(const QString &code);
+    void connectTo(const QString &deviceId, const QString &password);
+    void connectTo(const ConnectionRequest &request) override;
+    void disconnectPeer() override;
 
 signals:
     void stopCapture();

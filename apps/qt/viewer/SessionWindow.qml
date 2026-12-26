@@ -7,8 +7,7 @@ import "Theme.js" as Theme
 ApplicationWindow {
     id: remoteWindow
     objectName: "sessionWindow"
-    required property Session session
-    required property var presentation
+    required property Session presentation
     required property string deviceId
     property bool waitingForSwap: false
     readonly property var info: presentation.sessionInfo
@@ -41,7 +40,7 @@ ApplicationWindow {
     }
 
     Connections {
-        target: remoteWindow.session
+        target: remoteWindow.presentation
         function onStatsChanged() {
             sessionInfo.presentationFps = preview.samplePresentationFps()
             sessionInfo.swapDelayMs = preview.sampleSwapDelayMs()
@@ -162,7 +161,6 @@ ApplicationWindow {
 
     SessionInfo {
         id: sessionInfo
-        session: remoteWindow.session
         presentation: remoteWindow.presentation
         frameSize: preview.frameSize
         gpuTexture: preview.gpuTexture
@@ -178,14 +176,14 @@ ApplicationWindow {
         id: preview
         anchors.fill: parent
         visible: remoteWindow.presentation.hasPreviewFrame
-        mouseSession: forwardMouse.enabled && forwardMouse.checked ? remoteWindow.session : null
-        keyboardSession: forwardKeyboard.enabled && forwardKeyboard.checked && activeFocus ? remoteWindow.session : null
+        mouseSession: forwardMouse.enabled && forwardMouse.checked ? remoteWindow.presentation : null
+        keyboardSession: forwardKeyboard.enabled && forwardKeyboard.checked && activeFocus ? remoteWindow.presentation : null
         onActiveFocusChanged: if (!activeFocus) forwardKeyboard.checked = false
         onStopForwarding: {
             forwardKeyboard.checked = false
             forwardMouse.checked = false
         }
-        frame: remoteWindow.presentation.previewFrame
+        frameSource: remoteWindow.presentation
         onFirstSwapChanged: {
             if (clickToFirstSwapMs >= 0) {
                 remoteWindow.presentation.traceFirstSwap(clickToFirstSwapMs, preview.gpuTexture)

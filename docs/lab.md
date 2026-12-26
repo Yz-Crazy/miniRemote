@@ -4,27 +4,34 @@
 
 ## M1.5 核心解耦进度
 
-2026-12-26 已在 `/private/tmp/miniremote-m15-core-20261226/` 建立独立源码根目录，未提供 `apps/qt/`，以链接方式复用 `src/`、`third_party/`、`tests/`、`platform/` 和 `scripts/`。使用 `-DMINIREMOTE_BUILD_QT_APPS=OFF` 配置并构建 `remote-core`、`remote-session` 和非界面测试目标，`m1-core`、`m1-video`、`pairing` 均通过。完整仓库默认 Qt 应用路径的构建、host/viewer 启动、`m1-viewer` 与 150% 缩放回归也通过。命令和结果记录在 `artifacts/m15-no-qt-20261226/manifest.json`。本记录验证的是 macOS 上不依赖 Qt Quick/QML 的共享代码构建和回归，不代表 Windows 原生编译或双机硬件验收。
+`src/api/SessionApi.h` 定义 C++20 会话接口，覆盖连接、授权、断开、输入、画质、状态快照、详情、统计和帧交接。`remote-api` 不链接 Qt。`remote-core` 和 `remote-session` 内部仍使用 Qt 的网络、事件循环和图像类型。Qt 客户端位于 `apps/qt/`，平台实现位于 `platform/windows/` 和 `platform/apple/`。
 
-当前开发进度已建立 `remote-core` 静态库，承载协议编解码、会话签名、设备身份、证书工具、输入包编解码、本地/当前会话输入授权状态、画质档位协商状态和会话生命周期阶段规则。该目标只链接 Qt Core、Qt Network 与 OpenSSL，不加载 Qt Quick 或 QML。`remote-session` 通过公共目标复用它。CMake 的 `MINIREMOTE_BUILD_QT_APPS=OFF` 可在不包含 `apps/qt/` 的源码目录中构建共享库和非界面测试目标。Qt 客户端入口位于 `apps/qt/`，Apple 实现在 `platform/apple/media/`，Windows 键鼠、采集、编解码和音频实现在 `platform/windows/`。Windows 构建和双机验收仍需在目标环境验证。
+QML 通过 `SessionPresentation` 读取状态和操作会话。帧到达时，`PreviewItem` 在会话所属线程取得 `VideoFrame`，渲染线程优先使用原生纹理，必要时复制为 ARGB32。帧有效性或尺寸改变时才通知相应的 QML 属性。原生纹理只在帧租约内有效，场景图先释放纹理包装再释放帧。断开时会话清空当前帧并通知预览控件，随后关闭视频对端。
 
-平台实现从 `remote-session` 拆到独立目标：Windows 键鼠注入、DXGI 桌面采集和系统音频归入 `remote-platform-windows`，Apple 系统音频归入 `remote-platform-apple`，Metal 渲染库由 Qt 应用和界面测试直接链接。Qt 入口通过 `PreviewSource::OpenDesktop` 注入 DXGI 工厂，公共预览代码不再包含 Windows 平台实现。
+### macOS 独立构建和联合回归
 
-`src/api/` 当前提供不依赖 Qt 的键鼠事件和画质档位类型，原有 `InputEvent` 编码及画质协商继续由现有模块实现。`m15-api-types` 使用纯 C++ 编译器验证头文件可用性、字段类型及基础语义。
+先在仓库根目录验证不查找 Qt 的公共头文件，再复制源码到新目录。独立测试使用本机回环、合成图像和测试输入接收器。各构建依次运行，避免争用发现端口。
 
-2026-12-26 开始补充连接与授权 API：新增 Qt-free `ConnectionRequest` 和 `ControlGrant` 值类型，Qt `Session` 的连接、授权入口转调这些类型对应的重载，授权协商状态也统一接收 `ControlGrant`。现有 QML 调用签名与线上消息保持不变。macOS 开发构建通过；该接口目前仍由 Qt `Session` 承载，尚未形成独立的跨平台会话服务接口。
+```sh
+cmake --preset macos-api -DBUILD_TESTING=ON
+cmake --build --preset macos-api --parallel 4
+ctest --test-dir out/build/macos-api --output-on-failure
 
-同日新增 Qt-free `SessionRole`、`SessionPhase` 和 `SessionSnapshot`，由 Qt `Session::snapshot()` 提供角色、生命周期、就绪/监听、视频和输入授权状态。现有 QML 属性继续由原 getter 提供。快照不包含本地化文案、网络端点或视频帧，分别留给 UI 适配和后续帧交接 API。
+mkdir -p out
+root=$(mktemp -d "$PWD/out/m15-check.XXXXXX")
+mkdir "$root/source"
+cp -R CMakeLists.txt src third_party tests platform scripts "$root/source/"
+test ! -e "$root/source/apps/qt"
+cmake -S "$root/source" -B "$root/build" -DCMAKE_BUILD_TYPE=Debug \
+    -DMINIREMOTE_BUILD_QT_APPS=OFF -DBUILD_TESTING=ON
+cmake --build "$root/build" --parallel 4
+otool -L "$root/build/m1-video-tests" "$root/build/pairing-tests"
+ctest --test-dir "$root/build" --output-on-failure -R '^(m15-api-types|m1-core|m1-video|pairing)$'
+```
 
-新增 Qt-free `VideoFrame` 值类型和 `Session::videoFrame()` 适配入口。帧租约以共享所有权保活，可同步复制为 ARGB32，也可向平台渲染器借出原生资源；调用方须在停止解码器或销毁图形设备前释放租约。该入口当前包装现有 Qt `PreviewFrame`，尚未让主控渲染路径改用公共 API。
+核对 `otool` 输出中没有 Qt Quick 和 QML。复测原生 WebRTC 时，另用空构建目录，改用 `-DCMAKE_BUILD_TYPE=Release`，增加 `-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DMINIREMOTE_M0_RTC_DIR="$PWD/out/rtc-mac"`。核对固定提交及桥接源码，当前库应导出 `remoteVideoCreateV6`。回到完整仓库，依次按 README 运行 `macos-dev` 和 `macos-rtc` 的配置、构建和 CTest 命令。离屏界面测试跳过 Metal，需另查 `m1-metal-preview` 中的 `metalPreview()` 是否实际通过。
 
-新增 Qt-free `SessionStats`，用可选数值、整数帧替换计数和路由枚举表达现有实时指标。`Session::stats()` 返回该结构，原 `liveStats()` 将它转换成 QML 使用的 `QVariantMap`。性能面板字段和单位沿用现有行为。
-
-CMake 新增不链接 Qt 的 `remote-api` 接口目标，集中提供上述公共头文件和 include 路径，并向使用方声明 C++20 要求。新增 Qt-free `SessionDetails` 承载连接地址、双方版本和系统、采集方式及媒体协商状态，Qt `sessionInfo()` 负责转换成兼容 QML 的 `QVariantMap`。`macos-api` 预设可在不查找 Qt、OpenSSL 或 WebRTC 的情况下单独配置该目标，供原生端通过 CMake 子目录方式导入。完整客户端构建流程不变。
-
-RTC 视频统计聚合改为直接生成 Qt-free `SessionStats`。会话统计采样、传输路径计算和诊断日志字段读取直接操作该结构，只有 QML 展示需要时才转换为 `QVariantMap`。
-
-在开发机构建中运行 `ctest --preset macos-dev -R '^m1-core$' --output-on-failure`，验证核心消息边界、媒体能力签名绑定、会话标识匹配、身份签名校验、输入包会话绑定和重放拒绝、本地授权在会话限制及重连间的状态规则、画质协商规则，以及会话生命周期阶段迁移。M1.5 的无 Qt Quick/QML 源码副本构建和连接、授权、视频帧及断线释放回归已通过。后续仍需将 Qt 网络与事件循环依赖从共享会话实现中抽离，并完成 Windows 构建和双机验收。
+2026-12-26 在 Intel Mac 上，纯 C++ 接口测试通过 1/1，无界面开发版和 WebRTC 版各通过 4/4，完整 `macos-dev` 和 `macos-rtc` 各通过 23/23。两次独立 Metal 测试均通过。命令、JUnit、依赖检查和测试日志见 `artifacts/m15-0a03ade-worktree/combined-20261226-1845/manifest.json`。Windows 发布构建和双机 A1、A2、本地 A8、A9 的 LAN 首帧及桌面音画验收仍为 `NOT_RUN`。
 
 ## M1 主控点击至首帧（A9 辅助诊断）
 

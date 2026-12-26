@@ -100,8 +100,13 @@ void PairingTest::previewOnlyRunsAfterAuthenticationAndClearsOnDisconnect()
     QVERIFY(!password.isEmpty());
     auto wrongPassword = password;
     wrongPassword[0] = password[0] == u'A' ? u'B' : u'A';
-    viewer.connectTo(host.deviceId(), wrongPassword);
-    QTRY_COMPARE_WITH_TIMEOUT(viewer.state(), Session::Idle, 3000);
+    SessionApi &viewerApi = viewer;
+    viewerApi.connectTo({host.deviceId().toStdString(), wrongPassword.toStdString()});
+    QCOMPARE(viewerApi.snapshot().phase, SessionPhase::Verifying);
+    QTRY_COMPARE_WITH_TIMEOUT(viewerApi.snapshot().phase, SessionPhase::Idle, 3000);
+    QVERIFY(!viewerApi.videoFrame().isValid());
+    QVERIFY(!viewerApi.snapshot().inputAllowed);
+    QVERIFY(!viewerApi.sendInput({InputEvent::KeyDown, 65}));
     QCOMPARE(host.state(), Session::Idle);
     QCOMPARE(captures, 0);
     QVERIFY(!viewer.hasPreviewFrame());

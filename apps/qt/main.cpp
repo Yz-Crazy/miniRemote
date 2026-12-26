@@ -154,13 +154,12 @@ int main(int argc, char *argv[])
 #endif
     }
     remote::PreviewSource previewSource(session, std::move(capture));
-    qmlRegisterUncreatableType<remote::Session>("MiniRemote.Session", 1, 0, "Session",
-                                               "The application owns its session.");
+    qmlRegisterUncreatableType<SessionPresentation>("MiniRemote.Session", 1, 0, "Session",
+                                                      "The application owns its session.");
     qmlRegisterType<PreviewItem>("MiniRemote.Session", 1, 0, "PreviewItem");
     QQuickStyle::setStyle("Basic");
     QQmlApplicationEngine engine;
-    QVariantMap properties{{"session", QVariant::fromValue(&session)},
-                           {"presentation", QVariant::fromValue(&presentation)},
+    QVariantMap properties{{"presentation", QVariant::fromValue(&presentation)},
                            {"monospaceFamily", monospace}};
     if (mode == remote::Session::Host)
         properties.insert("previewDescription", previewDescription);

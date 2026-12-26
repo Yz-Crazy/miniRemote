@@ -34,7 +34,7 @@ private slots:
 #ifdef Q_OS_WIN
         QVERIFY(QSslSocket::setActiveBackend("openssl"));
 #endif
-        qmlRegisterUncreatableType<Session>("MiniRemote.Session", 1, 0, "Session", "Owned by the application");
+        qmlRegisterUncreatableType<SessionPresentation>("MiniRemote.Session", 1, 0, "Session", "Owned by the application");
         qmlRegisterType<PreviewItem>("MiniRemote.Session", 1, 0, "PreviewItem");
         QQuickStyle::setStyle("Basic");
     }
@@ -64,7 +64,7 @@ private slots:
         };
         const auto frame = [&](bool native) {
             return PreviewFrame{{}, std::make_shared<RemoteFrame>(RemoteFrame{
-                320, 180, lease.get(), nullptr, blue, native ? surface.texture : nullptr})};
+                320, 180, lease.get(), nullptr, blue, native ? surface.texture : nullptr})}.videoFrame();
         };
 
         QQuickWindow window;
@@ -116,8 +116,7 @@ private slots:
                 host.enablePreview();
             }
             QQmlApplicationEngine engine;
-            engine.setInitialProperties({{"session", QVariant::fromValue(&host)},
-                                         {"presentation", QVariant::fromValue(&presentation)},
+            engine.setInitialProperties({{"presentation", QVariant::fromValue(&presentation)},
                                          {"monospaceFamily", "Monospace"},
                                          {"previewDescription", QString{}}});
             engine.load(QUrl("qrc:/host/Main.qml"));
@@ -215,8 +214,7 @@ private slots:
         QVERIFY(host.setDesktopInput([](const InputEvent &, bool, unsigned) { return false; },
                                      [](qint16, bool) { return false; }));
         QQmlApplicationEngine engine;
-        engine.setInitialProperties({{"session", QVariant::fromValue(&host)},
-                                     {"presentation", QVariant::fromValue(&presentation)},
+        engine.setInitialProperties({{"presentation", QVariant::fromValue(&presentation)},
                                      {"monospaceFamily", "Monospace"},
                                      {"previewDescription", QStringLiteral("主屏幕")}});
         engine.load(QUrl("qrc:/host/Main.qml"));
@@ -273,8 +271,7 @@ private slots:
         });
         QVERIFY2(host.startListening(0), qPrintable(host.status()));
         QQmlApplicationEngine engine;
-        engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)},
-                                     {"presentation", QVariant::fromValue(&presentation)},
+        engine.setInitialProperties({{"presentation", QVariant::fromValue(&presentation)},
                                      {"monospaceFamily", "Monospace"}});
         engine.load(QUrl("qrc:/viewer/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -285,10 +282,18 @@ private slots:
             const auto fields = role == "host" ? "(?=.*\"submit_us\":)" : "(?=.*\"qt_fps\":)(?=.*\"swap_ms\":)";
             QTest::ignoreMessage(QtInfoMsg, QRegularExpression(prefix + fields + ".*\"event\":\"video_sample\""));
         }
-        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QSignalSpy frames(&presentation, &SessionPresentation::previewFrameChanged);
+        QSignalSpy availability(&presentation, &SessionPresentation::hasPreviewFrameChanged);
+        QSignalSpy stateChanges(&presentation, &SessionPresentation::changed);
+        QSignalSpy sessionChanges(&viewer, &Session::changed);
+        presentation.connectTo(host.deviceId(), host.temporaryPassword());
         QTRY_VERIFY(viewer.hasPreviewFrame());
-        QTRY_VERIFY(viewer.liveStats().contains("submitMs"));
-        viewer.disconnectPeer();
+        QTRY_VERIFY(presentation.liveStats().contains("submitMs"));
+        QVERIFY(frames.size() > 1);
+        QCOMPARE(availability.size(), 1);
+        QCOMPARE(stateChanges.size(), sessionChanges.size());
+        presentation.disconnectPeer();
+        QCOMPARE(availability.size(), 2);
         QTRY_COMPARE(host.state(), Session::Idle);
     }
 
@@ -312,8 +317,7 @@ private slots:
         host.setControlAllowed(true);
         QVERIFY2(host.startListening(0), qPrintable(host.status()));
         QQmlApplicationEngine engine;
-        engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)},
-                                     {"presentation", QVariant::fromValue(&presentation)},
+        engine.setInitialProperties({{"presentation", QVariant::fromValue(&presentation)},
                                      {"monospaceFamily", "Monospace"}});
         engine.load(QUrl("qrc:/viewer/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -339,7 +343,7 @@ private slots:
         QVERIFY(!preview->mouseSession());
         QTest::mouseClick(window, Qt::LeftButton, {}, center);
         QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
-        QTRY_COMPARE(preview->mouseSession(), &viewer);
+        QTRY_COMPARE(preview->mouseSession(), &presentation);
         QTest::mouseClick(window, Qt::LeftButton, {}, bar);
         QTest::mouseMove(window, center + QPoint(160, -90));
         QTRY_VERIFY(!moves.isEmpty());
@@ -435,8 +439,7 @@ private slots:
         host.grantControl(true);
         QVERIFY2(host.startListening(0), qPrintable(host.status()));
         QQmlApplicationEngine engine;
-        engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)},
-                                     {"presentation", QVariant::fromValue(&presentation)},
+        engine.setInitialProperties({{"presentation", QVariant::fromValue(&presentation)},
                                      {"monospaceFamily", "Monospace"}});
         engine.load(QUrl("qrc:/viewer/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -459,10 +462,10 @@ private slots:
         auto *mouse = window->findChild<QQuickItem *>("forwardMouse");
         QVERIFY(mouse);
         click(toggle);
-        QTRY_COMPARE(preview->keyboardSession(), &viewer);
+        QTRY_COMPARE(preview->keyboardSession(), &presentation);
         click(mouse);
-        QTRY_COMPARE(preview->mouseSession(), &viewer);
-        QCOMPARE(preview->keyboardSession(), &viewer);
+        QTRY_COMPARE(preview->mouseSession(), &presentation);
+        QCOMPARE(preview->keyboardSession(), &presentation);
         auto *infoButton = window->findChild<QQuickItem *>("sessionInfoButton");
         auto *panel = window->findChild<QObject *>("sessionInfoPanel");
         QVERIFY(infoButton && panel);
@@ -529,7 +532,7 @@ private slots:
         QVERIFY(standard && standard->objectName() == "qualityTier1");
         QTRY_VERIFY(standard->isVisible() && standard->width() > 0);
         click(standard);
-        QTRY_COMPARE(viewer.sessionInfo().value("qualityIndex").toInt(), 1);
+        QTRY_COMPARE(presentation.sessionInfo().value("qualityIndex").toInt(), 1);
         QTRY_VERIFY(!menu->property("visible").toBool());
         QCOMPARE(host.videoQuality().limit.width, 1920);
         QCOMPARE(host.videoQuality().limit.height, 1080);
@@ -538,8 +541,8 @@ private slots:
         events.clear();
         click(toggle);
         click(mouse);
-        QTRY_COMPARE(preview->keyboardSession(), &viewer);
-        QTRY_COMPARE(preview->mouseSession(), &viewer);
+        QTRY_COMPARE(preview->keyboardSession(), &presentation);
+        QTRY_COMPARE(preview->mouseSession(), &presentation);
         QTest::keyPress(window, Qt::Key_Shift);
         QTest::keyPress(window, Qt::Key_W);
         QTRY_COMPARE(events.size(), 2);
@@ -551,7 +554,7 @@ private slots:
         QTest::keyRelease(window, Qt::Key_Shift);
         events.clear();
         QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
-        QTRY_COMPARE(preview->keyboardSession(), &viewer);
+        QTRY_COMPARE(preview->keyboardSession(), &presentation);
         QTest::keyClick(window, Qt::Key_Left);
         QTest::keyPress(window, Qt::Key_W);
         QKeyEvent repeat(QEvent::KeyPress, Qt::Key_W, {}, QString{}, true);
@@ -565,7 +568,7 @@ private slots:
         QVERIFY(!preview->mouseSession());
         QTest::keyRelease(window, Qt::Key_W);
         QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
-        QTRY_COMPARE(preview->keyboardSession(), &viewer);
+        QTRY_COMPARE(preview->keyboardSession(), &presentation);
         QTest::keyPress(window, Qt::Key_Shift);
         QTRY_COMPARE(events.size(), 5);
         QCOMPARE(events.last().value, 16);
@@ -578,7 +581,7 @@ private slots:
         QTRY_VERIFY(toggle->isEnabled());
         QVERIFY(!toggle->property("checked").toBool());
         QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
-        QTRY_COMPARE(preview->keyboardSession(), &viewer);
+        QTRY_COMPARE(preview->keyboardSession(), &presentation);
         QTest::keyPress(window, Qt::Key_A);
         QTRY_COMPARE(events.size(), 7);
         host.setControlAllowed(false);
@@ -603,8 +606,7 @@ private slots:
         QString description;
         PreviewSource source(host, PreviewSource::forHost(host, true, description));
         QQmlApplicationEngine engine;
-        engine.setInitialProperties({{"session", QVariant::fromValue(&host)},
-                                     {"presentation", QVariant::fromValue(&presentation)},
+        engine.setInitialProperties({{"presentation", QVariant::fromValue(&presentation)},
                                      {"monospaceFamily", "Monospace"},
                                      {"previewDescription", description}});
         engine.load(QUrl("qrc:/host/Main.qml"));
@@ -621,7 +623,7 @@ private slots:
             QVERIFY2(host.startListening(0), qPrintable(host.status()));
             viewer.connectTo(host.deviceId(), host.temporaryPassword());
             QTRY_VERIFY(viewer.hasPreviewFrame());
-            QCOMPARE(viewer.sessionInfo().value("capture").toString(), QStringLiteral("test"));
+            QCOMPARE(QString::fromStdString(viewer.details().captureMethod), QStringLiteral("test"));
             const auto background = marker();
             QVERIFY(viewer.sendInput({InputEvent::Move, 0, 32768, 16384}));
             QTRY_COMPARE(marker(), QColor(Qt::cyan));
@@ -675,8 +677,7 @@ private slots:
         });
         QVERIFY2(host.startListening(0), qPrintable(host.status()));
         QQmlApplicationEngine engine;
-        engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)},
-                                     {"presentation", QVariant::fromValue(&presentation)},
+        engine.setInitialProperties({{"presentation", QVariant::fromValue(&presentation)},
                                      {"monospaceFamily", "Monospace"}});
         engine.load(QUrl("qrc:/viewer/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -719,8 +720,8 @@ private slots:
         QCOMPARE(viewer.state(), Session::Verifying);
         QTRY_COMPARE(viewer.state(), Session::Idle);
         QVERIFY(visibility.isEmpty());
-        QVERIFY(viewer.sessionInfo().isEmpty());
-        QVERIFY(viewer.liveStats().isEmpty());
+        QVERIFY(presentation.sessionInfo().isEmpty());
+        QVERIFY(presentation.liveStats().isEmpty());
         QVERIFY(firstSwaps.isEmpty());
         QCOMPARE(preview->clickToFirstSwapMs(), -1);
         QVERIFY(historyButton->isEnabled());
@@ -794,14 +795,14 @@ private slots:
             if (attempt == 0) {
                 QVERIFY(QMetaObject::invokeMethod(infoButton, "click"));
                 QTRY_VERIFY(infoPanel->property("visible").toBool());
-                const auto info = viewer.sessionInfo();
+                const auto info = presentation.sessionInfo();
                 QCOMPARE(info.value("viewerIp").toString(), QStringLiteral("127.0.0.1"));
                 QCOMPARE(info.value("hostIp").toString(), QStringLiteral("127.0.0.1"));
                 QCOMPARE(info.value("hostVersion").toString(), QCoreApplication::applicationVersion());
                 QCOMPARE(info.value("viewerVersion").toString(), QCoreApplication::applicationVersion());
                 QCOMPARE(info.value("hostSystem").toString(), QSysInfo::prettyProductName());
-                QVERIFY(host.sessionInfo().isEmpty());
-                QTRY_VERIFY(viewer.liveStats().value("fps").toDouble() > 0);
+                QVERIFY(SessionPresentation(host).sessionInfo().isEmpty());
+                QTRY_VERIFY(presentation.liveStats().value("fps").toDouble() > 0);
                 QTRY_VERIFY(infoPanel->property("presentationFps").toDouble() > 0);
                 QTRY_VERIFY(infoPanel->property("swapDelayMs").toDouble() >= 0);
                 QCOMPARE(infoPanel->property("frameSize").toSize(), QSize(640, 360));
@@ -813,10 +814,10 @@ private slots:
 #else
                 QVERIFY(!quality->isVisible());
                 QVERIFY(!viewer.requestQuality(1));
-                QVERIFY(viewer.liveStats().contains("frameMs"));
-                QVERIFY(viewer.liveStats().contains("rttMs"));
-                QVERIFY(viewer.liveStats().value("downMbps").toDouble() > 0);
-                QVERIFY(!viewer.liveStats().contains("lossPercent"));
+                QVERIFY(presentation.liveStats().contains("frameMs"));
+                QVERIFY(presentation.liveStats().contains("rttMs"));
+                QVERIFY(presentation.liveStats().value("downMbps").toDouble() > 0);
+                QVERIFY(!presentation.liveStats().contains("lossPercent"));
                 QCOMPARE(infoPanel->property("channel").toString(), QStringLiteral("TCP + 本机回环"));
 #endif
                 QVERIFY(infoPanel->property("height").toReal() < sessionWindow->height());
@@ -831,9 +832,9 @@ private slots:
             QTRY_COMPARE(host.state(), Session::Idle);
             QVERIFY(!sessionWindow->isVisible());
             QTRY_VERIFY(!infoPanel->property("visible").toBool());
-            QVERIFY(viewer.sessionInfo().isEmpty());
+            QVERIFY(presentation.sessionInfo().isEmpty());
             QCOMPARE(infoPanel->property("channel").toString(), QStringLiteral("—"));
-            QVERIFY(viewer.liveStats().isEmpty());
+            QVERIFY(presentation.liveStats().isEmpty());
             QCOMPARE(infoPanel->property("swapDelayMs").toDouble(), -1.0);
             QVERIFY(preview->frame().isNull());
             QCOMPARE(preview->clickToFirstSwapMs(), -1);

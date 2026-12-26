@@ -39,6 +39,29 @@ private slots:
 #endif
     }
 
+    void videoFrameRetainsPixelsAndChecksStride()
+    {
+        QImage pixels(3, 2, QImage::Format_RGB888);
+        pixels.fill(Qt::red);
+        pixels.setPixelColor(2, 1, Qt::blue);
+        auto original = PreviewFrame{pixels, {}}.videoFrame();
+        pixels.fill(Qt::green);
+        auto frame = original;
+        original = {};
+        QVERIFY(frame.isValid() && frame.copyArgb32 && !frame.getNativeResource);
+        std::array<std::uint8_t, 32> bytes{};
+        QVERIFY(!frame.copyArgb32(frame.context, bytes, 0));
+        QVERIFY(!frame.copyArgb32(frame.context, bytes, 11));
+        QVERIFY(!frame.copyArgb32(frame.context, bytes, std::size_t(-1)));
+        QVERIFY(!frame.copyArgb32(frame.context, std::span(bytes).first(31), 16));
+        QVERIFY(frame.copyArgb32(frame.context, bytes, 16));
+        QImage result(bytes.data(), 3, 2, 16, QImage::Format_ARGB32);
+        QCOMPARE(result.pixelColor(0, 0), QColor(Qt::red));
+        QCOMPARE(result.pixelColor(2, 1), QColor(Qt::blue));
+        QCOMPARE(bytes[12], 0);
+        QCOMPARE(bytes[31], 0);
+    }
+
     void inputPacketValidation()
     {
         Transcript session;
@@ -247,12 +270,14 @@ private slots:
                 ++releases;
             }
         }));
-        host.grantControl(true);
+        SessionApi &hostApi = host;
+        SessionApi &viewerApi = viewer;
+        hostApi.grantControl({true, true});
         QVERIFY(host.startListening(0));
-        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        viewerApi.connectTo({host.deviceId().toStdString(), host.temporaryPassword().toStdString()});
         QTRY_VERIFY(viewer.hasPreviewFrame());
-        QVERIFY(viewer.sendInput({InputEvent::KeyDown, 16}));
-        QVERIFY(viewer.sendInput({InputEvent::ButtonDown, 1, 123, 456}));
+        QVERIFY(viewerApi.sendInput({InputEvent::KeyDown, 16}));
+        QVERIFY(viewerApi.sendInput({InputEvent::ButtonDown, 1, 123, 456}));
         QTRY_VERIFY(mouse.hasHeldButtons() && keyboard.hasHeldKeys());
         QVERIFY(host.inputReleaseReport().isEmpty());
         auto startedNs = QDeadlineTimer::current(Qt::PreciseTimer).deadlineNSecs();
@@ -266,7 +291,7 @@ private slots:
             startedNs = QDeadlineTimer::current(Qt::PreciseTimer).deadlineNSecs();
             QVERIFY(QObject::disconnect(socket, &QWebSocket::textMessageReceived, &host, nullptr));
         } else if (trigger == "local_end") {
-            host.disconnectPeer();
+            hostApi.disconnectPeer();
         } else {
             host.stopListening();
         }
@@ -335,22 +360,36 @@ private slots:
         QVERIFY(!viewer.setInputReceiver(record));
         QVERIFY(host.setInputReceiver(record));
         QVERIFY(!host.controlAllowed());
-        viewer.setControlAllowed(true);
-        QVERIFY(!viewer.controlAllowed());
-        host.grantControl(true);
+        SessionApi &hostApi = host;
+        SessionApi &viewerApi = viewer;
+        viewerApi.setControlAllowed(true);
+        QVERIFY(!viewerApi.snapshot().inputAllowed);
+        hostApi.grantControl({true, true});
         QVERIFY(host.controlAllowed());
         QVERIFY(host.startListening(0));
         QVERIFY(!host.setInputReceiver({}));
-        QVERIFY(!viewer.sendInput(move));
-        viewer.connectTo(host.deviceId(), host.temporaryPassword());
-        QVERIFY(!viewer.sendInput(down));
+        QVERIFY(!viewerApi.sendInput(move));
+        viewerApi.connectTo({host.deviceId().toStdString(), host.temporaryPassword().toStdString()});
+        QVERIFY(!viewerApi.sendInput(down));
         QTRY_VERIFY_WITH_TIMEOUT(viewer.hasPreviewFrame() || viewer.state() == Session::Idle, 15000);
         QVERIFY2(viewer.hasPreviewFrame(), qPrintable(host.status() + " / " + viewer.status()));
-        QVERIFY(viewer.controlAllowed());
-        QVERIFY(viewer.keyboardAllowed());
-        QVERIFY(!viewer.sendInput({InputEvent::KeyDown, 27}));
+        QCOMPARE(viewerApi.snapshot().phase, SessionPhase::Connected);
+        QVERIFY(viewerApi.snapshot().videoAvailable);
+        QVERIFY(viewerApi.details().available);
+        {
+            const auto frame = viewerApi.videoFrame();
+            QVERIFY(frame.isValid() && frame.copyArgb32);
+            QCOMPARE(QSize(frame.width, frame.height), QSize(320, 180));
+            QImage image(frame.width, frame.height, QImage::Format_RGB32);
+            QVERIFY(frame.copyArgb32(frame.context, {image.bits(), std::size_t(image.sizeInBytes())},
+                                     std::size_t(image.bytesPerLine())));
+            QVERIFY(image.pixelColor(50, 50).blue() > 200);
+        }
+        QVERIFY(viewerApi.snapshot().inputAllowed);
+        QVERIFY(viewerApi.snapshot().keyboardAllowed);
+        QVERIFY(!viewerApi.sendInput({InputEvent::KeyDown, 27}));
         QVERIFY(!host.sendInput(move));
-        QVERIFY(viewer.sendInput(move));
+        QVERIFY(viewerApi.sendInput(move));
         QTRY_COMPARE(received.size(), 1);
         QVERIFY(received.front() == move);
         const QList<InputEvent> events{{InputEvent::ButtonDown, 1, 1234, 4567},
@@ -358,40 +397,43 @@ private slots:
                                        {InputEvent::Wheel, -120, 1234, 4567},
                                        down, {InputEvent::KeyUp, 65}, {InputEvent::ReleaseAll}, down};
         for (const auto &event : events)
-            QVERIFY(viewer.sendInput(event));
+            QVERIFY(viewerApi.sendInput(event));
         QTRY_COMPARE(received.size(), events.size() + 1);
         QVERIFY(received.sliced(1) == events);
         if (revoke) {
-            QVERIFY(viewer.sendInput(move));
-            host.setControlAllowed(false);
+            QVERIFY(viewerApi.sendInput(move));
+            hostApi.setControlAllowed(false);
             QVERIFY(!host.controlAllowed());
             QCOMPARE(received.size(), events.size() + 2);
             QCOMPARE(received.last().type, InputEvent::ReleaseAll);
-            host.setControlAllowed(true);
+            hostApi.setControlAllowed(true);
             QVERIFY(!host.controlAllowed());
-            QTRY_VERIFY(!viewer.controlAllowed());
-            QVERIFY(!viewer.keyboardAllowed());
+            QTRY_VERIFY(!viewerApi.snapshot().inputAllowed);
+            QVERIFY(!viewerApi.snapshot().keyboardAllowed);
             QCOMPARE(viewer.state(), Session::Connected);
-            QVERIFY(!viewer.sendInput(down));
+            QVERIFY(!viewerApi.sendInput(down));
             blue = false;
             QTRY_VERIFY(viewer.hasPreviewFrame() && viewer.previewFrame().pixelColor(0, 0).red() > 200);
             QCOMPARE(received.size(), events.size() + 2);
         }
-        viewer.disconnectPeer();
-        QVERIFY(!viewer.sendInput(move));
+        viewerApi.disconnectPeer();
+        QVERIFY(!viewerApi.videoFrame().isValid());
+        QVERIFY(!viewerApi.details().available);
+        QVERIFY(!viewerApi.stats().hasValues());
+        QVERIFY(!viewerApi.sendInput(move));
         QTRY_COMPARE(host.state(), Session::Idle);
         QCOMPARE(host.controlAllowed(), !revoke);
         QCOMPARE(host.keyboardAllowed(), !revoke);
-        QVERIFY(!viewer.controlAllowed());
+        QVERIFY(!viewerApi.snapshot().inputAllowed);
         QCOMPARE(received.size(), events.size() + 2);
         QCOMPARE(received.last().type, InputEvent::ReleaseAll);
 
-        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        viewerApi.connectTo({host.deviceId().toStdString(), host.temporaryPassword().toStdString()});
         QTRY_VERIFY_WITH_TIMEOUT(viewer.hasPreviewFrame(), 15000);
-        QCOMPARE(viewer.controlAllowed(), !revoke);
-        QCOMPARE(viewer.keyboardAllowed(), !revoke);
+        QCOMPARE(viewerApi.snapshot().inputAllowed, !revoke);
+        QCOMPARE(viewerApi.snapshot().keyboardAllowed, !revoke);
         QCOMPARE(received.size(), events.size() + 2);
-        QCOMPARE(viewer.sendInput(down), !revoke);
+        QCOMPARE(viewerApi.sendInput(down), !revoke);
         if (!revoke) {
             QTRY_COMPARE(received.size(), events.size() + 3);
             QVERIFY(received.last() == down);
@@ -580,12 +622,12 @@ private slots:
             viewer.connectTo(host.deviceId(), host.temporaryPassword());
             QTRY_VERIFY(viewer.hasPreviewFrame());
             const bool hardware = capabilities == both;
-            QCOMPARE(viewer.sessionInfo().value("videoCodec").toString(),
+            QCOMPARE(QString::fromStdString(viewer.details().videoCodec),
                      hardware ? QStringLiteral("H.264") : QStringLiteral("VP8"));
-            QCOMPARE(viewer.sessionInfo().value("hardwareVideo").toBool(), hardware);
+            QCOMPARE(viewer.details().hardwareVideo, hardware);
             viewer.disconnectPeer();
             QTRY_COMPARE(host.state(), Session::Idle);
-            QVERIFY(viewer.sessionInfo().isEmpty());
+            QVERIFY(!viewer.details().available);
         }
         const int stopped = captures;
         TestPeer::encoders = VideoCodec::H264Hardware;
@@ -655,19 +697,19 @@ private slots:
         QVERIFY(!viewer.requestQuality(0));
         QVERIFY(viewer.requestQuality(1));
         QVERIFY(!viewer.requestQuality(2));
-        QTRY_COMPARE(viewer.sessionInfo().value("qualityIndex").toInt(), 1);
+        QTRY_COMPARE(viewer.details().qualityIndex, 1);
         QTRY_COMPARE(viewer.previewFrame().size(), QSize(1920, 1080));
         QCOMPARE(host.videoQuality().fps, 30);
         {
             QScopedValueRollback<bool> reject(TestPeer::rejectHighFps, true);
             QVERIFY(viewer.requestQuality(2));
-            QTRY_VERIFY(viewer.sessionInfo().value("qualityRejected").toBool());
-            QCOMPARE(viewer.sessionInfo().value("qualityIndex").toInt(), 1);
+            QTRY_VERIFY(viewer.details().qualityRejected);
+            QCOMPARE(viewer.details().qualityIndex, 1);
             QCOMPARE(host.videoQuality().fps, 30);
         }
         QVERIFY(viewer.requestQuality(2));
-        QTRY_COMPARE(viewer.sessionInfo().value("qualityIndex").toInt(), 2);
-        QVERIFY(!viewer.sessionInfo().value("qualityRejected").toBool());
+        QTRY_COMPARE(viewer.details().qualityIndex, 2);
+        QVERIFY(!viewer.details().qualityRejected);
         QCOMPARE(host.videoQuality().fps, 60);
         desktop = QImage(1600, 1200, QImage::Format_RGB32);
         desktop.fill(Qt::red);
@@ -678,11 +720,11 @@ private slots:
         QVERIFY(viewer.requestQuality(2));
         viewer.disconnectPeer();
         QTRY_COMPARE(host.state(), Session::Idle);
-        QVERIFY(viewer.sessionInfo().isEmpty());
+        QVERIFY(!viewer.details().available);
         viewer.connectTo(host.deviceId(), host.temporaryPassword());
         QTRY_COMPARE(viewer.previewFrame().size(), QSize(960, 720));
-        QCOMPARE(viewer.sessionInfo().value("qualityIndex").toInt(), 0);
-        QVERIFY(!viewer.sessionInfo().value("qualityPending").toBool());
+        QCOMPARE(viewer.details().qualityIndex, 0);
+        QVERIFY(!viewer.details().qualityPending);
         QCOMPARE(host.videoQuality().fps, 30);
     }
 
@@ -878,35 +920,35 @@ private slots:
         QVERIFY(viewer.previewAvailable());
         QCOMPARE(viewer.previewFrame().size(), QSize(640, 360));
         QVERIFY(viewer.previewFrame().pixelColor(50, 50).red() > 200);
-        QVERIFY(viewer.sessionInfo().value("videoReady").toBool());
-        QCOMPARE(viewer.sessionInfo().value("videoCodec").toString(),
+        QVERIFY(viewer.details().videoReady);
+        QCOMPARE(QString::fromStdString(viewer.details().videoCodec),
                  hardware ? QStringLiteral("H.264") : QStringLiteral("VP8"));
-        QCOMPARE(viewer.sessionInfo().value("hardwareVideo").toBool(), hardware);
-        QTRY_VERIFY(viewer.liveStats().value("fps").toDouble() > 0);
-        QTRY_VERIFY(viewer.liveStats().contains("submitMs"));
-        QVERIFY(!viewer.liveStats().contains("acquireMs"));
+        QCOMPARE(viewer.details().hardwareVideo, hardware);
+        QTRY_VERIFY(viewer.stats().fps.value_or(0) > 0);
+        QTRY_VERIFY(viewer.stats().submitMs.has_value());
+        QVERIFY(!viewer.stats().acquireMs.has_value());
 #ifdef MINIREMOTE_WEBRTC_VIDEO
-        QTRY_COMPARE(viewer.liveStats().value("route").toString(), QStringLiteral("direct_udp"));
-        QTRY_VERIFY(viewer.liveStats().value("downMbps").toDouble() > 0);
-        QTRY_VERIFY(viewer.liveStats().contains("frameMs") && viewer.liveStats().contains("lossPercent"));
-        QTRY_VERIFY(viewer.liveStats().value("videoMbps").toDouble() > 0);
-        QTRY_VERIFY(viewer.liveStats().contains("encodeMs") && viewer.liveStats().contains("decodeMs"));
-        QTRY_VERIFY(viewer.liveStats().contains("sinkWaitMs") && viewer.liveStats().contains("sinkReplaced"));
+        QTRY_COMPARE(viewer.stats().route, SessionRoute::DirectUdp);
+        QTRY_VERIFY(viewer.stats().downMbps.value_or(0) > 0);
+        QTRY_VERIFY(viewer.stats().frameMs.has_value() && viewer.stats().lossPercent.has_value());
+        QTRY_VERIFY(viewer.stats().videoMbps.value_or(0) > 0);
+        QTRY_VERIFY(viewer.stats().encodeMs.has_value() && viewer.stats().decodeMs.has_value());
+        QTRY_VERIFY(viewer.stats().sinkWaitMs.has_value() && viewer.stats().sinkReplaced.has_value());
         if (hardware)
-            QTRY_VERIFY(viewer.liveStats().contains("encoderWaitMs"));
+            QTRY_VERIFY(viewer.stats().encoderWaitMs.has_value());
 #else
-        QVERIFY(!viewer.liveStats().contains("route"));
-        QVERIFY(!viewer.liveStats().contains("lossPercent"));
+        QVERIFY(viewer.stats().route == SessionRoute::Unknown);
+        QVERIFY(!viewer.stats().lossPercent.has_value());
 #endif
         blue = true;
         QTRY_VERIFY_WITH_TIMEOUT(viewer.hasPreviewFrame() && viewer.previewFrame().pixelColor(50, 50).blue() > 200, 3000);
         QVERIFY(viewer.requestQuality(1));
-        QTRY_COMPARE(viewer.sessionInfo().value("qualityIndex").toInt(), 1);
+        QTRY_COMPARE(viewer.details().qualityIndex, 1);
         QCOMPARE(viewer.previewFrame().size(), captureSize);
         captureSize = QSize(1920, 1080);
         QTRY_COMPARE(viewer.previewFrame().size(), captureSize);
         QVERIFY(viewer.requestQuality(2));
-        QTRY_COMPARE(viewer.sessionInfo().value("qualityIndex").toInt(), 2);
+        QTRY_COMPARE(viewer.details().qualityIndex, 2);
         QCOMPARE(host.videoQuality().fps, 60);
         QVERIFY(viewer.requestQuality(0));
         QTRY_COMPARE(viewer.previewFrame().size(), QSize(1280, 720));
@@ -916,8 +958,8 @@ private slots:
         QTRY_COMPARE(viewer.state(), Session::Idle);
         QVERIFY(!viewer.hasPreviewFrame());
         QVERIFY(!viewer.previewAvailable());
-        QVERIFY(viewer.liveStats().isEmpty());
-        QVERIFY(viewer.sessionInfo().isEmpty());
+        QVERIFY(!viewer.stats().hasValues());
+        QVERIFY(!viewer.details().available);
         QTest::qWait(150);
         QCOMPARE(captures, stopped);
         QVERIFY(host.startListening(0));
@@ -1170,12 +1212,12 @@ private slots:
         QTRY_COMPARE(fps, 60);
         QCOMPARE(opened, 1);
         QCOMPARE(reads, 1);
-        QTRY_VERIFY(viewer.liveStats().contains("captureQueueMs"));
-        QCOMPARE(viewer.liveStats().value("acquireMs").toDouble(), 1.5);
-        QCOMPARE(viewer.liveStats().value("readbackMs").toDouble(), 3.2);
-        QCOMPARE(viewer.liveStats().value("captureQueueMs").toDouble(), 4.5);
-        QCOMPARE(viewer.liveStats().value("captureReplaced").toInt(), 99);
-        QTRY_VERIFY(!viewer.liveStats().contains("captureQueueMs"));
+        QTRY_VERIFY(viewer.stats().captureQueueMs.has_value());
+        QCOMPARE(viewer.stats().acquireMs.value_or(0), 1.5);
+        QCOMPARE(viewer.stats().readbackMs.value_or(0), 3.2);
+        QCOMPARE(viewer.stats().captureQueueMs.value_or(0), 4.5);
+        QCOMPARE(viewer.stats().captureReplaced.value_or(0), 99);
+        QTRY_VERIFY(!viewer.stats().captureQueueMs.has_value());
         QCOMPARE(viewer.state(), Session::Connected);
         QCOMPARE(reads, 1);
         busy = std::make_unique<miniremote::EncoderAvailability::Encoding>(TestPeer::encoder);

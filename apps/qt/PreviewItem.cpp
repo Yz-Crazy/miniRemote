@@ -65,37 +65,68 @@ double PreviewItem::sampleSwapDelayMs()
     return samples ? delay / 1e6 / samples : -1;
 }
 
-void PreviewItem::setFrame(const remote::PreviewFrame &frame)
+void PreviewItem::setFrameSource(SessionPresentation *source)
 {
-    if (frame.native == frame_.native && frame.pixels.cacheKey() == frame_.pixels.cacheKey())
+    if (source == frameSource_)
         return;
-    if (frame.size() != frame_.size())
+    if (frameSource_)
+        disconnect(frameSource_, nullptr, this, nullptr);
+    frameSource_ = source;
+    if (source) {
+        connect(source, &SessionPresentation::previewFrameChanged, this, [this] {
+            setFrame(frameSource_->videoFrame());
+        });
+        connect(source, &QObject::destroyed, this, [this] {
+            setFrame({});
+            emit frameSourceChanged();
+        });
+    }
+    setFrame(source ? source->videoFrame() : remote::VideoFrame{});
+    emit frameSourceChanged();
+}
+
+QImage PreviewItem::frame() const
+{
+    if (!frame_.isValid() || !frame_.copyArgb32)
+        return {};
+    QImage image(frameSize(), QImage::Format_RGB32);
+    if (image.isNull() || !frame_.copyArgb32(frame_.context, {image.bits(), std::size_t(image.sizeInBytes())},
+                                            std::size_t(image.bytesPerLine())))
+        return {};
+    return image;
+}
+
+void PreviewItem::setFrame(const remote::VideoFrame &frame)
+{
+    const bool resized = QSize(frame.width, frame.height) != frameSize();
+    if (resized)
         releaseInput();
     frame_ = frame;
     frameClock_.start();
     ++revision_;
-    if (frame.isNull() && gpuTexture_) {
+    if (!frame.isValid() && gpuTexture_) {
         gpuTexture_ = false;
         emit gpuTextureChanged();
     }
-    if (!frame.isNull() && !presentationClock_.isValid())
+    if (frame.isValid() && !presentationClock_.isValid())
         presentationClock_.start();
     update();
-    emit frameChanged();
+    if (resized)
+        emit frameChanged();
 }
 
 QRectF PreviewItem::frameRect() const
 {
-    if (frame_.isNull())
+    if (!frame_.isValid())
         return {};
     const auto area = boundingRect();
-    const auto size = QSizeF(frame_.size()).scaled(area.size(), Qt::KeepAspectRatio);
+    const auto size = QSizeF(frameSize()).scaled(area.size(), Qt::KeepAspectRatio);
     QRectF target(QPointF{}, size);
     target.moveCenter(area.center());
     return target;
 }
 
-void PreviewItem::setMouseSession(remote::Session *session)
+void PreviewItem::setMouseSession(SessionPresentation *session)
 {
     if (session == mouseSession_)
         return;
@@ -108,7 +139,7 @@ void PreviewItem::setMouseSession(remote::Session *session)
     emit mouseSessionChanged();
 }
 
-void PreviewItem::setKeyboardSession(remote::Session *session)
+void PreviewItem::setKeyboardSession(SessionPresentation *session)
 {
     if (session == keyboardSession_)
         return;
@@ -120,7 +151,7 @@ void PreviewItem::setKeyboardSession(remote::Session *session)
 
 void PreviewItem::forwardKey(QKeyEvent *event, bool down)
 {
-    if (!keyboardSession_ || !hasActiveFocus() || frame_.isNull()) {
+    if (!keyboardSession_ || !hasActiveFocus() || !frame_.isValid()) {
         event->ignore();
         return;
     }
@@ -243,7 +274,7 @@ namespace {
 
 // Destroy the scene graph wrapper before returning its surface to the decoder.
 struct PreviewNode final : QSGNode {
-    remote::PreviewFrame frame;
+    remote::VideoFrame frame;
 #ifdef Q_OS_MACOS
     std::unique_ptr<remote::MetalVideo> metal;
 #endif
@@ -281,18 +312,18 @@ QSGNode *PreviewItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         std::unique_ptr<QSGTexture> texture;
 #ifdef Q_OS_WIN
         auto *renderer = window()->rendererInterface();
-        if (frame_.native && frame_.native->texture && renderer->graphicsApi() == QSGRendererInterface::Direct3D11) {
+        if (frame_.getNativeResource && renderer->graphicsApi() == QSGRendererInterface::Direct3D11) {
             auto *device = renderer->getResource(window(), QSGRendererInterface::DeviceResource);
-            if (auto *image = frame_.native->texture(frame_.native->handle, device))
+            if (auto *image = frame_.getNativeResource(frame_.context, device))
                 texture.reset(QNativeInterface::QSGD3D11Texture::fromNative(image, window(), frameSize()));
         }
 #elif defined(Q_OS_MACOS)
         auto *renderer = window()->rendererInterface();
-        if (frame_.native && frame_.native->texture && renderer->graphicsApi() == QSGRendererInterface::Metal) {
+        if (frame_.getNativeResource && renderer->graphicsApi() == QSGRendererInterface::Metal) {
             if (auto *queue = renderer->getResource(window(), QSGRendererInterface::CommandQueueResource)) {
                 if (!node->metal)
                     node->metal = std::make_unique<remote::MetalVideo>(queue);
-                auto pixel = static_cast<CVPixelBufferRef>(frame_.native->texture(frame_.native->handle, nullptr));
+                auto pixel = static_cast<CVPixelBufferRef>(frame_.getNativeResource(frame_.context, nullptr));
                 const auto size = frameSize();
                 if (auto *image = node->metal->convert(pixel, size.width(), size.height()))
                     texture.reset(QNativeInterface::QSGMetalTexture::fromNative((id<MTLTexture>)image, window(), size));
@@ -301,7 +332,7 @@ QSGNode *PreviewItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
 #endif
         node->gpu = bool(texture);
         if (!texture) {
-            const auto image = frame_.image();
+            const auto image = frame();
             if (image.isNull())
                 return nullptr;
             texture.reset(window()->createTextureFromImage(image));
@@ -325,7 +356,7 @@ QSGNode *PreviewItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         QMetaObject::invokeMethod(this, [this, attempt, elapsed, gpu, delay] {
             if (attempt != attempt_)
                 return;
-            if (!frame_.isNull() && gpuTexture_ != gpu) {
+            if (frame_.isValid() && gpuTexture_ != gpu) {
                 gpuTexture_ = gpu;
                 emit gpuTextureChanged();
             }

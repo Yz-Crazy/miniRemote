@@ -23,7 +23,6 @@
 #include <QWebSocket>
 #include <QWebSocketServer>
 #include <QtEndian>
-#include <cstring>
 #include <limits>
 #include <optional>
 #include <utility>
@@ -47,39 +46,6 @@ bool isSiteAddress(const QHostAddress &address)
     return address == QHostAddress::LocalHost ||
            (address.protocol() == QAbstractSocket::IPv4Protocol && address.isPrivateUse() &&
             (address.toIPv4Address() & 255) != 255);
-}
-
-QVariantMap metricsMap(const SessionStats &stats)
-{
-    QVariantMap result;
-    const auto add = [&result](const char *key, const auto &value) {
-        if (value)
-            result.insert(QLatin1String(key), *value);
-    };
-    add("rttMs", stats.rttMs);
-    add("frameMs", stats.frameMs);
-    add("fps", stats.fps);
-    add("videoMbps", stats.videoMbps);
-    add("downMbps", stats.downMbps);
-    add("upMbps", stats.upMbps);
-    add("lossPercent", stats.lossPercent);
-    add("acquireMs", stats.acquireMs);
-    add("readbackMs", stats.readbackMs);
-    add("captureQueueMs", stats.captureQueueMs);
-    add("captureReplaced", stats.captureReplaced);
-    add("submitMs", stats.submitMs);
-    add("encoderWaitMs", stats.encoderWaitMs);
-    add("encodeMs", stats.encodeMs);
-    add("sendDelayMs", stats.sendDelayMs);
-    add("jitterBufferMs", stats.jitterBufferMs);
-    add("decodeMs", stats.decodeMs);
-    add("sinkWaitMs", stats.sinkWaitMs);
-    add("sinkReplaced", stats.sinkReplaced);
-    if (stats.route == SessionRoute::DirectUdp)
-        result.insert("route", "direct_udp");
-    else if (stats.route == SessionRoute::Relay)
-        result.insert("route", "relay");
-    return result;
 }
 
 QByteArray hostInfoBytes(const Transcript &transcript, const QJsonObject &info)
@@ -200,6 +166,7 @@ Session::~Session()
     stopInput("shutdown");
     stopAudio();
     emit stopCapture();
+    previewFrame_ = {};
     if (socket_) {
         QObject::disconnect(socket_, nullptr, this, nullptr);
         socket_->abort();
@@ -271,36 +238,6 @@ SessionSnapshot Session::snapshot() const
     }
     return {role_ == Host ? SessionRole::Host : SessionRole::Viewer, phase, ready_, listening(),
             previewAvailable_, controlAllowed(), keyboardAllowed()};
-}
-
-VideoFrame Session::videoFrame() const
-{
-    if (previewFrame_.isNull())
-        return {};
-    auto lease = std::make_shared<PreviewFrame>(previewFrame_);
-    VideoFrame frame;
-    frame.width = lease->size().width();
-    frame.height = lease->size().height();
-    frame.context = lease.get();
-    frame.lease = lease;
-    frame.copyArgb32 = [](const void *context, std::span<std::uint8_t> destination, std::size_t stride) {
-        const auto source = static_cast<const PreviewFrame *>(context)->image();
-        const auto rowBytes = std::size_t(source.width()) * 4;
-        if (source.isNull() || stride < rowBytes ||
-            std::size_t(source.height()) > std::numeric_limits<std::size_t>::max() / stride ||
-            destination.size() < stride * std::size_t(source.height()))
-            return false;
-        for (int row = 0; row < source.height(); ++row)
-            std::memcpy(destination.data() + stride * std::size_t(row), source.constScanLine(row), rowBytes);
-        return true;
-    };
-    frame.getNativeResource = [](const void *context, void *device) -> void * {
-        const auto &source = *static_cast<const PreviewFrame *>(context);
-        return source.native && source.native->texture
-                   ? source.native->texture(source.native->handle, device)
-                   : nullptr;
-    };
-    return frame;
 }
 
 QStringList Session::listenAddresses() const
@@ -918,40 +855,12 @@ void Session::setCaptureMethod(const QString &method)
         captureMethod_ = method;
 }
 
-QVariantMap Session::sessionInfo() const
-{
-    if (role_ != Viewer || state() != Connected || !socket_)
-        return {};
-    const auto current = details();
-    QVariantMap info{
-        {"hostSystem", QString::fromStdString(current.hostSystem)},
-        {"hostVersion", QString::fromStdString(current.hostVersion)},
-        {"capture", QString::fromStdString(current.captureMethod)},
-        {"qualitySupported", current.qualitySupported},
-        {"viewerIp", QString::fromStdString(current.viewerAddress)},
-        {"hostIp", QString::fromStdString(current.hostAddress)},
-        {"loopback", current.loopback},
-        {"viewerVersion", QString::fromStdString(current.viewerVersion)},
-        {"viewerSystem", QString::fromStdString(current.viewerSystem)},
-        {"rtc", current.rtc},
-        {"videoReady", current.videoReady},
-        {"qualityIndex", current.qualityIndex},
-        {"qualityPending", current.qualityPending},
-        {"qualityRejected", current.qualityRejected},
-        {"audio", current.audio}
-    };
-    if (current.videoReady) {
-        info.insert("videoCodec", QString::fromStdString(current.videoCodec));
-        info.insert("hardwareVideo", current.hardwareVideo);
-    }
-    return info;
-}
-
 SessionDetails Session::details() const
 {
     if (role_ != Viewer || state() != Connected || !socket_)
         return {};
     auto current = hostDetails_;
+    current.available = true;
     current.viewerAddress = socket_->localAddress().toString().toStdString();
     current.hostAddress = socket_->peerAddress().toString().toStdString();
     current.loopback = socket_->peerAddress().isLoopback();
@@ -968,11 +877,6 @@ SessionDetails Session::details() const
         current.hardwareVideo = videoProfile_.codec == VideoCodec::H264Hardware;
     }
     return current;
-}
-
-QVariantMap Session::liveStats() const
-{
-    return metricsMap(liveStats_);
 }
 
 void Session::traceVideo(const char *event, QJsonObject fields) const
@@ -1778,6 +1682,7 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     videoKbps_ = -1;
     localDescriptionSent_ = false;
     remoteDescriptionSet_ = false;
+    clearPreviewFrame();
     video_.reset();
     if (auto *socket = socket_) {
         socket_ = nullptr;
@@ -1798,7 +1703,6 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     }
     transcript_ = {};
     expectedHostId_.clear();
-    clearPreviewFrame();
     // Only the local choice survives. Each connection authenticates and
     // negotiates its own channels, including the desktop loopback restriction.
     inputAuthorization_.restoreLocal();

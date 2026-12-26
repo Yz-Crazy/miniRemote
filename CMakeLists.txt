@@ -16,6 +16,7 @@ target_compile_features(remote-api INTERFACE cxx_std_20)
 target_sources(remote-api INTERFACE
     src/api/Connection.h
     src/api/InputEvent.h
+    src/api/SessionApi.h
     src/api/SessionDetails.h
     src/api/SessionState.h
     src/api/SessionStats.h
@@ -23,12 +24,19 @@ target_sources(remote-api INTERFACE
     src/api/VideoQuality.h
 )
 
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(m15-api-types-tests tests/M15ApiTypesTest.cpp)
+    target_link_libraries(m15-api-types-tests PRIVATE remote-api)
+    add_test(NAME m15-api-types COMMAND m15-api-types-tests)
+    set_tests_properties(m15-api-types PROPERTIES TIMEOUT 10)
+endif()
+
 if(MINIREMOTE_API_ONLY)
     return()
 endif()
 
 option(MINIREMOTE_BUILD_QT_APPS "Build the Qt host and viewer applications" ON)
-include(CTest)
 
 set(qt_components Gui WebSockets)
 if(MINIREMOTE_BUILD_QT_APPS)
@@ -79,6 +87,7 @@ add_library(remote-session STATIC
     src/media/CaptureFrame.h
     src/media/LatestCapture.h
     src/media/PreviewCodec.cpp
+    src/media/PreviewFrame.cpp
     src/media/PreviewFrame.h
     src/media/PreviewCodec.h
     src/media/PreviewSource.cpp
@@ -221,7 +230,7 @@ set(MINIREMOTE_M0_RTC_DIR "" CACHE PATH "Output of scripts/build-webrtc-m0.py")
 if(APPLE AND (MINIREMOTE_M0_RTC_DIR OR BUILD_TESTING))
     add_library(remote-platform-apple STATIC platform/apple/media/SystemAudio.cpp platform/apple/media/SystemAudio.h)
     target_include_directories(remote-platform-apple PUBLIC src third_party platform)
-    target_link_libraries(remote-platform-apple PRIVATE remote-session "-framework AudioToolbox" "-framework CoreFoundation")
+    target_link_libraries(remote-platform-apple PRIVATE remote-core Qt6::Gui "-framework AudioToolbox" "-framework CoreFoundation")
     if(MINIREMOTE_BUILD_QT_APPS)
         target_link_libraries(remote-host PRIVATE remote-platform-apple)
         target_link_libraries(remote-viewer PRIVATE remote-platform-apple)
@@ -369,11 +378,6 @@ if(WIN32 AND MINIREMOTE_M0_RTC_DIR)
 endif()
 
 if(BUILD_TESTING)
-    add_executable(m15-api-types-tests tests/M15ApiTypesTest.cpp)
-    target_link_libraries(m15-api-types-tests PRIVATE remote-api)
-    add_test(NAME m15-api-types COMMAND m15-api-types-tests)
-    set_tests_properties(m15-api-types PROPERTIES TIMEOUT 10)
-
     if(MINIREMOTE_BUILD_QT_APPS)
         foreach(role IN ITEMS host viewer)
             add_test(NAME m0-${role}-startup COMMAND remote-${role} --smoke-test)

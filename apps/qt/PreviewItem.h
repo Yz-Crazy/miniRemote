@@ -1,6 +1,6 @@
 #pragma once
 
-#include "session/Session.h"
+#include "SessionPresentation.h"
 
 #include <QElapsedTimer>
 #include <QImage>
@@ -10,31 +10,33 @@
 
 class PreviewItem : public QQuickItem {
     Q_OBJECT
-    Q_PROPERTY(remote::PreviewFrame frame READ displayFrame WRITE setFrame NOTIFY frameChanged)
+    Q_PROPERTY(SessionPresentation *frameSource READ frameSource WRITE setFrameSource NOTIFY frameSourceChanged)
     Q_PROPERTY(bool gpuTexture READ gpuTexture NOTIFY gpuTextureChanged)
     Q_PROPERTY(QSize frameSize READ frameSize NOTIFY frameChanged)
-    Q_PROPERTY(remote::Session *mouseSession READ mouseSession WRITE setMouseSession NOTIFY mouseSessionChanged)
-    Q_PROPERTY(remote::Session *keyboardSession READ keyboardSession WRITE setKeyboardSession NOTIFY keyboardSessionChanged)
+    Q_PROPERTY(SessionPresentation *mouseSession READ mouseSession WRITE setMouseSession NOTIFY mouseSessionChanged)
+    Q_PROPERTY(SessionPresentation *keyboardSession READ keyboardSession WRITE setKeyboardSession NOTIFY keyboardSessionChanged)
     Q_PROPERTY(qint64 clickToFirstSwapMs READ clickToFirstSwapMs NOTIFY firstSwapChanged)
 
 public:
     explicit PreviewItem(QQuickItem *parent = nullptr) : QQuickItem(parent) { setFlag(ItemHasContents); }
-    remote::PreviewFrame displayFrame() const { return frame_; }
+    SessionPresentation *frameSource() const { return frameSource_; }
+    void setFrameSource(SessionPresentation *source);
     bool gpuTexture() const { return gpuTexture_; }
-    QImage frame() const { return frame_.image(); }
-    QSize frameSize() const { return frame_.size(); }
+    QImage frame() const;
+    QSize frameSize() const { return {frame_.width, frame_.height}; }
     qint64 clickToFirstSwapMs() const { return firstSwapMs_; }
     Q_INVOKABLE void beginAttempt();
     Q_INVOKABLE void resetAttempt();
     Q_INVOKABLE double samplePresentationFps();
     Q_INVOKABLE double sampleSwapDelayMs();
-    void setFrame(const remote::PreviewFrame &frame);
-    remote::Session *mouseSession() const { return mouseSession_; }
-    void setMouseSession(remote::Session *session);
-    remote::Session *keyboardSession() const { return keyboardSession_; }
-    void setKeyboardSession(remote::Session *session);
+    void setFrame(const remote::VideoFrame &frame);
+    SessionPresentation *mouseSession() const { return mouseSession_; }
+    void setMouseSession(SessionPresentation *session);
+    SessionPresentation *keyboardSession() const { return keyboardSession_; }
+    void setKeyboardSession(SessionPresentation *session);
 
 signals:
+    void frameSourceChanged();
     void frameChanged();
     void gpuTextureChanged();
     void firstSwapChanged();
@@ -60,12 +62,13 @@ private:
     bool forwardMouse(QPointF position, remote::InputEvent::Type type, qint16 value = 0);
     void releaseInput();
     void forwardKey(QKeyEvent *event, bool down);
-    QPointer<remote::Session> keyboardSession_;
+    QPointer<SessionPresentation> keyboardSession_;
     QSet<qint16> heldKeys_;
-    QPointer<remote::Session> mouseSession_;
+    QPointer<SessionPresentation> mouseSession_;
     Qt::MouseButtons heldButtons_;
     bool forwardedMouse_ = false;
-    remote::PreviewFrame frame_;
+    QPointer<SessionPresentation> frameSource_;
+    remote::VideoFrame frame_;
     bool gpuTexture_ = false;
     QElapsedTimer clickTimer_;
     QElapsedTimer presentationClock_;
