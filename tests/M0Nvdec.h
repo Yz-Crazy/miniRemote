@@ -1,7 +1,7 @@
 #pragma once
 
 #include "M0TextureSequence.h"
-#include "../src/media/windows/Nv12Rgba.h"
+#include "../platform/windows/media/Nv12Rgba.h"
 
 #include <QByteArrayView>
 #include <QSize>

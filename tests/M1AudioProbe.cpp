@@ -1,4 +1,4 @@
-#include "media/windows/WasapiLoopback.h"
+#include "windows/media/WasapiLoopback.h"
 #include "M1AudioTone.h"
 
 #include <QCommandLineParser>

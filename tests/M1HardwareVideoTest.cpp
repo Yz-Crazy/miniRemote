@@ -4,7 +4,7 @@
 #ifdef __APPLE__
 #include <VideoToolbox/VideoToolbox.h>
 #elif defined(_WIN32)
-#include "media/windows/D3D11DesktopPool.h"
+#include "windows/media/D3D11DesktopPool.h"
 #include <d3d11.h>
 #include <array>
 #include <vector>

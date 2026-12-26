@@ -4,8 +4,8 @@
 #include "session/Session.h"
 
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_WEBRTC_VIDEO)
-#include "input/windows/WindowsInput.h"
-#include "media/windows/SystemAudio.h"
+#include "windows/input/WindowsInput.h"
+#include "windows/media/SystemAudio.h"
 #elif defined(Q_OS_MACOS) && defined(MINIREMOTE_WEBRTC_VIDEO)
 #include "apple/media/SystemAudio.h"
 #endif

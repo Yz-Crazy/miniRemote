@@ -144,15 +144,15 @@ include(CTest)
 if(WIN32 AND MSVC)
     qt_add_executable(remote-m0-dxgi-probe
         tests/M0DxgiCaptureProbe.cpp
-        src/media/windows/DxgiCapture.cpp
-        src/media/windows/DxgiCapture.h
+        platform/windows/media/DxgiCapture.cpp
+        platform/windows/media/DxgiCapture.h
     )
-    target_include_directories(remote-m0-dxgi-probe PRIVATE src)
+    target_include_directories(remote-m0-dxgi-probe PRIVATE src platform)
     target_compile_definitions(remote-m0-dxgi-probe PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(remote-m0-dxgi-probe PRIVATE Qt6::Core d3d11 dxgi user32)
     qt_add_executable(remote-m1-audio-probe tests/M1AudioProbe.cpp tests/M1AudioTone.h
-        src/media/windows/WasapiLoopback.cpp src/media/windows/WasapiLoopback.h src/media/AudioFrames.h)
-    target_include_directories(remote-m1-audio-probe PRIVATE src)
+        platform/windows/media/WasapiLoopback.cpp platform/windows/media/WasapiLoopback.h src/media/AudioFrames.h)
+    target_include_directories(remote-m1-audio-probe PRIVATE src platform)
     target_compile_definitions(remote-m1-audio-probe PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(remote-m1-audio-probe PRIVATE Qt6::Core ole32)
     install(TARGETS remote-m1-audio-probe RUNTIME DESTINATION bin)
@@ -196,7 +196,7 @@ if(APPLE AND (MINIREMOTE_M0_RTC_DIR OR BUILD_TESTING))
     set(hardware_video_source platform/apple/media/VideoToolboxDecoder.cpp)
     set(hardware_video_libraries "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework CoreFoundation")
 elseif(WIN32 AND MINIREMOTE_M0_RTC_DIR AND MINIREMOTE_NV_HEADERS)
-    set(hardware_video_source src/media/windows/NvidiaVideo.cpp)
+    set(hardware_video_source platform/windows/media/NvidiaVideo.cpp)
 endif()
 if(hardware_video_source)
     add_library(remote-h264 STATIC ${hardware_video_source} src/media/HardwareVideo.h third_party/webrtc-m0/HardwareH264.h)
@@ -213,6 +213,9 @@ if(hardware_video_source)
     endif()
     if(BUILD_TESTING)
         qt_add_executable(m1-h264-tests tests/M1HardwareVideoTest.cpp)
+        if(WIN32)
+            target_include_directories(m1-h264-tests PRIVATE platform)
+        endif()
         target_link_libraries(m1-h264-tests PRIVATE remote-h264 Qt6::Core)
         if(WIN32)
             target_link_libraries(m1-h264-tests PRIVATE d3d11 dxgi)
@@ -283,15 +286,15 @@ if(WIN32 AND MINIREMOTE_M0_RTC_DIR)
     set_target_properties(miniremote-m0-rtc PROPERTIES IMPORTED_IMPLIB "${rtc_implib}")
     set(rtc_peer_probe "${MINIREMOTE_M0_RTC_DIR}/remote-m0-h264-peer-probe.exe")
     target_sources(remote-session PRIVATE
-        src/input/windows/WindowsInput.cpp
-        src/input/windows/WindowsInput.h
-        src/media/windows/DxgiCapture.cpp
-        src/media/windows/DxgiDesktop.cpp
-        src/media/windows/DxgiDesktop.h
-        src/media/windows/SystemAudio.cpp
-        src/media/windows/SystemAudio.h
-        src/media/windows/WasapiLoopback.cpp
-        src/media/windows/WasapiLoopback.h
+        platform/windows/input/WindowsInput.cpp
+        platform/windows/input/WindowsInput.h
+        platform/windows/media/DxgiCapture.cpp
+        platform/windows/media/DxgiDesktop.cpp
+        platform/windows/media/DxgiDesktop.h
+        platform/windows/media/SystemAudio.cpp
+        platform/windows/media/SystemAudio.h
+        platform/windows/media/WasapiLoopback.cpp
+        platform/windows/media/WasapiLoopback.h
     )
     target_compile_definitions(remote-session PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(remote-session PRIVATE d3d11 dxgi user32 ole32)

@@ -1,4 +1,4 @@
-#include "media/windows/DxgiCapture.h"
+#include "windows/media/DxgiCapture.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>

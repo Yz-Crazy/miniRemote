@@ -5,7 +5,7 @@
 #include "session/Session.h"
 
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_WEBRTC_VIDEO)
-#include "windows/DxgiDesktop.h"
+#include "windows/media/DxgiDesktop.h"
 #endif
 
 #include <QGuiApplication>
