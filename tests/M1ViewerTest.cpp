@@ -108,6 +108,7 @@ private slots:
         QString deviceId;
         for (int launch = 0; launch < 2; ++launch) {
             Session host(Session::Host, data.filePath("host"));
+            SessionPresentation presentation(host);
             QVERIFY2(host.ready(), qPrintable(host.status()));
             if (launch == 0) {
                 host.setVideoFactory(test::TestPeer::factory);
@@ -115,7 +116,9 @@ private slots:
                 host.enablePreview();
             }
             QQmlApplicationEngine engine;
-            engine.setInitialProperties({{"session", QVariant::fromValue(&host)}, {"monospaceFamily", "Monospace"},
+            engine.setInitialProperties({{"session", QVariant::fromValue(&host)},
+                                         {"presentation", QVariant::fromValue(&presentation)},
+                                         {"monospaceFamily", "Monospace"},
                                          {"previewDescription", QString{}}});
             engine.load(QUrl("qrc:/host/Main.qml"));
             QVERIFY(!engine.rootObjects().isEmpty());
@@ -206,12 +209,15 @@ private slots:
         QTemporaryDir data;
         QVERIFY(data.isValid());
         Session host(Session::Host, data.filePath("host"));
+        SessionPresentation presentation(host);
         host.setVideoFactory(test::TestPeer::factory);
         host.enablePreview();
         QVERIFY(host.setDesktopInput([](const InputEvent &, bool, unsigned) { return false; },
                                      [](qint16, bool) { return false; }));
         QQmlApplicationEngine engine;
-        engine.setInitialProperties({{"session", QVariant::fromValue(&host)}, {"monospaceFamily", "Monospace"},
+        engine.setInitialProperties({{"session", QVariant::fromValue(&host)},
+                                     {"presentation", QVariant::fromValue(&presentation)},
+                                     {"monospaceFamily", "Monospace"},
                                      {"previewDescription", QStringLiteral("主屏幕")}});
         engine.load(QUrl("qrc:/host/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -591,12 +597,15 @@ private slots:
         QVERIFY(data.isValid());
         Session host(Session::Host, data.filePath("host"));
         Session viewer(Session::Viewer, data.filePath("viewer"));
+        SessionPresentation presentation(host);
         host.setVideoFactory(test::TestPeer::factory);
         viewer.setVideoFactory(test::TestPeer::factory);
         QString description;
         PreviewSource source(host, PreviewSource::forHost(host, true, description));
         QQmlApplicationEngine engine;
-        engine.setInitialProperties({{"session", QVariant::fromValue(&host)}, {"monospaceFamily", "Monospace"},
+        engine.setInitialProperties({{"session", QVariant::fromValue(&host)},
+                                     {"presentation", QVariant::fromValue(&presentation)},
+                                     {"monospaceFamily", "Monospace"},
                                      {"previewDescription", description}});
         engine.load(QUrl("qrc:/host/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());

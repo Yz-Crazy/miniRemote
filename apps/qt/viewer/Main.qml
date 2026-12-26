@@ -24,7 +24,7 @@ ApplicationWindow {
     palette.highlight: Theme.accent
     palette.highlightedText: Theme.ink
     palette.accent: Theme.accent
-    onClosing: window.session.disconnectPeer()
+    onClosing: window.presentation.disconnectPeer()
 
     SessionWindow {
         id: sessionWindow
@@ -58,8 +58,8 @@ ApplicationWindow {
                     font.weight: Font.DemiBold
                 }
                 Label {
-                    text: (window.session.siteMode ? qsTr("站点目录") : qsTr("局域网"))
-                          + (window.session.controlAllowed ? qsTr(" · 控制通道已授权") : qsTr(" · 只读预览"))
+                    text: (window.presentation.siteMode ? qsTr("站点目录") : qsTr("局域网"))
+                          + (window.presentation.controlAllowed ? qsTr(" · 控制通道已授权") : qsTr(" · 只读预览"))
                     color: Theme.muted
                 }
             }
@@ -96,7 +96,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     placeholderText: qsTr("输入 9 位设备 ID")
                     Accessible.name: qsTr("被控端设备 ID")
-                    enabled: window.session.ready && window.session.state === Session.Idle
+                    enabled: window.presentation.ready && window.presentation.state === Session.Idle
                     selectByMouse: true
                     maximumLength: 9
                     inputMethodHints: Qt.ImhDigitsOnly
@@ -111,7 +111,7 @@ ApplicationWindow {
                     id: passwordField
                     objectName: "passwordField"
                     Layout.fillWidth: true
-                    enabled: window.session.ready && window.session.state === Session.Idle
+                    enabled: window.presentation.ready && window.presentation.state === Session.Idle
                     Accessible.name: qsTr("验证码")
                     placeholderText: qsTr("输入被控端提供的验证码")
                     echoMode: TextInput.Password
@@ -127,29 +127,29 @@ ApplicationWindow {
                     Layout.topMargin: 6
                     Button {
                         objectName: "connectButton"
-                        text: window.session.state === Session.Idle ? qsTr("请求连接") : qsTr("断开")
-                        enabled: window.session.ready && (window.session.state !== Session.Idle ||
+                        text: window.presentation.state === Session.Idle ? qsTr("请求连接") : qsTr("断开")
+                        enabled: window.presentation.ready && (window.presentation.state !== Session.Idle ||
                                                          (deviceIdField.acceptableInput && passwordField.acceptableInput))
                         highlighted: true
                         onClicked: {
-                            if (window.session.state === Session.Idle) {
+                            if (window.presentation.state === Session.Idle) {
                                 sessionWindow.beginAttempt()
-                                window.session.connectTo(deviceIdField.text, passwordField.text)
+                                window.presentation.connectTo(deviceIdField.text, passwordField.text)
                                 passwordField.clear()
                             } else {
-                                window.session.disconnectPeer()
+                                window.presentation.disconnectPeer()
                             }
                         }
                     }
                     Button {
                         text: qsTr("显示会话")
-                        visible: window.session.state === Session.Connected
+                        visible: window.presentation.state === Session.Connected
                         onClicked: sessionWindow.bringToFront()
                     }
                     Label {
                         Layout.fillWidth: true
-                        text: window.session.status
-                        color: window.session.state === Session.Connected ? Theme.accent : Theme.muted
+                        text: window.presentation.status
+                        color: window.presentation.state === Session.Connected ? Theme.accent : Theme.muted
                         wrapMode: Text.Wrap
                     }
                 }
@@ -158,7 +158,7 @@ ApplicationWindow {
 
         ColumnLayout {
             Layout.fillWidth: true
-            visible: window.session.state === Session.Connected
+            visible: window.presentation.state === Session.Connected
             spacing: 8
             Label {
                 text: qsTr("已连接被控端指纹")
@@ -166,7 +166,7 @@ ApplicationWindow {
             }
             Label {
                 Layout.fillWidth: true
-                text: window.session.peerId
+                text: window.presentation.peerId
                 color: Theme.text
                 font.family: window.monospaceFamily
                 wrapMode: Text.WrapAnywhere
@@ -175,7 +175,7 @@ ApplicationWindow {
         Item { Layout.fillHeight: true }
         ColumnLayout {
             Layout.fillWidth: true
-            visible: window.session.ready
+            visible: window.presentation.ready
             spacing: 6
             Label {
                 text: qsTr("本机设备指纹")
@@ -184,7 +184,7 @@ ApplicationWindow {
             TextEdit {
                 objectName: "viewerFingerprint"
                 Layout.fillWidth: true
-                text: window.session.localId
+                text: window.presentation.localId
                 readOnly: true
                 selectByMouse: true
                 color: Theme.text

@@ -7,16 +7,17 @@ import "Theme.js" as Theme
 ApplicationWindow {
     id: window
     required property Session session
+    required property var presentation
     required property string monospaceFamily
     required property string previewDescription
     width: 610
     height: minimumHeight
     minimumWidth: 490
-    minimumHeight: session.controlSupported ? 620 : 570
+    minimumHeight: presentation.controlSupported ? 620 : 570
     visible: true
-    onClosing: session.stopListening()
-    title: session.desktopInput && session.controlAllowed && session.previewRequested
-           ? (session.keyboardAllowed ? qsTr("miniRemote · 键鼠已授权 · 按住 Esc 撤销")
+    onClosing: presentation.stopListening()
+    title: presentation.desktopInput && presentation.controlAllowed && presentation.previewRequested
+           ? (presentation.keyboardAllowed ? qsTr("miniRemote · 键鼠已授权 · 按住 Esc 撤销")
                                       : qsTr("miniRemote · 鼠标已授权 · 按住 Esc 撤销"))
            : qsTr("miniRemote · 被控端")
     color: Theme.background
@@ -28,8 +29,8 @@ ApplicationWindow {
     palette.highlight: Theme.accent
     palette.highlightedText: Theme.ink
     palette.accent: Theme.accent
-    readonly property bool showRandomCode: session.verificationMode !== Session.CustomOnly
-    readonly property bool canEditVerification: session.ready && session.state === Session.Idle
+    readonly property bool showRandomCode: presentation.verificationMode !== Session.CustomOnly
+    readonly property bool canEditVerification: presentation.ready && presentation.state === Session.Idle
 
     Dialog {
         id: releaseDialog
@@ -45,7 +46,7 @@ ApplicationWindow {
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: window.session.desktopInput
+                text: window.presentation.desktopInput
                       ? qsTr("耗时单位为微秒，仅记录本机释放操作，不代表目标应用已响应。")
                       : qsTr("仅记录测试画面的释放通知，不操作系统键鼠。")
             }
@@ -55,7 +56,7 @@ ApplicationWindow {
                 TextArea {
                     id: releaseReport
                     objectName: "inputReleaseReport"
-                    text: window.session.inputReleaseReport
+                    text: window.presentation.inputReleaseReport
                     readOnly: true
                     selectByMouse: true
                     wrapMode: TextEdit.WrapAnywhere
@@ -83,7 +84,7 @@ ApplicationWindow {
         standardButtons: Dialog.Close
         TextArea {
             objectName: "hostFingerprint"
-            text: window.session.localId
+            text: window.presentation.localId
             readOnly: true
             selectByMouse: true
             wrapMode: TextEdit.WrapAnywhere
@@ -96,7 +97,7 @@ ApplicationWindow {
         anchors.centerIn: parent
         width: Math.min(window.width - 48, 380)
         modal: true
-        title: window.session.customPasswordSet ? qsTr("修改自定义验证码") : qsTr("设置自定义验证码")
+        title: window.presentation.customPasswordSet ? qsTr("修改自定义验证码") : qsTr("设置自定义验证码")
         property int modeAfterSave: Session.RandomOnly
         onOpened: customCode.forceActiveFocus()
         onClosed: customCode.clear()
@@ -133,8 +134,8 @@ ApplicationWindow {
                     enabled: window.canEditVerification && /^[A-Za-z0-9]{8,16}$/.test(customCode.text)
                              && /[A-Za-z]/.test(customCode.text) && /[0-9]/.test(customCode.text)
                     onClicked: {
-                        if (window.session.setCustomPassword(customCode.text)) {
-                            window.session.setVerificationMode(customCodeDialog.modeAfterSave)
+                        if (window.presentation.setCustomPassword(customCode.text)) {
+                            window.presentation.setVerificationMode(customCodeDialog.modeAfterSave)
                             customCodeDialog.close()
                         }
                     }
@@ -155,27 +156,27 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Label {
                     Layout.fillWidth: true
-                    text: window.session.siteMode ? qsTr("被控端 · 站点目录") : qsTr("被控端")
+                    text: window.presentation.siteMode ? qsTr("被控端 · 站点目录") : qsTr("被控端")
                     color: Theme.text
                     font.pixelSize: 30
                     font.weight: Font.DemiBold
                 }
                 Button {
                     objectName: "inputReleaseButton"
-                    visible: window.session.inputReleaseReport.length > 0
+                    visible: window.presentation.inputReleaseReport.length > 0
                     text: qsTr("释放记录")
                     onClicked: releaseDialog.open()
                 }
                 Button {
                     objectName: "fingerprintButton"
                     text: qsTr("本机指纹")
-                    enabled: window.session.ready
+                    enabled: window.presentation.ready
                     onClicked: fingerprintDialog.open()
                 }
             }
             Label {
                 text: window.previewDescription.length === 0 ? qsTr("局域网连接开发版")
-                      : window.session.previewRequested ? qsTr("正在共享：%1").arg(window.previewDescription)
+                      : window.presentation.previewRequested ? qsTr("正在共享：%1").arg(window.previewDescription)
                       : qsTr("待共享：%1").arg(window.previewDescription)
                 color: Theme.muted
             }
@@ -201,30 +202,30 @@ ApplicationWindow {
                     CheckBox {
                         objectName: "shareSystemAudio"
                         text: qsTr("共享系统声音")
-                        visible: window.session.audioSupported
-                        enabled: window.session.ready && !window.session.listening
-                        checked: window.session.shareSystemAudio
-                        onToggled: window.session.shareSystemAudio = checked
+                        visible: window.presentation.audioSupported
+                        enabled: window.presentation.ready && !window.presentation.listening
+                        checked: window.presentation.shareSystemAudio
+                        onToggled: window.presentation.shareSystemAudio = checked
                     }
                     Item { Layout.fillWidth: true }
                     Switch {
                         id: assistanceSwitch
                         objectName: "assistanceSwitch"
                         text: qsTr("允许他人远程协助")
-                        enabled: window.session.ready
-                        checked: window.session.listening
+                        enabled: window.presentation.ready
+                        checked: window.presentation.listening
                         onToggled: {
                             if (checked) {
-                                const grant = window.session.controlSupported && allowMouse.checked
+                                const grant = window.presentation.controlSupported && allowMouse.checked
                                 if (grant)
-                                    window.session.grantControl(allowKeyboard.checked)
-                                if ((grant && !window.session.controlAllowed)
-                                        || !window.session.startListening(bindAddress.currentText, listenPort.text)) {
-                                    window.session.controlAllowed = false
-                                    checked = Qt.binding(() => window.session.listening)
+                                    window.presentation.grantControl(allowKeyboard.checked)
+                                if ((grant && !window.presentation.controlAllowed)
+                                        || !window.presentation.startListening(bindAddress.currentText, listenPort.text)) {
+                                    window.presentation.controlAllowed = false
+                                    checked = Qt.binding(() => window.presentation.listening)
                                 }
                             } else {
-                                window.session.stopListening()
+                                window.presentation.stopListening()
                                 revealCode.checked = false
                             }
                         }
@@ -235,24 +236,24 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     columns: 2
                     Label {
-                        visible: window.session.controlSupported
-                        text: window.session.desktopInput ? qsTr("桌面控制") : qsTr("控制通道")
+                        visible: window.presentation.controlSupported
+                        text: window.presentation.desktopInput ? qsTr("桌面控制") : qsTr("控制通道")
                         color: Theme.text
                     }
                     RowLayout {
                         Layout.fillWidth: true
-                        visible: window.session.controlSupported
+                        visible: window.presentation.controlSupported
                         CheckBox {
                             id: allowMouse
                             objectName: "allowMouse"
-                            visible: !window.session.listening
+                            visible: !window.presentation.listening
                             text: qsTr("允许鼠标")
                             checked: true
                         }
                         CheckBox {
                             id: allowKeyboard
                             objectName: "allowKeyboard"
-                            visible: !window.session.listening
+                            visible: !window.presentation.listening
                             text: qsTr("允许键盘")
                             enabled: allowMouse.checked
                             checked: true
@@ -260,22 +261,22 @@ ApplicationWindow {
                         Button {
                             objectName: "controlPermissionButton"
                             text: qsTr("撤销授权")
-                            visible: window.session.listening
-                            enabled: window.session.controlAllowed
-                            onClicked: window.session.controlAllowed = false
+                            visible: window.presentation.listening
+                            enabled: window.presentation.controlAllowed
+                            onClicked: window.presentation.controlAllowed = false
                         }
                         Label {
                             objectName: "hostControlStatus"
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
-                            color: window.session.controlAllowed ? Theme.accent : Theme.muted
-                            text: window.session.controlAllowed && window.session.desktopInput
-                                  ? (window.session.keyboardAllowed ? qsTr("键鼠已授权") : qsTr("仅鼠标已授权"))
-                                    + (window.session.previewRequested ? qsTr("，按住 Esc 撤销") : qsTr("，重连仍有效"))
-                                  : window.session.controlAllowed ? qsTr("仅测试图，不操作桌面")
-                                  : window.session.listening ? qsTr("当前只读")
+                            color: window.presentation.controlAllowed ? Theme.accent : Theme.muted
+                            text: window.presentation.controlAllowed && window.presentation.desktopInput
+                                  ? (window.presentation.keyboardAllowed ? qsTr("键鼠已授权") : qsTr("仅鼠标已授权"))
+                                    + (window.presentation.previewRequested ? qsTr("，按住 Esc 撤销") : qsTr("，重连仍有效"))
+                                  : window.presentation.controlAllowed ? qsTr("仅测试图，不操作桌面")
+                                  : window.presentation.listening ? qsTr("当前只读")
                                   : !allowMouse.checked ? qsTr("只读预览")
-                                  : window.session.desktopInput ? qsTr("协助开启期间有效") : qsTr("仅测试图")
+                                  : window.presentation.desktopInput ? qsTr("协助开启期间有效") : qsTr("仅测试图")
                         }
                     }
                     Label {
@@ -285,7 +286,7 @@ ApplicationWindow {
                     TextField {
                         Layout.fillWidth: true
                         Accessible.name: qsTr("设备 ID")
-                        text: window.session.deviceId
+                        text: window.presentation.deviceId
                         readOnly: true
                         selectByMouse: true
                         font.family: window.monospaceFamily
@@ -296,17 +297,17 @@ ApplicationWindow {
                     }
                     RowLayout {
                         Layout.fillWidth: true
-                        visible: !window.session.listening
-                        enabled: window.session.ready
+                        visible: !window.presentation.listening
+                        enabled: window.presentation.ready
                         ComboBox {
                             id: bindAddress
                             Layout.fillWidth: true
                             Accessible.name: qsTr("监听 IPv4 地址")
-                            model: window.session.listenAddresses()
+                            model: window.presentation.listenAddresses()
                             Connections {
                                 target: bindAddress.popup
                                 function onAboutToShow() {
-                                    const addresses = window.session.listenAddresses()
+                                    const addresses = window.presentation.listenAddresses()
                                     if (addresses.join(",") !== bindAddress.model.join(",")) {
                                         const selected = bindAddress.currentText
                                         bindAddress.model = addresses
@@ -324,7 +325,7 @@ ApplicationWindow {
                             objectName: "listenPortField"
                             Layout.preferredWidth: 84
                             Accessible.name: qsTr("监听 TCP 端口")
-                            text: window.session.listenPort
+                            text: window.presentation.listenPort
                             placeholderText: "1–65535"
                             inputMethodHints: Qt.ImhDigitsOnly
                             selectByMouse: true
@@ -333,8 +334,8 @@ ApplicationWindow {
                     }
                     Label {
                         Layout.fillWidth: true
-                        visible: window.session.listening
-                        text: window.session.endpoint
+                        visible: window.presentation.listening
+                        text: window.presentation.endpoint
                         color: Theme.text
                         font.family: window.monospaceFamily
                     }
@@ -353,15 +354,15 @@ ApplicationWindow {
                             { label: qsTr("仅使用自定义验证码"), mode: Session.CustomOnly },
                             { label: qsTr("同时使用两种（任一有效）"), mode: Session.EitherCode }
                         ]
-                        currentIndex: indexOfValue(window.session.verificationMode)
+                        currentIndex: indexOfValue(window.presentation.verificationMode)
                         onActivated: {
                             const mode = currentValue
-                            if (mode !== Session.RandomOnly && !window.session.customPasswordSet) {
-                                currentIndex = Qt.binding(() => indexOfValue(window.session.verificationMode))
+                            if (mode !== Session.RandomOnly && !window.presentation.customPasswordSet) {
+                                currentIndex = Qt.binding(() => indexOfValue(window.presentation.verificationMode))
                                 customCodeDialog.modeAfterSave = mode
                                 customCodeDialog.open()
-                            } else if (!window.session.setVerificationMode(mode)) {
-                                currentIndex = Qt.binding(() => indexOfValue(window.session.verificationMode))
+                            } else if (!window.presentation.setVerificationMode(mode)) {
+                                currentIndex = Qt.binding(() => indexOfValue(window.presentation.verificationMode))
                             }
                             revealCode.checked = false
                         }
@@ -371,10 +372,10 @@ ApplicationWindow {
                         color: Theme.text
                     }
                     Button {
-                        text: window.session.customPasswordSet ? qsTr("修改验证码") : qsTr("设置验证码")
+                        text: window.presentation.customPasswordSet ? qsTr("修改验证码") : qsTr("设置验证码")
                         enabled: window.canEditVerification
                         onClicked: {
-                            customCodeDialog.modeAfterSave = window.session.verificationMode
+                            customCodeDialog.modeAfterSave = window.presentation.verificationMode
                             customCodeDialog.open()
                         }
                     }
@@ -389,7 +390,7 @@ ApplicationWindow {
                         TextField {
                             Layout.fillWidth: true
                             Accessible.name: qsTr("临时验证码")
-                            text: window.session.temporaryPassword
+                            text: window.presentation.temporaryPassword
                             placeholderText: qsTr("当前不可用")
                             echoMode: revealCode.checked ? TextInput.Normal : TextInput.Password
                             readOnly: true
@@ -400,7 +401,7 @@ ApplicationWindow {
                             id: revealCode
                             implicitWidth: 32
                             implicitHeight: 32
-                            enabled: window.session.temporaryPassword.length > 0
+                            enabled: window.presentation.temporaryPassword.length > 0
                             checkable: true
                             Accessible.name: checked ? qsTr("隐藏临时验证码") : qsTr("显示临时验证码")
                             ToolTip.text: Accessible.name
@@ -437,7 +438,7 @@ ApplicationWindow {
                             enabled: window.canEditVerification
                             onClicked: {
                                 revealCode.checked = false
-                                window.session.refreshPassword()
+                                window.presentation.refreshPassword()
                             }
                         }
                     }
@@ -460,16 +461,16 @@ ApplicationWindow {
                             { label: qsTr("每 24 小时"), policy: Session.Every24Hours },
                             { label: qsTr("关闭"), policy: Session.RefreshOff }
                         ]
-                        currentIndex: indexOfValue(window.session.refreshPolicy)
-                        onActivated: if (!window.session.setRefreshPolicy(currentValue))
-                            currentIndex = Qt.binding(() => indexOfValue(window.session.refreshPolicy))
+                        currentIndex: indexOfValue(window.presentation.refreshPolicy)
+                        onActivated: if (!window.presentation.setRefreshPolicy(currentValue))
+                            currentIndex = Qt.binding(() => indexOfValue(window.presentation.refreshPolicy))
                     }
                 }
 
                 Label {
                     Layout.fillWidth: true
-                    text: window.session.status
-                    color: window.session.state === Session.Connected ? Theme.accent : Theme.muted
+                    text: window.presentation.status
+                    color: window.presentation.state === Session.Connected ? Theme.accent : Theme.muted
                     wrapMode: Text.Wrap
                 }
             }
@@ -477,7 +478,7 @@ ApplicationWindow {
 
         ColumnLayout {
             Layout.fillWidth: true
-            visible: window.session.peerId.length > 0
+            visible: window.presentation.peerId.length > 0
             spacing: 8
             Label {
                 text: qsTr("已连接设备指纹")
@@ -485,16 +486,16 @@ ApplicationWindow {
             }
             Label {
                 Layout.fillWidth: true
-                text: window.session.peerId
+                text: window.presentation.peerId
                 color: Theme.text
                 font.family: window.monospaceFamily
                 wrapMode: Text.WrapAnywhere
             }
             Button {
                 text: qsTr("本地结束")
-                visible: window.session.state === Session.Connected
+                visible: window.presentation.state === Session.Connected
                 highlighted: true
-                onClicked: window.session.disconnectPeer()
+                onClicked: window.presentation.disconnectPeer()
             }
         }
 

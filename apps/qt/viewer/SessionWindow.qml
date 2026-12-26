@@ -21,8 +21,8 @@ ApplicationWindow {
     minimumWidth: 480
     minimumHeight: 300
     color: "#090c10"
-    visible: session.state === Session.Connected
-    onClosing: session.disconnectPeer()
+    visible: presentation.state === Session.Connected
+    onClosing: presentation.disconnectPeer()
     Component.onCompleted: {
         width = Math.min(1280, Screen.desktopAvailableWidth * 0.85)
         height = Math.min(width * 9 / 16 + toolbar.height, Screen.desktopAvailableHeight * 0.85)
@@ -45,10 +45,10 @@ ApplicationWindow {
         function onStatsChanged() {
             sessionInfo.presentationFps = preview.samplePresentationFps()
             sessionInfo.swapDelayMs = preview.sampleSwapDelayMs()
-            remoteWindow.session.tracePresentation(sessionInfo.presentationFps, sessionInfo.swapDelayMs, preview.gpuTexture)
+            remoteWindow.presentation.tracePresentation(sessionInfo.presentationFps, sessionInfo.swapDelayMs, preview.gpuTexture)
         }
         function onChanged() {
-            if (remoteWindow.session.state === Session.Idle) {
+            if (remoteWindow.presentation.state === Session.Idle) {
                 qualityMenu.close()
                 sessionInfo.close()
                 sessionInfo.presentationFps = -1
@@ -71,7 +71,7 @@ ApplicationWindow {
         objectName: "qualityTier" + tier
         text: remoteWindow.qualityNames[tier]
         checked: tier === remoteWindow.info.qualityIndex
-        onTriggered: remoteWindow.session.requestQuality(tier)
+        onTriggered: remoteWindow.presentation.requestQuality(tier)
     }
 
     header: Rectangle {
@@ -87,7 +87,7 @@ ApplicationWindow {
             Label {
                 objectName: "controlStatus"
                 visible: !forwardMouse.visible || remoteWindow.width >= 850
-                text: remoteWindow.session.controlAllowed ? qsTr("控制通道已授权") : qsTr("只读预览")
+                text: remoteWindow.presentation.controlAllowed ? qsTr("控制通道已授权") : qsTr("只读预览")
                 color: Theme.accent
                 font.weight: Font.DemiBold
             }
@@ -96,9 +96,9 @@ ApplicationWindow {
                 objectName: "forwardMouse"
                 focusPolicy: Qt.TabFocus
                 text: remoteWindow.compact ? qsTr("鼠标") : qsTr("转发鼠标")
-                visible: remoteWindow.session.controlAllowed
+                visible: remoteWindow.presentation.controlAllowed
                 enabled: visible && remoteWindow.active && remoteWindow.visibility !== Window.Minimized
-                         && remoteWindow.session.state === Session.Connected && remoteWindow.session.hasPreviewFrame
+                         && remoteWindow.presentation.state === Session.Connected && remoteWindow.presentation.hasPreviewFrame
                 onEnabledChanged: if (!enabled) checked = false
             }
             CheckBox {
@@ -106,7 +106,7 @@ ApplicationWindow {
                 objectName: "forwardKeyboard"
                 focusPolicy: Qt.TabFocus
                 text: remoteWindow.compact ? qsTr("键盘") : checked ? qsTr("键盘 · Esc 停止") : qsTr("转发键盘")
-                visible: remoteWindow.session.keyboardAllowed
+                visible: remoteWindow.presentation.keyboardAllowed
                 enabled: visible && forwardMouse.enabled
                 onEnabledChanged: if (!enabled) checked = false
                 onToggled: if (checked) preview.forceActiveFocus()
@@ -115,10 +115,10 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 color: Theme.text
                 elide: Text.ElideRight
-                text: remoteWindow.session.status
+                text: remoteWindow.presentation.status
             }
             Label {
-                visible: remoteWindow.session.hasPreviewFrame && remoteWindow.width >= (forwardMouse.visible ? 960 : 730)
+                visible: remoteWindow.presentation.hasPreviewFrame && remoteWindow.width >= (forwardMouse.visible ? 960 : 730)
                 text: qsTr("%1 × %2").arg(preview.frameSize.width).arg(preview.frameSize.height)
                 color: Theme.muted
             }
@@ -126,7 +126,7 @@ ApplicationWindow {
                 id: qualityButton
                 objectName: "qualityButton"
                 visible: remoteWindow.info.qualitySupported === true
-                enabled: visible && remoteWindow.info.videoReady && remoteWindow.session.hasPreviewFrame
+                enabled: visible && remoteWindow.info.videoReady && remoteWindow.presentation.hasPreviewFrame
                          && !remoteWindow.info.qualityPending
                 text: remoteWindow.info.qualityPending ? qsTr("切换中…")
                       : remoteWindow.info.qualityRejected ? qsTr("切换失败")
@@ -155,7 +155,7 @@ ApplicationWindow {
             Button {
                 objectName: "endSessionButton"
                 text: qsTr("本地结束")
-                onClicked: remoteWindow.session.disconnectPeer()
+                onClicked: remoteWindow.presentation.disconnectPeer()
             }
         }
     }
@@ -177,7 +177,7 @@ ApplicationWindow {
     PreviewItem {
         id: preview
         anchors.fill: parent
-        visible: remoteWindow.session.hasPreviewFrame
+        visible: remoteWindow.presentation.hasPreviewFrame
         mouseSession: forwardMouse.enabled && forwardMouse.checked ? remoteWindow.session : null
         keyboardSession: forwardKeyboard.enabled && forwardKeyboard.checked && activeFocus ? remoteWindow.session : null
         onActiveFocusChanged: if (!activeFocus) forwardKeyboard.checked = false
@@ -185,18 +185,18 @@ ApplicationWindow {
             forwardKeyboard.checked = false
             forwardMouse.checked = false
         }
-        frame: remoteWindow.session.previewFrame
+        frame: remoteWindow.presentation.previewFrame
         onFirstSwapChanged: {
             if (clickToFirstSwapMs >= 0) {
-                remoteWindow.session.traceFirstSwap(clickToFirstSwapMs, preview.gpuTexture)
+                remoteWindow.presentation.traceFirstSwap(clickToFirstSwapMs, preview.gpuTexture)
                 remoteWindow.finishAttempt(clickToFirstSwapMs)
             }
         }
     }
     Label {
         anchors.centerIn: parent
-        visible: !remoteWindow.session.hasPreviewFrame
+        visible: !remoteWindow.presentation.hasPreviewFrame
         color: Theme.muted
-        text: remoteWindow.session.previewAvailable ? qsTr("等待画面") : qsTr("被控端未提供画面")
+        text: remoteWindow.presentation.previewAvailable ? qsTr("等待画面") : qsTr("被控端未提供画面")
     }
 }

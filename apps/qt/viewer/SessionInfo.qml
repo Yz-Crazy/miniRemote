@@ -18,7 +18,7 @@ Popup {
     readonly property var stats: presentation.liveStats
     readonly property bool rtc: info.rtc === true
     readonly property string network: info.loopback ? qsTr("本机回环")
-                                     : session.siteMode ? qsTr("站点直连") : qsTr("局域网直连")
+                                     : presentation.siteMode ? qsTr("站点直连") : qsTr("局域网直连")
     readonly property string channel: {
         if (!info.hostIp)
             return "—"
@@ -184,18 +184,18 @@ Popup {
                 Detail { visible: panel.info.qualitySupported === true; name: qsTr("目标上限"); value: panel.qualityName }
                 Detail {
                     name: qsTr("实际分辨率")
-                    value: panel.session.hasPreviewFrame
+                    value: panel.presentation.hasPreviewFrame
                            ? qsTr("%1 × %2").arg(panel.frameSize.width).arg(panel.frameSize.height) : "—"
                 }
                 Detail {
                     name: qsTr("编解码器")
-                    value: !panel.session.previewAvailable ? "—" : !panel.rtc ? "JPEG"
+                    value: !panel.presentation.previewAvailable ? "—" : !panel.rtc ? "JPEG"
                            : panel.info.videoReady ? panel.info.videoCodec + (panel.info.audio ? " + Opus" : "") : "—"
                 }
                 Detail {
                     name: qsTr("编码模式")
                     value: panel.info.videoReady ? (panel.info.hardwareVideo ? qsTr("硬件编码") : qsTr("软件编码 · libvpx"))
-                           : !panel.rtc && panel.session.previewAvailable ? qsTr("软件编码 · Qt") : "—"
+                           : !panel.rtc && panel.presentation.previewAvailable ? qsTr("软件编码 · Qt") : "—"
                 }
                 Detail {
                     visible: panel.rtc
@@ -205,7 +205,7 @@ Popup {
                 Detail {
                     visible: panel.info.hardwareVideo === true
                     name: qsTr("画面传递")
-                    value: !panel.session.hasPreviewFrame ? "—" : !panel.gpuTexture ? qsTr("CPU · 图像转换")
+                    value: !panel.presentation.hasPreviewFrame ? "—" : !panel.gpuTexture ? qsTr("CPU · 图像转换")
                            : Qt.platform.os === "osx" ? qsTr("GPU · Metal 纹理") : qsTr("GPU · D3D11 纹理")
                 }
                 Detail { name: qsTr("采集方式"); value: panel.capture }
