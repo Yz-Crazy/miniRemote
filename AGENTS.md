@@ -23,7 +23,7 @@
 | 初始化、构建、依赖 | MVP 技术选型和运行命令，`README.md`、`CMakePresets.json`、`third_party/versions.lock`、相关 `CMakeLists.txt`。 |
 | Qt 界面和入口 | MVP 客户端形态和分层职责，`apps/qt/host/`、`apps/qt/viewer/` 及相关会话接口。 |
 | 配对、授权和离线直连 | MVP 连接模式和信任边界，`src/session/`、`src/signaling/`、`src/rtc/` 和 A1、A8。 |
-| 采集、输入、编解码和性能 | MVP 分层职责与 A2、A3、A7、A9，`src/media/`、`src/input/`、相关 RTC 代码及实测日志。 |
+| 采集、输入、编解码和性能 | MVP 分层职责与 A2、A3、A7、A9，`src/media/`、`src/input/`、`platform/windows/`、`platform/apple/`、相关 RTC 代码及实测日志。 |
 | 自建信令、异地 ICE 和 TURN | MVP 信任边界和 A4–A6，`apps/signald/`、`deploy/`、候选对记录、相关集成用例。 |
 | 测试、发布和故障复现 | MVP 验收基线与完成判定，`docs/lab.md`、`tests/`、`scripts/`、对应运行证据及发布配置。 |
 

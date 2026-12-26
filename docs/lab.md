@@ -4,7 +4,7 @@
 
 ## M1.5 核心解耦进度
 
-当前开发进度已建立 `remote-core` 静态库，承载协议编解码、会话签名、设备身份、证书工具、输入包编解码、本地/当前会话输入授权状态、画质档位协商状态和会话生命周期阶段规则。该目标只链接 Qt Core、Qt Network 与 OpenSSL，不加载 Qt Quick 或 QML。`remote-session` 通过公共目标复用它，现有 Windows Qt 和 macOS Qt 入口保持不变。
+当前开发进度已建立 `remote-core` 静态库，承载协议编解码、会话签名、设备身份、证书工具、输入包编解码、本地/当前会话输入授权状态、画质档位协商状态和会话生命周期阶段规则。该目标只链接 Qt Core、Qt Network 与 OpenSSL，不加载 Qt Quick 或 QML。`remote-session` 通过公共目标复用它。Qt 客户端入口位于 `apps/qt/`，Apple Metal、系统音频和 VideoToolbox 实现在 `platform/apple/media/`；Windows Qt 入口保持原样，Windows 平台实现仍待迁移。
 
 在开发机构建中运行 `ctest --preset macos-dev -R '^m1-core$' --output-on-failure`，验证核心消息边界、媒体能力签名绑定、会话标识匹配、身份签名校验、输入包会话绑定和重放拒绝、本地授权在会话限制及重连间的状态规则、画质协商规则，以及会话生命周期阶段迁移。该测试证明核心目标可独立构建，不代表 M1.5 全部完成。后续仍需提取 Qt 网络与事件循环依赖，并在不含 Qt Quick 的源码副本中完成连接、授权、视频帧和断线释放测试。
 

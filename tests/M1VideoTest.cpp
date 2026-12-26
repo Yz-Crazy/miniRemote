@@ -12,7 +12,7 @@
 #endif
 
 #ifdef Q_OS_MACOS
-#include "media/macos/SystemAudio.h"
+#include "apple/media/SystemAudio.h"
 #endif
 
 #include <QJsonDocument>

@@ -7,7 +7,7 @@
 #include <QtQuick/qsgtexture_platform.h>
 #endif
 #ifdef Q_OS_MACOS
-#include "media/macos/MetalVideo.h"
+#include "apple/media/MetalVideo.h"
 #endif
 #include <QQuickWindow>
 #include <limits>

@@ -7,7 +7,7 @@
 #include "input/windows/WindowsInput.h"
 #include "media/windows/SystemAudio.h"
 #elif defined(Q_OS_MACOS) && defined(MINIREMOTE_WEBRTC_VIDEO)
-#include "media/macos/SystemAudio.h"
+#include "apple/media/SystemAudio.h"
 #endif
 
 #include <QElapsedTimer>
