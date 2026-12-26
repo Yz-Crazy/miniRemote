@@ -728,7 +728,7 @@ private slots:
         QCOMPARE(report().value("no_frame_count").toInt(), 1);
         QVERIFY(report().value("p95_ms").isNull());
         QJsonArray expected{QJsonValue::Null};
-        for (int attempt = 0; attempt < 3; ++attempt) {
+        for (int attempt = 0; attempt < 4; ++attempt) {
             blue = attempt == 1;
             const bool grant = blue && host.controlSupported();
             if (grant) {
@@ -741,6 +741,7 @@ private slots:
             QVERIFY(QMetaObject::invokeMethod(request, "click"));
             QVERIFY(password->property("text").toString().isEmpty());
             QTRY_VERIFY_WITH_TIMEOUT(sessionWindow->isVisible(), 5000);
+            QTRY_VERIFY(sessionWindow->visibility() != QWindow::Minimized);
             QCOMPARE(viewer.state(), Session::Connected);
             QVERIFY(mainWindow->isVisible());
             QTRY_VERIFY_WITH_TIMEOUT(!preview->frame().isNull(), 15000);
@@ -826,7 +827,14 @@ private slots:
                 QVERIFY(sessionWindow->close());
             else if (attempt == 1)
                 QVERIFY(QMetaObject::invokeMethod(stop, "click"));
-            else
+            else if (attempt == 2) {
+                sessionWindow->showMinimized();
+                QTRY_COMPARE(sessionWindow->visibility(), QWindow::Minimized);
+                // The presentation uses the same notifier for state and other details.
+                emit presentation.changed();
+                QCOMPARE(sessionWindow->visibility(), QWindow::Minimized);
+                QVERIFY(QMetaObject::invokeMethod(request, "click"));
+            } else
                 host.stopListening();
             QTRY_COMPARE(viewer.state(), Session::Idle);
             QTRY_COMPARE(host.state(), Session::Idle);

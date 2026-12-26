@@ -9,7 +9,12 @@
 #define FFNV_SYM_FUNC(lib, sym) GetProcAddress(lib, sym)
 #define FFNV_FREE_FUNC(lib) FreeLibrary(lib)
 #endif
+#include <cstdio>
+#include <cstdlib>
+// The two SDK revisions define different layouts under the same type names.
+namespace {
 #include <ffnvcodec/dynlink_loader.h>
+}
 
 #include <array>
 #include <memory>
@@ -17,6 +22,13 @@
 
 namespace remote {
 namespace {
+
+#ifdef MINIREMOTE_NV81
+static_assert(NVENCAPI_MAJOR_VERSION == 8 && NVENCAPI_MINOR_VERSION == 1);
+// The old parser has no sequence-provided DPB size. Allow 16 H.264
+// reference pictures plus four working surfaces in both parser and decoder.
+constexpr unsigned DecodeSurfaces = 20;
+#endif
 
 struct Cuda {
     CudaFunctions *api = nullptr;
@@ -99,8 +111,12 @@ public:
             return false;
         params_.version = NV_ENC_INITIALIZE_PARAMS_VER;
         params_.encodeGUID = NV_ENC_CODEC_H264_GUID;
+#ifdef MINIREMOTE_NV81
+        params_.presetGUID = NV_ENC_PRESET_LOW_LATENCY_DEFAULT_GUID;
+#else
         params_.presetGUID = NV_ENC_PRESET_P3_GUID;
         params_.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
+#endif
         params_.encodeWidth = params_.darWidth = width;
         params_.encodeHeight = params_.darHeight = height;
         params_.frameRateNum = fps;
@@ -109,8 +125,12 @@ public:
         NV_ENC_PRESET_CONFIG preset{};
         preset.version = NV_ENC_PRESET_CONFIG_VER;
         preset.presetCfg.version = NV_ENC_CONFIG_VER;
+#ifdef MINIREMOTE_NV81
+        if (api_.nvEncGetEncodePresetConfig(session_, params_.encodeGUID, params_.presetGUID, &preset) != NV_ENC_SUCCESS)
+#else
         if (api_.nvEncGetEncodePresetConfigEx(session_, params_.encodeGUID, params_.presetGUID,
                                               params_.tuningInfo, &preset) != NV_ENC_SUCCESS)
+#endif
             return false;
         config_ = preset.presetCfg;
         config_.version = NV_ENC_CONFIG_VER;
@@ -140,7 +160,9 @@ public:
             resource.width = width;
             resource.height = height;
             resource.bufferFormat = NV_ENC_BUFFER_FORMAT_NV12;
+#ifndef MINIREMOTE_NV81
             resource.bufferUsage = NV_ENC_INPUT_IMAGE;
+#endif
             if (api_.nvEncRegisterResource(session_, &resource) != NV_ENC_SUCCESS)
                 return false;
             registered_ = resource.registeredResource;
@@ -400,12 +422,18 @@ public:
         caps.eCodecType = cudaVideoCodec_H264;
         caps.eChromaFormat = cudaVideoChromaFormat_420;
         if (!current.active || api_->cuvidGetDecoderCaps(&caps) != CUDA_SUCCESS || !caps.bIsSupported ||
+#ifndef MINIREMOTE_NV81
             !(caps.nOutputFormatMask & (1u << cudaVideoSurfaceFormat_NV12)) ||
+#endif
             caps.nMaxWidth < 1920 || caps.nMaxHeight < 1088 || caps.nMaxMBCount < 120 * 68)
             return false;
         CUVIDPARSERPARAMS params{};
         params.CodecType = cudaVideoCodec_H264;
+#ifdef MINIREMOTE_NV81
+        params.ulMaxNumDecodeSurfaces = DecodeSurfaces;
+#else
         params.ulMaxNumDecodeSurfaces = 1;
+#endif
         params.pUserData = this;
         params.pfnSequenceCallback = configure;
         params.pfnDecodePicture = picture;
@@ -442,9 +470,14 @@ public:
         unsigned pitch = 0;
         if (api_->cuvidMapVideoFrame(decoder_, index_, &nv12, &pitch, &processing) != CUDA_SUCCESS)
             return false;
+#ifdef MINIREMOTE_NV81
+        // SDK 8.1 reports completion via the blocking map call.
+        const bool copied = nv12 && pitch >= unsigned(width_) && slot->store(nv12, pitch);
+#else
         CUVIDGETDECODESTATUS status{};
         const bool copied = api_->cuvidGetDecodeStatus(decoder_, index_, &status) == CUDA_SUCCESS &&
                             status.decodeStatus == cuvidDecodeStatus_Success && slot->store(nv12, pitch);
+#endif
         if (api_->cuvidUnmapVideoFrame(decoder_, nv12) != CUDA_SUCCESS || !copied)
             return false;
         *output = {width_, height_, new Lease(std::move(slot)),
@@ -465,12 +498,17 @@ private:
     {
         auto &self = *static_cast<Decoder *>(context);
         const auto &area = format->display_area;
+#ifdef MINIREMOTE_NV81
+        const auto surfaces = DecodeSurfaces;
+#else
+        const auto surfaces = format->min_num_decode_surfaces;
+#endif
         if (format->codec != cudaVideoCodec_H264 || !format->progressive_sequence ||
             format->chroma_format != cudaVideoChromaFormat_420 || format->bit_depth_luma_minus8 ||
             format->bit_depth_chroma_minus8 || area.left || area.top || !validH264Size(area.right, area.bottom) ||
             format->coded_width != unsigned((area.right + 15) / 16 * 16) ||
             format->coded_height != unsigned((area.bottom + 15) / 16 * 16) ||
-            !format->min_num_decode_surfaces || format->min_num_decode_surfaces > 32)
+            !surfaces || surfaces > 32)
             return 0;
         if (self.decoder_) {
             if (self.api_->cuvidDestroyDecoder(self.decoder_) != CUDA_SUCCESS)
@@ -486,7 +524,7 @@ private:
         info.ulHeight = format->coded_height;
         info.ulTargetWidth = info.display_area.right = static_cast<short>(self.width_);
         info.ulTargetHeight = info.display_area.bottom = static_cast<short>(self.height_);
-        info.ulNumDecodeSurfaces = format->min_num_decode_surfaces;
+        info.ulNumDecodeSurfaces = surfaces;
         info.ulNumOutputSurfaces = 1;
         info.OutputFormat = cudaVideoSurfaceFormat_NV12;
         info.ulCreationFlags = cudaVideoCreate_PreferCUVID;
@@ -515,8 +553,41 @@ private:
 
 }
 
-const RemoteH264 &hardwareVideo()
+#ifdef MINIREMOTE_HAS_NV81
+const RemoteH264 &hardwareVideo81();
+
+// GetMaxSupportedVersion packs major and minor into nibbles, unlike
+// NVENCAPI_VERSION used when opening a session.
+static constexpr bool needsNv81(uint32_t version)
 {
+    return version >= 0x81 && version < ((NVENCAPI_MAJOR_VERSION << 4) | NVENCAPI_MINOR_VERSION);
+}
+static_assert(!needsNv81(0x80) && needsNv81(0x81) && needsNv81(0xc1) && !needsNv81(0xc2));
+
+static bool useLegacyBackend()
+{
+    NvencFunctions *library = nullptr;
+    if (nvenc_load_functions(&library, nullptr))
+        return false;
+    uint32_t version = 0;
+    const auto result = library->NvEncodeAPIGetMaxSupportedVersion(&version);
+    nvenc_free_functions(&library);
+    return result == NV_ENC_SUCCESS && needsNv81(version);
+}
+#endif
+
+#ifdef MINIREMOTE_NV81
+const RemoteH264 &hardwareVideo81()
+#else
+const RemoteH264 &hardwareVideo()
+#endif
+{
+#ifdef MINIREMOTE_HAS_NV81
+    // Only the SDK choice is process-wide. Session opens still probe the hardware.
+    static const bool legacy = useLegacyBackend();
+    if (legacy)
+        return hardwareVideo81();
+#endif
     static const RemoteH264 api{
         [](int width, int height, int fps, uint32_t bitrate) -> void * {
             auto encoder = std::make_unique<Encoder>();

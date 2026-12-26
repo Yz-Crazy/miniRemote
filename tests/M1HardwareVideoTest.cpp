@@ -145,15 +145,21 @@ bool saveKey(void *context, const uint8_t *data, size_t size, bool key)
 int main(int argc, char **argv)
 {
     if (argc == 2 && std::strcmp(argv[1], "--help") == 0) {
-        qInfo("Run without arguments to check hardware H.264. Exit 77 if no decoder is available.");
+        qInfo("Run without arguments to check hardware H.264. Exit 77 if no decoder is available. "
+              "Use --require-encoder to require both hardware encoding and decoding.");
         return 0;
     }
-    if (argc != 1)
+    const bool requireEncoder = argc == 2 && std::strcmp(argv[1], "--require-encoder") == 0;
+    if (argc != 1 && !requireEncoder)
         return 1;
     const auto &api = remote::hardwareVideo();
     using Handle = std::unique_ptr<void, void (*)(void *)>;
     Handle decoder(api.openDecoder(), api.closeDecoder);
     if (!decoder) {
+        if (requireEncoder) {
+            qCritical() << "FAIL: required H.264 hardware decoder unavailable";
+            return 1;
+        }
 #ifdef __APPLE__
         if (VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)) {
             qCritical() << "FAIL: VideoToolbox reports H.264 support but cannot open High 4.2 hardware session";
@@ -211,6 +217,9 @@ int main(int argc, char **argv)
         }
         qInfo() << "PASS: D3D11 BGRA -> scaled NV12 -> NVENC/NVDEC, texture lease and rate update";
 #endif
+    } else if (requireEncoder) {
+        qCritical() << "FAIL: required H.264 hardware encoder unavailable";
+        return 1;
     }
     decoder.reset();
 #ifdef _WIN32

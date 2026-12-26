@@ -104,6 +104,16 @@ jobs:
           sparse-checkout: include/ffnvcodec
           persist-credentials: false
 
+      - name: Check out legacy NVIDIA codec headers
+        if: matrix.variant == 'full'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: FFmpeg/nv-codec-headers
+          ref: 85ae5870415c0cfb40a0aa019a7d441b28b9872c # n8.1.24.15
+          path: out/nv-codec-headers-81
+          sparse-checkout: include/ffnvcodec
+          persist-credentials: false
+
       - name: Set up C++ compiler cache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
@@ -120,6 +130,7 @@ jobs:
             Get-Item out/rtc/remote-m0-h264-peer-probe.exe
             $options += "-DMINIREMOTE_M0_RTC_DIR=$env:GITHUB_WORKSPACE\out\rtc"
             $options += "-DMINIREMOTE_NV_HEADERS=$env:GITHUB_WORKSPACE\out\nv-codec-headers\include"
+            $options += "-DMINIREMOTE_NV81_HEADERS=$env:GITHUB_WORKSPACE\out\nv-codec-headers-81\include"
           }
           & "$env:OPENSSL_ROOT\bin\openssl.exe" version
           cmake --preset windows-release -DCMAKE_CXX_COMPILER_LAUNCHER=sccache @options

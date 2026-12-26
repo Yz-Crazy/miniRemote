@@ -8,3 +8,7 @@ macos_sdk=14.0
 
 # M0 Windows source revision. GN, Clang and Ninja come from its DEPS and hooks.
 libwebrtc=67c03390d234d0b6cdff0fdb88ce0d5cc8b31425
+
+# FFmpeg/nv-codec-headers for the Windows full client, n12.2.72.0 and n8.1.24.15.
+nv-codec-headers=c69278340ab1d5559c7d7bf0edf615dc33ddbba7
+nv-codec-headers-81=85ae5870415c0cfb40a0aa019a7d441b28b9872c

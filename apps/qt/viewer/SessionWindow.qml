@@ -20,7 +20,9 @@ ApplicationWindow {
     minimumWidth: 480
     minimumHeight: 300
     color: "#090c10"
-    visible: presentation.state === Session.Connected
+    // Only a connection transition should restore a window minimized by the user.
+    readonly property bool connected: presentation.state === Session.Connected
+    visibility: connected ? Window.Windowed : Window.Hidden
     onClosing: presentation.disconnectPeer()
     Component.onCompleted: {
         width = Math.min(1280, Screen.desktopAvailableWidth * 0.85)

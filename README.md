@@ -39,7 +39,7 @@ Actions 按工作流中固定的 SHA-256 校验 OpenSSL 3.6.5 源码，针对 ma
 
 在 Windows `full` 包运行 `bin\remote-host.exe --test-picture`，选择与 Mac 同子网的 IPv4 地址并打开远程协助。Mac 用设备 ID 和验证码连接，确认状态为“WebRTC 视频已连接”、帧号持续变化，结束会话后画面清空。再去掉 `--test-picture` 重启 Windows 被控端测试主屏幕。两端允许本地网络通信，视频使用 UDP。协议不匹配时连接会结束，不会自动切换到 JPEG。
 
-### Windows 原生构建（待实机验证）
+### Windows 原生构建
 
 在 VS 2022 的 x64 开发者终端中使用 Ninja、Qt 6.8.2 的 MSVC x64 版及匹配架构的 OpenSSL 3.6.0 开发库。`PATH` 需要包含 Qt 和 OpenSSL 的运行库目录，Qt 安装需提供 `windeployqt`、OpenSSL TLS 后端和 JPEG 插件。`QT_ROOT` 与 `OPENSSL_ROOT` 指向各自的安装根目录，`OPENSSL_ROOT` 的 `bin` 下应有同一套 `libcrypto` 和 `libssl` DLL。
 
@@ -51,6 +51,8 @@ cmake --install out/build/windows-release --config Release --prefix out/stage
 ```
 
 安装入口把 `remote-host.exe`、`remote-viewer.exe`、Qt/QML、插件和 OpenSSL DLL 放入 `out/stage/bin`。在安装了 x64 Visual C++ 运行库的 Windows 上，从资源管理器打开该目录中的两端，按下文验证连接和画面。用新的暂存目录验收可以避免上一轮残留的文件影响结果。
+
+构建支持旧 NVIDIA 驱动的 `full` 客户端时，在配置命令中同时传入 `MINIREMOTE_M0_RTC_DIR`、`MINIREMOTE_NV_HEADERS`（12.2）和 `MINIREMOTE_NV81_HEADERS`（8.1）。两个头文件目录均指向含 `ffnvcodec/` 的 `include/`。源码版本见 `third_party/versions.lock`，Windows CI 的 `full` 包默认启用两套接口。运行时按驱动报告的 API 版本自动选择，用户无需安装 SDK。详见[旧驱动验证](docs/lab.md#Windows-NVIDIA-旧驱动验证)。
 
 开发版 Windows 身份使用当前用户应用数据目录内的 PEM 文件，安全性依赖该用户目录的 ACL。正式 CNG 存储尚未接入。
 

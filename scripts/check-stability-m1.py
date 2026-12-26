@@ -38,13 +38,17 @@ def analyze(path, role, mode, required_route, duration_s, max_gap_ms):
     build = header.get("build_id")
     if not isinstance(build, str) or len(build) != 40 or any(char not in "0123456789abcdef" for char in build):
         raise ValueError(f"{path}: invalid build_id")
-    starts = [row for row in rows if row.get("event") == "video_start"]
-    samples = [row for row in rows if row.get("event") == "video_sample"]
-    ends = [row for row in rows if row.get("event") == "video_end"]
+    events = [row for row in rows if row.get("event") in ("video_start", "video_sample", "video_end")]
     capture_paths = [row.get("capture_path") for row in rows if "capture_path" in row]
-    if len(starts) != 1 or not samples:
+    if not events or events[0]["event"] != "video_start":
+        raise ValueError(f"{path}: invalid video event order, expected video_start first")
+    start = events[0]
+    end = events[-1] if events[-1]["event"] == "video_end" else None
+    samples = events[1:-1] if end else events[1:]
+    if any(row["event"] != "video_sample" for row in samples):
+        raise ValueError(f"{path}: invalid video event order")
+    if not samples:
         raise ValueError(f"{path}: expected one video_start and continuous video_sample events")
-    start = starts[0]
     if (start.get("role") != role or start.get("hardware_h264") is not True or
             start.get("loopback") is not False):
         raise ValueError(f"{path}: expected a two-PC hardware H.264 session for {role}")
@@ -100,15 +104,15 @@ def analyze(path, role, mode, required_route, duration_s, max_gap_ms):
             if required_route != "any" and route != required_route:
                 raise StabilityFailure(f"{path}: selected ICE route changed to {route}")
 
-    if len(ends) > 1:
-        raise ValueError(f"{path}: duplicate video_end events")
-    if ends:
-        end = ends[0]
+    if end:
         if end.get("role") != role or any(end.get(key) != value for key, value in ids.items()):
             raise ValueError(f"{path}: video_end belongs to another session")
         end_stamp = end.get("monotonic_us")
         if type(end_stamp) is not int or end_stamp < previous:
             raise ValueError(f"{path}: invalid video_end timestamp")
+        if end_stamp - previous > max_gap_ms * 1000:
+            raise StabilityFailure(f"{path}: video sample gap before video_end exceeds {max_gap_ms} ms")
+        intervals.append(end_stamp - previous)
         if end_stamp - start["monotonic_us"] < duration_s * 1_000_000:
             raise StabilityFailure(f"{path}: video session ended before {duration_s} s")
         previous = end_stamp
@@ -122,7 +126,7 @@ def analyze(path, role, mode, required_route, duration_s, max_gap_ms):
             "duration_s": duration_us / 1_000_000, "sample_count": len(samples),
             "max_sample_gap_ms": max(intervals) / 1000,
             "zero_fps_samples": zero_fps, "quality_samples": quality, "end_trigger":
-            ends[0].get("trigger") if ends else None, "routes": routes, "capture_paths": capture_paths,
+            end.get("trigger") if end else None, "routes": routes, "capture_paths": capture_paths,
             "min_receive_fps": min((row["receive_fps"] for row in fps_values), default=None),
             "min_qt_fps": min((row["qt_fps"] for row in fps_values), default=None)}
 

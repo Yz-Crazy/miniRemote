@@ -43,11 +43,11 @@ def traces(duration_s=5, route="direct_udp", build=BUILD, gap_at=None, zero_at=N
 
 class StabilityTest(unittest.TestCase):
     def write(self, rows):
-        path = Path(tempfile.mkstemp(suffix=".jsonl")[1])
-        with path.open("w", encoding="utf-8") as stream:
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", encoding="utf-8", delete=False) as stream:
+            path = Path(stream.name)
+            self.addCleanup(path.unlink, missing_ok=True)
             for row in rows:
                 stream.write(json.dumps(row) + "\n")
-        self.addCleanup(lambda: path.unlink(missing_ok=True))
         return path
 
     def test_valid_trace_reports_diagnostic_pass_and_a9_not_run(self):
@@ -77,6 +77,27 @@ class StabilityTest(unittest.TestCase):
                          "monotonic_us": 4_000_000, "trigger": "close"})
         with self.assertRaisesRegex(stability.StabilityFailure, "ended before"):
             stability.measure(self.write(host), self.write(viewer), duration_s=5)
+
+    def test_end_does_not_hide_a_gap_after_the_last_sample(self):
+        for side in (0, 1):
+            with self.subTest(side=side):
+                logs = traces()
+                end = logs[side][-2]
+                end["monotonic_us"] = logs[side][-3]["monotonic_us"] + 2_500_000
+                report = stability.measure(*map(self.write, logs), duration_s=5)
+                role = ("host", "viewer")[side]
+                self.assertEqual(report[role]["max_sample_gap_ms"], 2500)
+                end["monotonic_us"] += 1
+                with self.assertRaisesRegex(stability.StabilityFailure, "gap"):
+                    stability.measure(*map(self.write, logs), duration_s=5)
+
+    def test_rejects_samples_outside_recorded_session(self):
+        for source, destination in ((2, 1), (-3, -1)):
+            with self.subTest(destination=destination):
+                host, viewer = traces()
+                viewer.insert(destination, viewer.pop(source))
+                with self.assertRaisesRegex(ValueError, "event order"):
+                    stability.measure(self.write(host), self.write(viewer), duration_s=5)
 
     def test_rejects_short_sessions_mismatched_sessions_builds_and_bad_route(self):
         host, viewer = traces(duration_s=4)

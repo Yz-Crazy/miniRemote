@@ -8,6 +8,40 @@
 
 QML 通过 `SessionPresentation` 读取状态和操作会话。帧到达时，`PreviewItem` 在会话所属线程取得 `VideoFrame`，渲染线程优先使用原生纹理，必要时复制为 ARGB32。帧有效性或尺寸改变时才通知相应的 QML 属性。原生纹理只在帧租约内有效，场景图先释放纹理包装再释放帧。断开时会话清空当前帧并通知预览控件，随后关闭视频对端。
 
+### Windows 独立构建和重连回归
+
+在仓库根目录使用 x64 MSVC PowerShell，按 README 配置 Qt 和 OpenSSL 的路径。每次使用新的输出目录。以下命令分别使用传输替身和原生 WebRTC，第二组的 RTC 产物和 NVIDIA 头文件路径按本机实际位置设置。
+
+```powershell
+$options = @("-DCMAKE_PREFIX_PATH=$env:QT_ROOT", "-DOPENSSL_ROOT_DIR=$env:OPENSSL_ROOT")
+./scripts/check-core-m15.ps1 -OutputDirectory out/m15-plain -CMakeOptions $options
+$options += @("-DMINIREMOTE_M0_RTC_DIR=$PWD/out/rtc", "-DMINIREMOTE_NV_HEADERS=$PWD/out/nv-codec-headers/include")
+./scripts/check-core-m15.ps1 -OutputDirectory out/m15-rtc -CMakeOptions $options
+```
+
+脚本将源码复制到不含 `apps/qt/` 的目录，使用 `windows-release` 从空目录构建。检查输出目录的 `core.xml` 和 `*-dependencies.txt`。四项测试必须实际执行并通过。`dumpbin /dependents` 检查公共接口测试不直接依赖 Qt，其他测试不直接依赖 Qt Quick 或 QML。无界面构建不生成 Qt Quick 纹理探针，完整客户端构建保留该探针。
+
+在完整源码的 Windows Release 构建中执行 `ctest --preset windows-release -R '^m1-viewer(-scale-150)?$' --no-tests=error --output-on-failure`。与独立测试串行运行，避免争用发现端口。`sessionWindowLifecycle` 覆盖错误验证码、四次正常连接、最小化后断开与复连、旧帧和统计清理。将 JUnit、依赖清单和测试日志归档到当轮证据目录。回环使用合成画面和测试输入接收器，双机验收另行记录。
+
+### Windows NVIDIA 旧驱动验证
+
+在 Windows x64 开发者终端中使用固定提交的 RTC 产物和两套 FFmpeg/nv-codec-headers。下面的路径沿用 Windows CI 布局。旧接口只用于 Windows 会话编解码和 `m1-h264-tests`，不改变独立 M0 探针和外部 FFmpeg 的版本要求。
+
+```powershell
+cmake --preset windows-release -B out/build/nv-dual `
+    "-DCMAKE_PREFIX_PATH=$env:QT_ROOT" "-DOPENSSL_ROOT_DIR=$env:OPENSSL_ROOT" `
+    "-DMINIREMOTE_M0_RTC_DIR=$PWD/out/rtc" "-DMINIREMOTE_NV_HEADERS=$PWD/out/nv-codec-headers/include" `
+    "-DMINIREMOTE_NV81_HEADERS=$PWD/out/nv-codec-headers-81/include"
+cmake --build out/build/nv-dual --parallel 4
+$env:QT_FORCE_STDERR_LOGGING = '1'
+./out/build/nv-dual/m1-h264-tests.exe --require-encoder
+ctest --test-dir out/build/nv-dual --output-on-failure --no-tests=error
+```
+
+驱动报告的 NVENC 最高版本达到 12.2 时使用新版接口。8.1 至低于 12.2 时，双版本构建选择 8.1 低延迟预设，使用固定 20 个 H.264 解码表面。8.1 没有逐帧解码状态查询，检查解析、解码、阻塞映射、帧复制和解除映射的返回值。新版仍检查逐帧状态。设备能力探测失败时按双方共同能力选择 VP8。混合显卡上，Intel 主屏可能需要 CPU 回读，接收端 Qt 也可能使用 CPU 图像转换。
+
+严格模式要求编码和解码均可用，核对 6 条 PASS 和退出码 0。默认模式仍允许只测硬解，缺硬解返回 77。对照测试使用独立构建目录并指定 `-DMINIREMOTE_NV81_HEADERS=`。在 391.25 上，开启 `MINIREMOTE_VIDEO_TRACE=1` 运行 `m1-video-tests.exe authenticatedVideoAndStop -o -,txt`，双版本构建的两端应记录 `hardware_h264=true`，仅 12.2 的对照组应记录 `false`。合成回环不计为 A2 双机通过。
+
 ### macOS 独立构建和联合回归
 
 先在仓库根目录验证不查找 Qt 的公共头文件，再复制源码到新目录。独立测试使用本机回环、合成图像和测试输入接收器。各构建依次运行，避免争用发现端口。
@@ -53,6 +87,8 @@ $LASTEXITCODE
 脚本要求 10 个不同的会话尝试都同时有 `video_start` 和 `video_first_swap`。它按最近秩计算 `authorization_to_first_swap_ms` 的 p95，默认阈值为 2,000 ms。样本不足、缺首帧、重复事件或字段损坏时输出 `NOT_RUN` 并返回 2，10 次完整样本超出阈值时输出 `FAIL` 并返回 1，完整且过线时输出 `PASS` 并返回 0。该日志使用主控端时钟，不能替代两台物理设备同一采集时钟的正式 A9 首帧证据。
 
 ### M1 30 分钟会话稳定性日志（A9 辅助诊断）
+
+日志中的视频事件应依次为一次 `video_start`、连续的 `video_sample` 和可选的 `video_end`。出现结束事件时，最后一次采样到结束的间隔也计入 `max_sample_gap_ms`，超过上限记为 `FAIL`。事件顺序错误记为 `NOT_RUN`。
 
 用 Windows `full` 包中的 Python 3.9 以上脚本和同一构建的两端。主控、被控分别在包根目录启动记录。按 A9 场景，LAN 档要求 `direct_udp`，TURN 档要求 `relay`。共享系统声音保持开启，正常连接后连续运行至少 30 分钟。结束时先正常断开会话，再退出客户端。
 
