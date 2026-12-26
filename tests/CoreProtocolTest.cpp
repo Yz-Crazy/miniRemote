@@ -2,6 +2,7 @@
 #include "core/InputAuthorization.h"
 #include "core/InputStream.h"
 #include "core/Protocol.h"
+#include "core/SessionLifecycle.h"
 #include "core/VideoQualityState.h"
 
 #include <QTemporaryDir>
@@ -129,6 +130,24 @@ private slots:
         host.reset();
         QCOMPARE(host.currentTier(), 0);
         QCOMPARE(host.sequence(), 0);
+    }
+
+    void sessionLifecycleAllowsOnlyValidPhases()
+    {
+        SessionLifecycle lifecycle;
+        QCOMPARE(lifecycle.phase(), SessionLifecycle::Idle);
+        QVERIFY(!lifecycle.transition(SessionLifecycle::Waiting));
+        QVERIFY(lifecycle.transition(SessionLifecycle::Verifying));
+        QVERIFY(!lifecycle.transition(static_cast<SessionLifecycle::Phase>(99)));
+        QVERIFY(lifecycle.transition(SessionLifecycle::Waiting));
+        QVERIFY(lifecycle.transition(SessionLifecycle::Connected));
+        QVERIFY(lifecycle.transition(SessionLifecycle::Connected));
+        QVERIFY(lifecycle.transition(SessionLifecycle::Idle));
+        QCOMPARE(lifecycle.phase(), SessionLifecycle::Idle);
+        QVERIFY(lifecycle.transition(SessionLifecycle::Verifying));
+        QVERIFY(lifecycle.transition(SessionLifecycle::Connected));
+        lifecycle.reset();
+        QCOMPARE(lifecycle.phase(), SessionLifecycle::Idle);
     }
 };
 

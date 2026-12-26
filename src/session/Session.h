@@ -9,6 +9,7 @@
 #include "media/CaptureTiming.h"
 #include "rtc/VideoPeer.h"
 #include "core/Protocol.h"
+#include "core/SessionLifecycle.h"
 
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
@@ -71,7 +72,7 @@ public:
     Session(Role role, const QString &directory, QObject *parent = nullptr, int refreshHourMs = 3'600'000);
     ~Session() override;
 
-    State state() const { return state_; }
+    State state() const { return static_cast<State>(lifecycle_.phase()); }
     QString status() const { return status_; }
     QString endpoint() const { return endpoint_; }
     QString listenPort() const { return listenPort_; }
@@ -95,7 +96,7 @@ public:
     Q_INVOKABLE void traceFirstSwap(qint64 clickToFirstSwapMs, bool gpuTexture) const;
     void setCaptureMethod(const QString &method);
     void enablePreview();
-    bool previewRequested() const { return state_ == Connected && previewRequested_; }
+    bool previewRequested() const { return state() == Connected && previewRequested_; }
     bool canSendPreview() const;
     bool canTakeCapture();
     void sendPreview(const QByteArray &jpeg);
@@ -199,7 +200,7 @@ private:
     bool checkCertificate() const;
 
     Role role_;
-    State state_ = Idle;
+    SessionLifecycle lifecycle_;
     bool ready_ = false;
     bool previewEnabled_ = false;
     bool previewAvailable_ = false;

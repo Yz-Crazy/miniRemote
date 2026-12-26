@@ -114,7 +114,7 @@ Session::Session(Role role, const QString &directory, QObject *parent, int refre
     connect(&passwordTimer_, &QTimer::timeout, this, [this] {
         if (refreshRemainingMs() == 0) {
             if (!renewPassword()) {
-                transition(state_, tr("无法自动刷新临时验证码，请检查设置目录权限。"));
+                transition(state(), tr("无法自动刷新临时验证码，请检查设置目录权限。"));
                 return;
             }
             emit changed();
@@ -219,7 +219,7 @@ QString Session::localId() const
 
 QString Session::peerId() const
 {
-    if (state_ != Waiting && state_ != Connected)
+    if (state() != Waiting && state() != Connected)
         return {};
     const auto &key = role_ == Host ? transcript_.viewerKey : transcript_.hostKey;
     return key.isEmpty() ? QString{} : QString::fromLatin1(fingerprint(key).toHex());
@@ -351,7 +351,7 @@ void Session::stopListening()
 
 void Session::refreshPassword()
 {
-    if (!ready_ || role_ != Host || state_ != Idle)
+    if (!ready_ || role_ != Host || state() != Idle)
         return;
     if (!renewPassword()) {
         transition(Idle, tr("无法刷新临时验证码。"));
@@ -363,7 +363,7 @@ void Session::refreshPassword()
 
 bool Session::setVerificationMode(VerificationMode mode)
 {
-    if (!ready_ || role_ != Host || state_ != Idle || mode < RandomOnly || mode > EitherCode)
+    if (!ready_ || role_ != Host || state() != Idle || mode < RandomOnly || mode > EitherCode)
         return false;
     if (verification_.mode == mode)
         return true;
@@ -383,7 +383,7 @@ bool Session::setVerificationMode(VerificationMode mode)
 
 bool Session::setRefreshPolicy(RefreshPolicy policy)
 {
-    if (!ready_ || role_ != Host || state_ != Idle ||
+    if (!ready_ || role_ != Host || state() != Idle ||
         (policy != EachSessionEnd && policy != RefreshOff && policy != Hourly &&
          policy != Every12Hours && policy != Every24Hours))
         return false;
@@ -402,7 +402,7 @@ bool Session::setRefreshPolicy(RefreshPolicy policy)
 
 bool Session::setCustomPassword(const QString &code)
 {
-    if (!ready_ || role_ != Host || state_ != Idle || !isCustomCode(code))
+    if (!ready_ || role_ != Host || state() != Idle || !isCustomCode(code))
         return false;
     auto settings = verification_;
     settings.customKey = verificationKey(deviceId_, code);
@@ -495,7 +495,7 @@ void Session::answerDiscovery()
         const auto datagram = discovery_.receiveDatagram(MaxDiscoveryBytes + 1);
         const auto source = datagram.senderAddress();
         const auto destination = datagram.destinationAddress();
-        if (state_ != Idle ||
+        if (state() != Idle ||
             datagram.data().size() > MaxDiscoveryBytes || datagram.senderPort() <= 0 ||
             parseIpv4Address(source.toString()).isNull() || source.isLoopback() != listenAddress_.isLoopback())
             continue;
@@ -562,7 +562,7 @@ void Session::acceptConnections()
 
 void Session::connectTo(const QString &deviceId, const QString &password)
 {
-    if (!ready_ || role_ != Viewer || state_ != Idle)
+    if (!ready_ || role_ != Viewer || state() != Idle)
         return;
     const auto id = deviceId.trimmed();
     if (siteMode() && !sitePeers_.contains(id)) {
@@ -719,13 +719,13 @@ void Session::attach(QWebSocket *socket)
 
 void Session::receive(const QString &text)
 {
-    if ((state_ == Verifying || state_ == Waiting) && phaseTimer_.remainingTime() <= 0) {
+    if ((state() == Verifying || state() == Waiting) && phaseTimer_.remainingTime() <= 0) {
         finish(tr("设备连接验证超时。"), "close");
         return;
     }
     const auto message = readMessage(text, video_ ? MaxVideoMessageBytes : MaxMessageBytes);
     const auto type = message.value("type").toString();
-    if (role_ == Viewer && state_ == Verifying && type == "hello") {
+    if (role_ == Viewer && state() == Verifying && type == "hello") {
         receiveHello(message);
         return;
     }
@@ -735,25 +735,25 @@ void Session::receive(const QString &text)
     }
     if (type == "close") {
         finish(tr("对端已结束会话。"));
-    } else if (role_ == Host && state_ == Verifying && type == "request") {
+    } else if (role_ == Host && state() == Verifying && type == "request") {
         receiveRequest(message);
-    } else if (role_ == Viewer && state_ == Waiting && type == "approve") {
+    } else if (role_ == Viewer && state() == Waiting && type == "approve") {
         receiveAuthorization(message);
-    } else if (role_ == Viewer && state_ == Waiting && type == "denied") {
+    } else if (role_ == Viewer && state() == Waiting && type == "denied") {
         finish(tr("被控端拒绝连接，请检查验证码后重试。"));
-    } else if (role_ == Viewer && state_ == Waiting && requestedDecoders_ && type == "codec_mismatch") {
+    } else if (role_ == Viewer && state() == Waiting && requestedDecoders_ && type == "codec_mismatch") {
         finish(tr("两端没有共同可用的视频编解码器。"));
-    } else if (state_ == Connected && type == "heartbeat" && !heartbeatDeadline_.hasExpired()) {
+    } else if (state() == Connected && type == "heartbeat" && !heartbeatDeadline_.hasExpired()) {
         refreshHeartbeat();
         if (role_ == Viewer && videoReady_) {
             videoKbps_ = message.value("video_kbps").toInt(-1);
             hostTiming_ = message.value("video_timing_v1").toObject();
         }
-    } else if (videoReady_ && state_ == Connected && !heartbeatDeadline_.hasExpired() &&
+    } else if (videoReady_ && state() == Connected && !heartbeatDeadline_.hasExpired() &&
                type == (role_ == Host ? "video_quality" : "video_quality_ack")) {
         if (!receiveQuality(message))
             finish(tr("画质协商失败。"), "close");
-    } else if (role_ == Viewer && state_ == Connected && videoProfile_.input && controlAllowed() &&
+    } else if (role_ == Viewer && state() == Connected && videoProfile_.input && controlAllowed() &&
                type == "input_revoked" && !heartbeatDeadline_.hasExpired()) {
         const auto signature = field(message, "signature", 1, MaxSignatureBytes);
         if (!Identity::verify(transcript_.hostKey, transcript_.bytes("input_revoked"), signature)) {
@@ -762,11 +762,11 @@ void Session::receive(const QString &text)
         }
         stopInput("control_revoked");
         emit changed();
-    } else if (video_ && state_ == Connected && !heartbeatDeadline_.hasExpired() &&
+    } else if (video_ && state() == Connected && !heartbeatDeadline_.hasExpired() &&
                type == (role_ == Viewer ? "offer" : "answer")) {
         if (!receiveVideoDescription(message))
             finish(tr("视频协商消息无效。"), "close");
-    } else if (!usesVideo() && role_ == Host && state_ == Connected && previewEnabled_ && !heartbeatDeadline_.hasExpired() &&
+    } else if (!usesVideo() && role_ == Host && state() == Connected && previewEnabled_ && !heartbeatDeadline_.hasExpired() &&
                type == "preview_start" && !previewRequested_) {
         previewRequested_ = true;
         emit changed();
@@ -810,7 +810,7 @@ void Session::sendPreview(const QByteArray &jpeg)
 
 void Session::receivePreview(const QByteArray &jpeg)
 {
-    if (usesVideo() || role_ != Viewer || state_ != Connected || !previewAvailable_ || heartbeatDeadline_.hasExpired()) {
+    if (usesVideo() || role_ != Viewer || state() != Connected || !previewAvailable_ || heartbeatDeadline_.hasExpired()) {
         finish(tr("收到与当前会话状态不符的画面。"));
         return;
     }
@@ -831,13 +831,13 @@ void Session::receivePreview(const QByteArray &jpeg)
 
 void Session::setCaptureMethod(const QString &method)
 {
-    if (role_ == Host && state_ == Idle && !listening())
+    if (role_ == Host && state() == Idle && !listening())
         captureMethod_ = method;
 }
 
 QVariantMap Session::sessionInfo() const
 {
-    if (role_ != Viewer || state_ != Connected || !socket_)
+    if (role_ != Viewer || state() != Connected || !socket_)
         return {};
     auto info = hostInfo_;
     info.insert("viewerIp", socket_->localAddress().toString());
@@ -918,7 +918,7 @@ void Session::traceFirstSwap(qint64 clickToFirstSwapMs, bool gpuTexture) const
 
 void Session::sampleStats()
 {
-    if (state_ != Connected || !socket_ || heartbeatDeadline_.hasExpired())
+    if (state() != Connected || !socket_ || heartbeatDeadline_.hasExpired())
         return;
     const auto elapsed = statsClock_.restart();
     if (elapsed <= 0)
@@ -990,13 +990,13 @@ void Session::sampleStats()
 
 void Session::setVideoFactory(VideoPeer::Factory factory)
 {
-    if (state_ == Idle && !listening())
+    if (state() == Idle && !listening())
         videoFactory_ = factory;
 }
 
 bool Session::setInputReceiver(InputReceiver receiver)
 {
-    if (role_ != Host || !ready_ || !usesVideo() || state_ != Idle || listening() || desktopMouse_)
+    if (role_ != Host || !ready_ || !usesVideo() || state() != Idle || listening() || desktopMouse_)
         return false;
     inputReceiver_ = std::move(receiver);
     return true;
@@ -1004,7 +1004,7 @@ bool Session::setInputReceiver(InputReceiver receiver)
 
 bool Session::setDesktopInput(DesktopMouse::Send mouse, DesktopKeyboard::Send keyboard)
 {
-    if (!mouse || !keyboard || role_ != Host || !ready_ || !usesVideo() || state_ != Idle || listening() ||
+    if (!mouse || !keyboard || role_ != Host || !ready_ || !usesVideo() || state() != Idle || listening() ||
         controlAllowed() || desktopMouse_ || inputReceiver_)
         return false;
     desktopMouse_.emplace(std::move(mouse));
@@ -1014,7 +1014,7 @@ bool Session::setDesktopInput(DesktopMouse::Send mouse, DesktopKeyboard::Send ke
 
 void Session::grantControl(bool keyboard)
 {
-    if (!ready_ || !controlSupported() || controlAllowed() || state_ != Idle || listening())
+    if (!ready_ || !controlSupported() || controlAllowed() || state() != Idle || listening())
         return;
     if (desktopInput() && (desktopMouse_->hasHeldButtons() || desktopKeyboard_->hasHeldKeys())) {
         transition(Idle, tr("上次未能释放键鼠，请检查本机按键状态并重启被控端。"));
@@ -1035,7 +1035,7 @@ void Session::setControlAllowed(bool allowed)
         return;
     }
     inputAuthorization_.revokeLocal();
-    const bool notifyPeer = videoProfile_.input && state_ == Connected;
+    const bool notifyPeer = videoProfile_.input && state() == Connected;
     if (!stopInput("control_revoked")) {
         finish(tr("键鼠释放失败，请在本机检查按键状态。"), "close");
         return;
@@ -1049,7 +1049,7 @@ void Session::setControlAllowed(bool allowed)
 
 bool Session::sendInput(const InputEvent &event)
 {
-    if (role_ != Viewer || state_ != Connected || !controlAllowed() || !videoProfile_.input || !videoReady_ ||
+    if (role_ != Viewer || state() != Connected || !controlAllowed() || !videoProfile_.input || !videoReady_ ||
         !video_ || heartbeatDeadline_.hasExpired())
         return false;
     if (event.isKey() && (!keyboardAllowed() || !DesktopKeyboard::supported(event.value)))
@@ -1101,7 +1101,7 @@ bool Session::stopInput(const char *trigger, QDeadlineTimer started)
 
 void Session::setAudioDriver(AudioDriver driver)
 {
-    if (state_ != Idle || listening())
+    if (state() != Idle || listening())
         return;
     audioDriver_ = std::move(driver);
     shareSystemAudio_ = false;
@@ -1110,7 +1110,7 @@ void Session::setAudioDriver(AudioDriver driver)
 
 void Session::setShareSystemAudio(bool enabled)
 {
-    if (role_ != Host || !ready_ || !audioSupported() || state_ != Idle || listening())
+    if (role_ != Host || !ready_ || !audioSupported() || state() != Idle || listening())
         return;
     shareSystemAudio_ = enabled;
     emit changed();
@@ -1137,7 +1137,7 @@ void Session::stopAudio()
 
 void Session::startVideo()
 {
-    if (!socket_ || state_ != Connected)
+    if (!socket_ || state() != Connected)
         return;
     video_ = videoFactory_.create(role_ == Host, socket_->localAddress(), socket_->peerAddress(),
                                   videoProfile_.audio, videoProfile_.input, videoProfile_.codec);
@@ -1170,7 +1170,7 @@ bool Session::receiveVideoDescription(const QJsonObject &message)
 
 bool Session::requestQuality(int index)
 {
-    if (role_ != Viewer || state_ != Connected || !videoReady_ || !hasPreviewFrame() ||
+    if (role_ != Viewer || state() != Connected || !videoReady_ || !hasPreviewFrame() ||
         !hostInfo_.value("qualitySupported").toBool() || heartbeatDeadline_.hasExpired() ||
         !qualityState_.canRequest(index))
         return false;
@@ -1221,7 +1221,7 @@ bool Session::receiveQuality(const QJsonObject &message)
 
 void Session::pollVideo()
 {
-    if (!video_ || state_ != Connected || heartbeatDeadline_.hasExpired())
+    if (!video_ || state() != Connected || heartbeatDeadline_.hasExpired())
         return;
     if (qualityState_.pendingTier() >= 0 && qualityDeadline_.hasExpired()) {
         finish(tr("画质协商超时。"), "close");
@@ -1288,7 +1288,7 @@ void Session::pollVideo()
 
 void Session::receiveMedia()
 {
-    if (!video_ || !videoReady_ || state_ != Connected || heartbeatDeadline_.hasExpired())
+    if (!video_ || !videoReady_ || state() != Connected || heartbeatDeadline_.hasExpired())
         return;
     if (role_ == Host && videoProfile_.input) {
         InputPacket packet;
@@ -1311,7 +1311,7 @@ void Session::receiveMedia()
                                     desktopKeyboard_->receive(*event);
                 if (!mouseOk || !keysOk) {
                     setControlAllowed(false);
-                    if (state_ == Connected)
+                    if (state() == Connected)
                         transition(Connected, tr("本机已停止键鼠控制，请检查本地操作或系统权限。画面仍在共享。"));
                     return;
                 }
@@ -1551,7 +1551,7 @@ void Session::receiveAuthorization(const QJsonObject &message)
 
 void Session::disconnectPeer()
 {
-    if (state_ != Idle)
+    if (state() != Idle)
         finish(tr("已结束会话。"), "close", "local_end");
 }
 
@@ -1575,7 +1575,8 @@ bool Session::send(const QJsonObject &message)
 
 void Session::transition(State state, const QString &status)
 {
-    state_ = state;
+    if (!lifecycle_.transition(static_cast<SessionLifecycle::Phase>(state)))
+        return;
     status_ = status;
     emit changed();
 }

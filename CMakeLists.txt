@@ -28,6 +28,7 @@ add_library(remote-core STATIC
     src/core/InputStream.h
     src/core/Protocol.cpp
     src/core/Protocol.h
+    src/core/SessionLifecycle.h
     src/core/VideoQuality.h
     src/core/VideoQualityState.h
     src/rtc/VideoCodec.h
