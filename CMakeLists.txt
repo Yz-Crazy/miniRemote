@@ -30,13 +30,18 @@ endif()
 find_package(OpenSSL 3.6.0 REQUIRED COMPONENTS Crypto)
 qt_standard_project_setup(REQUIRES 6.8)
 
-add_library(remote-core STATIC
+add_library(remote-api INTERFACE)
+target_include_directories(remote-api INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_sources(remote-api INTERFACE
     src/api/Connection.h
     src/api/InputEvent.h
     src/api/SessionState.h
     src/api/SessionStats.h
     src/api/VideoFrame.h
     src/api/VideoQuality.h
+)
+
+add_library(remote-core STATIC
     src/core/Identity.cpp
     src/core/Identity.h
     src/core/InputAuthorization.h
@@ -49,7 +54,7 @@ add_library(remote-core STATIC
     src/rtc/VideoCodec.h
 )
 target_include_directories(remote-core PUBLIC src third_party)
-target_link_libraries(remote-core PUBLIC Qt6::Core Qt6::Network OpenSSL::Crypto)
+target_link_libraries(remote-core PUBLIC remote-api Qt6::Core Qt6::Network OpenSSL::Crypto)
 
 if(MSVC)
     target_compile_options(remote-core PRIVATE /W4 /utf-8)
@@ -344,7 +349,7 @@ endif()
 
 if(BUILD_TESTING)
     add_executable(m15-api-types-tests tests/M15ApiTypesTest.cpp)
-    target_include_directories(m15-api-types-tests PRIVATE src)
+    target_link_libraries(m15-api-types-tests PRIVATE remote-api)
     add_test(NAME m15-api-types COMMAND m15-api-types-tests)
     set_tests_properties(m15-api-types PROPERTIES TIMEOUT 10)
 
