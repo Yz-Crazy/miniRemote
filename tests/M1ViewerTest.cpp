@@ -787,6 +787,9 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(request, "click"));
         QCOMPARE(viewer.state(), Session::Verifying);
         QTRY_COMPARE(viewer.state(), Session::Idle);
+        auto *connectionStatus = mainWindow->findChild<QQuickItem *>("connectionStatus");
+        QVERIFY(connectionStatus && connectionStatus->isVisible());
+        QTRY_VERIFY(connectionStatus->property("text").toString().contains("验证码错误"));
         QVERIFY(visibility.isEmpty());
         QVERIFY(presentation.sessionInfo().isEmpty());
         QVERIFY(presentation.liveStats().isEmpty());

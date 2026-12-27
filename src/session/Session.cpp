@@ -41,6 +41,13 @@ QString deviceIdFromFingerprint(const QByteArray &digest)
     return QString::number(100'000'000 + qFromBigEndian<quint64>(digest.constData()) % 900'000'000);
 }
 
+// Bind the diagnostic to this exact discovery query, separately from any session signature.
+QByteArray codeRejectionBytes(const QString &id, const QByteArray &nonce, const QByteArray &proof)
+{
+    return writeMessage({{"type", "code_rejected"}, {"device_id", id}, {"nonce", encode(nonce)},
+                         {"proof", encode(proof)}}).toUtf8();
+}
+
 bool isSiteAddress(const QHostAddress &address)
 {
     return address == QHostAddress::LocalHost ||
@@ -127,7 +134,9 @@ Session::Session(Role role, const QString &directory, QObject *parent, int refre
     phaseTimer_.setSingleShot(true);
     phaseTimer_.setTimerType(Qt::PreciseTimer);
     connect(&phaseTimer_, &QTimer::timeout, this, [this] {
-        if (!discoveryNonce_.isEmpty())
+        if (!discoveryNonce_.isEmpty() && codeRejected_)
+            finish(tr("验证码错误，请核对被控端当前启用的验证码后重试。"));
+        else if (!discoveryNonce_.isEmpty())
             finish(tr("未找到可连接的设备，请检查 ID、验证码和局域网。"));
         else
             finish(tr("设备连接验证超时。"), "close");
@@ -530,6 +539,7 @@ void Session::answerDiscovery()
         const auto proof = field(query, "proof", PinBytes, PinBytes);
         if (query.value("type") != "discover" || query.value("device_id") != deviceId_ || nonce.isEmpty() || proof.isEmpty())
             continue;
+        bool offered = false;
         for (const auto &key : activeVerificationKeys()) {
             if (!sameSecret(proof, discoveryProof(key, deviceId_, nonce)))
                 continue;
@@ -539,8 +549,21 @@ void Session::answerDiscovery()
                                             {"endpoint", endpoint_}, {"tls_pin", encode(pin)}, {"host_id", encode(hostId)},
                                             {"proof", encode(discoveryProof(key, deviceId_, nonce, endpoint_, pin, hostId))}});
             discovery_.writeDatagram(reply.toUtf8(), source, quint16(datagram.senderPort()));
+            offered = true;
             break;
         }
+        // Bound signing work on unauthenticated UDP. Valid offers are never throttled.
+        if (offered || !query.value("report_code_error").toBool() ||
+            (lastCodeRejection_.isValid() && lastCodeRejection_.elapsed() < DiscoveryRetryMs))
+            continue;
+        lastCodeRejection_.start();
+        const auto signature = identity_.sign(codeRejectionBytes(deviceId_, nonce, proof));
+        if (signature.isEmpty())
+            continue;
+        const auto rejection = writeMessage({{"type", "code_rejected"}, {"device_id", deviceId_},
+                                             {"nonce", encode(nonce)}, {"host_key", encode(identity_.publicKey)},
+                                             {"signature", encode(signature)}});
+        discovery_.writeDatagram(rejection.toUtf8(), source, quint16(datagram.senderPort()));
     }
 }
 
@@ -634,6 +657,7 @@ void Session::sendDiscovery()
     if (discoveryNonce_.isEmpty())
         return;
     const auto query = writeMessage({{"type", "discover"}, {"device_id", targetId_}, {"nonce", encode(discoveryNonce_)},
+                                     {"report_code_error", true},
                                      {"proof", encode(discoveryProof(viewerVerificationKey_, targetId_, discoveryNonce_))}}).toUtf8();
     for (const auto &target : discoveryTargets_)
         discovery_.writeDatagram(query, target, DiscoveryPort);
@@ -647,11 +671,27 @@ void Session::receiveDiscovery()
             (siteMode() && datagram.senderAddress() != sitePeers_.value(targetId_).address))
             continue;
         const auto offer = readMessage(QString::fromUtf8(datagram.data()));
+        if (offer.value("device_id") != targetId_ || field(offer, "nonce", NonceBytes, NonceBytes) != discoveryNonce_)
+            continue;
+        if (offer.value("type") == "code_rejected") {
+            if (codeRejected_)
+                continue;
+            const auto key = field(offer, "host_key", 1, MaxKeyBytes);
+            const auto signature = field(offer, "signature", 1, MaxSignatureBytes);
+            const auto digest = fingerprint(key);
+            if (key.isEmpty() || signature.isEmpty() || digest.size() != PinBytes ||
+                deviceIdFromFingerprint(digest) != targetId_ ||
+                (siteMode() && digest != sitePeers_.value(targetId_).fingerprint))
+                continue;
+            const auto proof = discoveryProof(viewerVerificationKey_, targetId_, discoveryNonce_);
+            // A valid offer must still take precedence over a diagnostic from another peer.
+            codeRejected_ = Identity::verify(key, codeRejectionBytes(targetId_, discoveryNonce_, proof), signature);
+            continue;
+        }
         const auto address = offer.value("endpoint").toString();
         const auto pin = field(offer, "tls_pin", PinBytes, PinBytes);
         const auto hostId = field(offer, "host_id", PinBytes, PinBytes);
-        if (offer.value("type") != "offer" || offer.value("device_id") != targetId_ ||
-            field(offer, "nonce", NonceBytes, NonceBytes) != discoveryNonce_ ||
+        if (offer.value("type") != "offer" ||
             !isIpv4Endpoint(address) || address.section(u':', 0, 0) != datagram.senderAddress().toString() ||
             pin.isEmpty() || hostId.isEmpty() ||
             !sameSecret(field(offer, "proof", PinBytes, PinBytes),
@@ -1681,6 +1721,7 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
         discovery_.close();
         discoveryNonce_.clear();
         discoveryTargets_.clear();
+        codeRejected_ = false;
         targetId_.clear();
         endpoint_.clear();
         viewerVerificationKey_.clear();

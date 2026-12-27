@@ -33,6 +33,7 @@ private slots:
     void siteDirectoryRequiresRegisteredPeers();
     void invalidSiteDirectoryDisablesConnection();
     void validPasswordConnectsAutomaticallyAndCannotBeReused();
+    void unrelatedCodeRejectionsDoNotChangeDiscoveryTimeout();
     void rotatingCodeRejectsAnInFlightProof();
     void verificationModeSelectsWhichCodesAreAccepted();
     void deviceIdAndVerificationSettingsSurviveRestart();
@@ -104,6 +105,7 @@ void PairingTest::previewOnlyRunsAfterAuthenticationAndClearsOnDisconnect()
     viewerApi.connectTo({host.deviceId().toStdString(), wrongPassword.toStdString()});
     QCOMPARE(viewerApi.snapshot().phase, SessionPhase::Verifying);
     QTRY_COMPARE_WITH_TIMEOUT(viewerApi.snapshot().phase, SessionPhase::Idle, 3000);
+    QVERIFY2(viewer.status().contains("验证码错误"), qPrintable(viewer.status()));
     QVERIFY(!viewerApi.videoFrame().isValid());
     QVERIFY(!viewerApi.snapshot().inputAllowed);
     QVERIFY(!viewerApi.sendInput({InputEvent::KeyDown, 65}));
@@ -314,6 +316,12 @@ void PairingTest::siteDirectoryRequiresRegisteredPeers()
     viewer.connectTo(id == "123456789" ? "987654321" : "123456789", password);
     QCOMPARE(viewer.state(), Session::Idle);
     QVERIFY(viewer.status().contains("未登记"));
+    auto wrong = password;
+    wrong[0] = wrong[0] == u'A' ? u'B' : u'A';
+    viewer.connectTo(id, wrong);
+    QTRY_COMPARE(viewer.state(), Session::Idle);
+    QVERIFY(viewer.status().contains("验证码错误"));
+    QVERIFY(viewer.endpoint().isEmpty());
     viewer.connectTo(id, password);
     QTRY_COMPARE(viewer.state(), Session::Connected);
     QCOMPARE(viewer.endpoint(), host.endpoint());
@@ -398,6 +406,7 @@ void PairingTest::validPasswordConnectsAutomaticallyAndCannotBeReused()
     const auto wrongId = id == "123456789" ? QString("987654321") : QString("123456789");
     viewer.connectTo(wrongId, original);
     QTRY_COMPARE_WITH_TIMEOUT(viewer.state(), Session::Idle, 3000);
+    QVERIFY(viewer.status().contains("未找到"));
     QVERIFY(viewer.endpoint().isEmpty());
     QCOMPARE(host.state(), Session::Idle);
 
@@ -406,6 +415,7 @@ void PairingTest::validPasswordConnectsAutomaticallyAndCannotBeReused()
     QVERIFY(!current.isEmpty() && current != original);
     viewer.connectTo(id, original);
     QTRY_COMPARE_WITH_TIMEOUT(viewer.state(), Session::Idle, 3000);
+    QVERIFY(viewer.status().contains("验证码错误"));
     QVERIFY(viewer.endpoint().isEmpty());
     QCOMPARE(host.state(), Session::Idle);
 
@@ -431,6 +441,45 @@ void PairingTest::validPasswordConnectsAutomaticallyAndCannotBeReused()
     QVERIFY(record.open(QIODevice::ReadOnly));
     QCOMPARE(record.readAll(), legacyRecord);
     QVERIFY(!QFile::exists(data.filePath("viewer/peer.json")));
+}
+
+void PairingTest::unrelatedCodeRejectionsDoNotChangeDiscoveryTimeout()
+{
+    QTemporaryDir data;
+    QVERIFY(data.isValid());
+    Session host(Session::Host, data.filePath("host"));
+    Session viewer(Session::Viewer, data.filePath("viewer"));
+    const auto identity = Identity::load(data.filePath("host/device-key.pem"));
+    QVERIFY(!identity.publicKey.isEmpty());
+    QUdpSocket discovery;
+    discovery.setProxy(QNetworkProxy::NoProxy);
+    QVERIFY(discovery.bind(QHostAddress::LocalHost, DiscoveryPort, QUdpSocket::DontShareAddress));
+    viewer.connectTo(host.deviceId(), host.temporaryPassword());
+    QTRY_VERIFY(discovery.hasPendingDatagrams());
+    const auto datagram = discovery.receiveDatagram();
+    const auto query = readMessage(QString::fromUtf8(datagram.data()));
+    QVERIFY(query.value("report_code_error").toBool());
+    QJsonObject rejection{{"type", "code_rejected"}, {"device_id", host.deviceId()}, {"nonce", query.value("nonce")}};
+    const auto sendRejection = [&](QJsonObject signedFields) {
+        const auto signature = identity.sign(writeMessage(signedFields).toUtf8());
+        QVERIFY(!signature.isEmpty());
+        auto reply = rejection;
+        reply.insert("host_key", encode(identity.publicKey));
+        reply.insert("signature", encode(signature));
+        const auto bytes = writeMessage(reply).toUtf8();
+        QCOMPARE(discovery.writeDatagram(bytes, datagram.senderAddress(), quint16(datagram.senderPort())), bytes.size());
+    };
+    auto stale = rejection;
+    stale.insert("nonce", encode(randomBytes(NonceBytes)));
+    stale.insert("proof", query.value("proof"));
+    sendRejection(stale);
+    auto unrelated = rejection;
+    unrelated.insert("proof", encode(randomBytes(PinBytes)));
+    sendRejection(unrelated);
+    QTRY_COMPARE_WITH_TIMEOUT(viewer.state(), Session::Idle, 3000);
+    QVERIFY(viewer.status().contains("未找到"));
+    QVERIFY(viewer.endpoint().isEmpty());
+    QVERIFY(!viewer.controlAllowed() && !viewer.hasPreviewFrame());
 }
 
 void PairingTest::mismatchedDiscoveryAndIdentityAreRejected_data()
@@ -633,6 +682,7 @@ void PairingTest::verificationModeSelectsWhichCodesAreAccepted()
         viewer.connectTo(host.deviceId(), code);
         QCOMPARE(viewer.state(), Session::Verifying);
         QTRY_COMPARE_WITH_TIMEOUT(viewer.state(), Session::Idle, 3000);
+        QVERIFY2(viewer.status().contains(host.listening() ? "验证码错误" : "未找到"), qPrintable(viewer.status()));
         QVERIFY(viewer.endpoint().isEmpty());
         QCOMPARE(host.state(), Session::Idle);
     };

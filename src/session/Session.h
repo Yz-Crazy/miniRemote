@@ -253,6 +253,8 @@ private:
     QString targetId_;
     QHash<QString, SitePeer> sitePeers_;
     QByteArray discoveryNonce_;
+    bool codeRejected_ = false;
+    QElapsedTimer lastCodeRejection_;
     QList<QHostAddress> discoveryTargets_;
     QHostAddress listenAddress_;
     QHostAddress listenBroadcast_;

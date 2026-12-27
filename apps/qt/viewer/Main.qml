@@ -145,6 +145,7 @@ ApplicationWindow {
                         onClicked: sessionWindow.bringToFront()
                     }
                     Label {
+                        objectName: "connectionStatus"
                         Layout.fillWidth: true
                         text: window.presentation.status
                         color: window.presentation.state === Session.Connected ? Theme.accent : Theme.muted
