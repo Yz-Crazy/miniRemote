@@ -1,4 +1,5 @@
 #include "DxgiPreview.h"
+#include "VideoAdapters.h"
 
 namespace remote {
 using Microsoft::WRL::ComPtr;
@@ -24,22 +25,6 @@ void DxgiPreview::hide()
 
 bool DxgiPreview::open(HWND parent)
 {
-    // Match the CUDA decoder on hybrid laptops even when Qt uses the integrated GPU.
-    ComPtr<IDXGIFactory2> factory;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
-        return false;
-    for (UINT i = 0; ; ++i) {
-        ComPtr<IDXGIAdapter1> adapter;
-        DXGI_ADAPTER_DESC1 desc{};
-        if (FAILED(factory->EnumAdapters1(i, &adapter)) || FAILED(adapter->GetDesc1(&desc)))
-            return false;
-        if (desc.VendorId != 0x10de || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
-            continue;
-        if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
-                                     D3D11_SDK_VERSION, &device_, nullptr, &context_)))
-            return false;
-        break;
-    }
     child_ = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, L"STATIC", L"miniRemote.DXGI",
                             WS_CHILD | WS_DISABLED | WS_CLIPSIBLINGS, 0, 0, 1, 1, parent,
                             nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -135,7 +120,24 @@ bool DxgiPreview::copyTexture(const VideoFrame &frame, ID3D11Texture2D *buffer)
 
 bool DxgiPreview::prepare(const VideoFrame &frame)
 {
-    if (!frame.isValid() || !frame.getNativeResource || !prepareBuffers(frame.width, frame.height))
+    if (!frame.isValid() || !frame.getNativeResource || !child_)
+        return false;
+    if (!device_) {
+        // Bind the swap chain to the adapter accepted by the actual decoder.
+        const auto monitor = MonitorFromWindow(GetParent(child_), MONITOR_DEFAULTTOPRIMARY);
+        for (const auto &adapter : videoAdapters(monitor)) {
+            ComPtr<ID3D11Device> device;
+            ComPtr<ID3D11DeviceContext> context;
+            if (FAILED(D3D11CreateDevice(adapter.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+                                         D3D11_SDK_VERSION, &device, nullptr, &context)) ||
+                !frame.getNativeResource(frame.context, device.Get()))
+                continue;
+            device_ = std::move(device);
+            context_ = std::move(context);
+            break;
+        }
+    }
+    if (!device_ || !prepareBuffers(frame.width, frame.height))
         return false;
     if (!frameLatencyHandle_)
         frameLatencyHandle_ = latencyChain_->GetFrameLatencyWaitableObject();
@@ -149,7 +151,7 @@ HANDLE DxgiPreview::frameLatencyWaitableObject() const
 
 DxgiPreview::Result DxgiPreview::present(const VideoFrame &frame)
 {
-    if (!frame.isValid() || !frame.getNativeResource || !prepareBuffers(frame.width, frame.height))
+    if (!device_ || !frame.isValid() || !frame.getNativeResource || !prepareBuffers(frame.width, frame.height))
         return Result::Failed;
     ComPtr<ID3D11Texture2D> buffer;
     if (FAILED(chain_->GetBuffer(0, IID_PPV_ARGS(&buffer))) || !copyTexture(frame, buffer.Get()))

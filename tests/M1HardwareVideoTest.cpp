@@ -5,6 +5,7 @@
 #include <VideoToolbox/VideoToolbox.h>
 #elif defined(_WIN32)
 #include "windows/media/D3D11DesktopPool.h"
+#include "windows/media/DxvaProbe.h"
 #include <d3d11.h>
 #include <array>
 #include <vector>
@@ -19,22 +20,46 @@
 namespace {
 
 #ifdef _WIN32
-bool openNvidiaDevice(Microsoft::WRL::ComPtr<ID3D11Device> &device)
+int probeVideoAdapters()
 {
     using Microsoft::WRL::ComPtr;
-    ComPtr<IDXGIFactory1> factory;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
-        return false;
-    ComPtr<IDXGIAdapter1> adapter;
-    for (UINT i = 0; ; ++i) {
-        DXGI_ADAPTER_DESC1 desc{};
-        if (FAILED(factory->EnumAdapters1(i, adapter.ReleaseAndGetAddressOf())) || FAILED(adapter->GetDesc1(&desc)))
-            return false;
-        if (desc.VendorId == 0x10de && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
-            break;
+    const auto adapters = remote::videoAdapters();
+    bool opened = false;
+    for (size_t rank = 0; rank < adapters.size(); ++rank) {
+        const auto &item = adapters[rank];
+        const auto name = QStringLiteral("adapter %1: %2").arg(rank).arg(QString::fromWCharArray(item.desc.Description));
+        ComPtr<ID3D11Device> device;
+        ComPtr<ID3D11VideoDevice> video;
+        auto status = D3D11CreateDevice(item.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                                        D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+                                        &device, nullptr, nullptr);
+        if (SUCCEEDED(status))
+            status = device.As(&video);
+        if (FAILED(status)) {
+            qInfo() << name << "D3D11 video device failed" << Qt::hex << UINT(status);
+            continue;
+        }
+        for (auto size : {remote::VideoQualities[0].limit, remote::VideoQualities[2].limit}) {
+            const auto avc = remote::probeDxvaDecoder(*video.Get(), D3D11_DECODER_PROFILE_H264_VLD_NOFGT, size);
+            const auto hevc = remote::probeDxvaDecoder(*video.Get(), D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, size);
+            qInfo() << name << QSize(size.width, size.height) << "DXVA NV12 decoder creation HRESULT"
+                    << "H.265" << Qt::hex << UINT(hevc) << "H.264" << UINT(avc);
+            opened |= SUCCEEDED(hevc) || SUCCEEDED(avc);
+        }
     }
-    return SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                                       nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr));
+    return opened ? 0 : 77;
+}
+
+bool openNvidiaDevice(Microsoft::WRL::ComPtr<ID3D11Device> &device)
+{
+    for (const auto &item : remote::videoAdapters()) {
+        if (item.desc.VendorId == 0x10de &&
+            SUCCEEDED(D3D11CreateDevice(item.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                                        D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+                                        &device, nullptr, nullptr)))
+            return true;
+    }
+    return false;
 }
 
 bool saveKey(void *context, const uint8_t *data, size_t size, bool key);
@@ -93,13 +118,28 @@ bool checkD3D11(const RemoteSurface &surface)
 {
     using Microsoft::WRL::ComPtr;
     ComPtr<ID3D11Device> device;
-    if (!surface.texture || !openNvidiaDevice(device))
+    if (!surface.texture)
+        return false;
+    ID3D11Texture2D *texture = nullptr;
+    auto adapters = remote::videoAdapters();
+    // Try other vendors first. Rejection must leave this frame usable on its owning GPU.
+    std::stable_partition(adapters.begin(), adapters.end(), [](const auto &a) { return a.desc.VendorId != 0x10de; });
+    for (const auto &item : adapters) {
+        device.Reset();
+        if (FAILED(D3D11CreateDevice(item.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+                                     D3D11_SDK_VERSION, &device, nullptr, nullptr)))
+            continue;
+        texture = static_cast<ID3D11Texture2D *>(surface.texture(surface.handle, device.Get()));
+        qInfo() << "NVDEC texture adapter" << QString::fromWCharArray(item.desc.Description) << bool(texture);
+        if (texture && item.desc.VendorId != 0x10de)
+            return false;
+        if (texture)
+            break;
+    }
+    if (!texture)
         return false;
     ComPtr<ID3D11DeviceContext> context;
     device->GetImmediateContext(&context);
-    auto *texture = static_cast<ID3D11Texture2D *>(surface.texture(surface.handle, device.Get()));
-    if (!texture)
-        return false;
     D3D11_TEXTURE2D_DESC desc{};
     texture->GetDesc(&desc);
     if (desc.Width != UINT(surface.width) || desc.Height != UINT(surface.height) ||
@@ -155,9 +195,16 @@ bool saveKey(void *context, const uint8_t *data, size_t size, bool key)
 
 int main(int argc, char **argv)
 {
+#ifdef _WIN32
+    if (argc == 2 && std::strcmp(argv[1], "--probe-dxva") == 0)
+        return probeVideoAdapters();
+#endif
     if (argc == 2 && std::strcmp(argv[1], "--help") == 0) {
         qInfo("Run without arguments to check hardware H.264. Exit 77 if no decoder is available. "
               "Use --require-encoder to require both hardware encoding and decoding.");
+#ifdef _WIN32
+        qInfo("Use --probe-dxva to check H.265/H.264 decoder creation on each Windows adapter.");
+#endif
         return 0;
     }
     const bool requireEncoder = argc == 2 && std::strcmp(argv[1], "--require-encoder") == 0;

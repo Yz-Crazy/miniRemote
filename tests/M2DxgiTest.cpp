@@ -315,14 +315,27 @@ private:
         if (!window || !ClientToScreen(window, &point))
             return false;
         const auto top = GetAncestor(window, GA_ROOT);
-        if (GetAncestor(WindowFromPoint(point), GA_ROOT) != top)
+        // A covered test window and a wrong decoded pixel require different fixes.
+        static bool reportedOcclusion = false;
+        static bool reportedPixel = false;
+        if (GetAncestor(WindowFromPoint(point), GA_ROOT) != top) {
+            if (!reportedOcclusion) {
+                qWarning() << "DXGI sample outside visible test window" << point.x << point.y;
+                reportedOcclusion = true;
+            }
             return false;
+        }
         const auto dc = GetDC(nullptr);
         if (!dc)
             return false;
         const auto color = GetPixel(dc, point.x, point.y);
         ReleaseDC(nullptr, dc);
-        return GetRValue(color) > 200 && GetGValue(color) < 50 && GetBValue(color) < 50;
+        const bool red = GetRValue(color) > 200 && GetGValue(color) < 50 && GetBValue(color) < 50;
+        if (!red && !reportedPixel) {
+            qWarning() << "DXGI sample unexpected COLORREF" << Qt::hex << color;
+            reportedPixel = true;
+        }
+        return red;
     }
 };
 

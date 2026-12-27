@@ -4,6 +4,7 @@
 #include "core/Protocol.h"
 #include "core/SessionLifecycle.h"
 #include "core/VideoQualityState.h"
+#include "rtc/VideoRoute.h"
 
 #include <QTemporaryDir>
 #include <QtTest>
@@ -14,6 +15,76 @@ class CoreProtocolTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void currentAdaptersBeforeOtherHevcDevices()
+    {
+        using B = VideoBackend;
+        using P = StreamProfile;
+        const VideoOption encoders[]{{B::Nvenc, 1, P::HevcMain, 120, 7},
+                                     {B::Qsv, 0, P::AvcHigh, 42, 7},
+                                     {B::Nvenc, 1, P::AvcHigh, 42, 7}};
+        const VideoOption decoders[]{{B::Dxva, 1, P::HevcMain, 120, 7},
+                                     {B::Amf, 0, P::HevcMain, 120, 7},
+                                     {B::Amf, 0, P::AvcHigh, 42, 7},
+                                     {B::OneVpl, 1, P::AvcHigh, 42, 7}};
+        const auto routes = videoRoutes(encoders, decoders, 2);
+        const std::vector<VideoRoute> expected{
+            {encoders[1], decoders[2], 2}, {encoders[1], decoders[3], 2},
+            {encoders[0], decoders[1], 2}, {encoders[2], decoders[2], 2},
+            {encoders[0], decoders[0], 2}, {encoders[2], decoders[3], 2}};
+        QVERIFY(routes == expected);
+    }
+
+    void vendorThenDxvaBeforeAvcUnlessGameRequested()
+    {
+        using B = VideoBackend;
+        using P = StreamProfile;
+        const VideoOption encoders[]{{B::Nvenc, 0, P::AvcHigh, 51, 15}, {B::Nvenc, 0, P::HevcMain, 120, 7}};
+        const VideoOption decoders[]{{B::Dxva, 0, P::HevcMain, 150, 15}, {B::Amf, 0, P::HevcMain, 120, 7},
+                                     {B::Amf, 0, P::AvcHigh, 51, 15}};
+        const auto routes = videoRoutes(encoders, decoders, GameTier);
+        QCOMPARE(routes.size(), 3u);
+        QCOMPARE(routes[0].decoder.backend, B::Amf);
+        QCOMPARE(routes[0].tier, 2);
+        QCOMPARE(routes[1].decoder.backend, B::Dxva);
+        QCOMPARE(routes[2].tier, GameTier);
+        const auto game = videoRoutes(encoders, decoders, GameTier, true);
+        QVERIFY(!game.empty() && game.front() == routes[2]);
+        const auto limited = videoRoutes(encoders, decoders, 1);
+        QVERIFY(!limited.empty() && limited.front().tier == 1);
+    }
+
+    void softwareFallbackPreservesWorkingHardware()
+    {
+        using B = VideoBackend;
+        using P = StreamProfile;
+        const VideoOption encoders[]{{B::OpenH264, -1, P::AvcConstrainedBaseline, 31, 1},
+                                     {B::Amf, 2, P::AvcConstrainedBaseline, 31, 1}};
+        const VideoOption decoders[]{{B::FFmpeg, -1, P::AvcConstrainedBaseline, 42, 7},
+                                     {B::OneVpl, 1, P::AvcConstrainedBaseline, 42, 7}};
+        const std::vector<VideoRoute> expected{
+            {encoders[1], decoders[1], 0}, {encoders[1], decoders[0], 0},
+            {encoders[0], decoders[1], 0}, {encoders[0], decoders[0], 0}};
+        QVERIFY(videoRoutes(encoders, decoders, 2) == expected);
+        const VideoOption repeated[]{encoders[0], encoders[1], encoders[0]};
+        QVERIFY(videoRoutes(repeated, decoders, 2) == expected);
+    }
+
+    void rejectIncompatibleOrUnusableRoutes()
+    {
+        using B = VideoBackend;
+        using P = StreamProfile;
+        const VideoOption encoders[]{{B::Nvenc, 0, P::AvcHigh, 51, 15}, {B::Nvenc, 0, P::HevcMain, 120, 7},
+                                     {B::Dxva, 0, P::AvcHigh, 42, 7}, {B::Nvenc, 0, P::AvcHigh, 42, 0},
+                                     {B::OpenH264, -1, P::AvcConstrainedBaseline, 31, 1}};
+        const VideoOption decoders[]{{B::FFmpeg, -1, P::HevcMain, 120, 7}, {B::Nvdec, 0, P::AvcHigh, 42, 7},
+                                     {B::Nvenc, 0, P::AvcHigh, 51, 15}, {B::Dxva, 0, P::HevcMain, 120, 16}};
+        QVERIFY(videoRoutes(encoders, decoders, 2).empty());
+        QVERIFY(videoRoutes({}, decoders, 2).empty());
+        QVERIFY(videoRoutes(encoders, {}, 2).empty());
+        QVERIFY(videoRoutes(encoders, decoders, -1).empty());
+        QVERIFY(videoRoutes(encoders, decoders, GameTier + 1).empty());
+    }
+
     void messageRoundTripAndBounds()
     {
         const auto encoded = writeMessage({{"type", "hello"}, {"payload", "ok"}});

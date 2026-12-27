@@ -3,6 +3,7 @@
 #ifdef _WIN32
 #include "D3D11Nv12.h"
 #include "Nv12Rgba.h"
+#include "VideoAdapters.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #define FFNV_LOAD_FUNC(path) LoadLibraryExA(path, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)
@@ -33,6 +34,7 @@ constexpr unsigned DecodeSurfaces = 20;
 struct Cuda {
     CudaFunctions *api = nullptr;
     CUcontext context = nullptr;
+    LUID adapterId{};
 
     ~Cuda()
     {
@@ -41,12 +43,14 @@ struct Cuda {
         cuda_free_functions(&api);
     }
 
-    bool open()
+    bool open(const VideoAdapter &adapter)
     {
+        adapterId = adapter.desc.AdapterLuid;
         CUdevice device{};
         CUcontext popped = nullptr;
         return !cuda_load_functions(&api, nullptr) && api->cuInit(0) == CUDA_SUCCESS &&
-               api->cuDeviceGet(&device, 0) == CUDA_SUCCESS && api->cuCtxCreate(&context, 0, device) == CUDA_SUCCESS &&
+               api->cuD3D11GetDevice(&device, adapter.adapter.Get()) == CUDA_SUCCESS &&
+               api->cuCtxCreate(&context, 0, device) == CUDA_SUCCESS &&
                api->cuCtxPopCurrent(&popped) == CUDA_SUCCESS;
     }
 };
@@ -83,7 +87,7 @@ public:
         nvenc_free_functions(&library_);
     }
 
-    bool open(int width, int height, int fps, uint32_t bitrate, void *texture = nullptr)
+    bool open(int width, int height, int fps, uint32_t bitrate, void *texture, const VideoAdapter *adapter)
     {
         if (!validH264Size(width, height) || fps < 1 || fps > 120 || !bitrate ||
             nvenc_load_functions(&library_, nullptr))
@@ -101,7 +105,7 @@ public:
         } else
 #endif
         {
-            if (!cuda_.open())
+            if (!adapter || !cuda_.open(*adapter))
                 return false;
             open.deviceType = NV_ENC_DEVICE_TYPE_CUDA;
             open.device = cuda_.context;
@@ -373,9 +377,19 @@ struct Surface {
             image->GetDevice(&owner);
             if (owner.Get() != device)
                 return nullptr;
-        } else if (!initialize(device)) {
-            unavailable = true;
-            return nullptr;
+        } else {
+            // The viewer can try multiple D3D devices on its first frame. A
+            // different adapter must not poison this surface for the right one.
+            Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
+            Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+            DXGI_ADAPTER_DESC desc{};
+            if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter)) ||
+                FAILED(adapter->GetDesc(&desc)) || !sameAdapter(desc.AdapterLuid, cuda->adapterId))
+                return nullptr;
+            if (!initialize(device)) {
+                unavailable = true;
+                return nullptr;
+            }
         }
         auto *api = cuda->api;
         // Mapping waits for prior D3D use. Unmapping orders Qt sampling after
@@ -415,9 +429,9 @@ public:
         cuvid_free_functions(&api_);
     }
 
-    bool open()
+    bool open(const VideoAdapter &adapter)
     {
-        if (!cuda_->open() || cuvid_load_functions(&api_, nullptr) || !api_->cuvidGetDecoderCaps)
+        if (!cuda_->open(adapter) || cuvid_load_functions(&api_, nullptr) || !api_->cuvidGetDecoderCaps)
             return false;
         CurrentContext current(*cuda_);
         CUVIDDECODECAPS caps{};
@@ -592,16 +606,28 @@ const RemoteH264 &hardwareVideo()
 #endif
     static const RemoteH264 api{
         [](int width, int height, int fps, uint32_t bitrate) -> void * {
-            auto encoder = std::make_unique<Encoder>();
-            return encoder->open(width, height, fps, bitrate) ? encoder.release() : nullptr;
+            for (const auto &adapter : videoAdapters()) {
+                if (adapter.desc.VendorId != 0x10de)
+                    continue;
+                auto encoder = std::make_unique<Encoder>();
+                if (encoder->open(width, height, fps, bitrate, nullptr, &adapter))
+                    return encoder.release();
+            }
+            return nullptr;
         },
         [](void *encoder) { delete static_cast<Encoder *>(encoder); },
         [](void *encoder, int fps, uint32_t bitrate, bool key, void *context, FillNv12 fill, WriteH264 write) {
             return encoder && static_cast<Encoder *>(encoder)->encode(fps, bitrate, key, context, fill, write);
         },
         []() -> void * {
-            auto decoder = std::make_unique<Decoder>();
-            return decoder->open() ? decoder.release() : nullptr;
+            for (const auto &adapter : videoAdapters()) {
+                if (adapter.desc.VendorId != 0x10de)
+                    continue;
+                auto decoder = std::make_unique<Decoder>();
+                if (decoder->open(adapter))
+                    return decoder.release();
+            }
+            return nullptr;
         },
         [](void *decoder) { delete static_cast<Decoder *>(decoder); },
         [](void *decoder, const uint8_t *data, size_t size, RemoteSurface *output) {
@@ -610,7 +636,7 @@ const RemoteH264 &hardwareVideo()
 #ifdef _WIN32
         [](void *texture, int width, int height, int fps, uint32_t bitrate) -> void * {
             auto encoder = std::make_unique<Encoder>();
-            return texture && encoder->open(width, height, fps, bitrate, texture) ? encoder.release() : nullptr;
+            return texture && encoder->open(width, height, fps, bitrate, texture, nullptr) ? encoder.release() : nullptr;
         },
         [](void *encoder, void *texture, int fps, uint32_t bitrate, bool key, void *context, WriteH264 write) {
             return encoder && texture &&

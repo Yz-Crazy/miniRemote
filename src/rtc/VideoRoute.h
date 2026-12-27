@@ -1,0 +1,92 @@
+#pragma once
+
+#include "api/VideoQuality.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <span>
+#include <tuple>
+#include <vector>
+
+namespace remote {
+
+// One entry per tested bitstream configuration. The adapter number is a local
+// preference rank, never a DXGI index or a persistent hardware identifier.
+enum class VideoBackend { Nvenc, Nvdec, Amf, Qsv, OneVpl, Dxva, OpenH264, FFmpeg };
+enum class StreamProfile { HevcMain, AvcHigh, AvcConstrainedBaseline };
+
+struct VideoOption {
+    VideoBackend backend;
+    int adapter;
+    StreamProfile profile;
+    int level;
+    unsigned tiers;
+
+    bool software() const { return backend == VideoBackend::OpenH264 || backend == VideoBackend::FFmpeg; }
+
+    bool valid(bool sending) const
+    {
+        if (level <= 0 || !(tiers & 1u) || tiers >> VideoQualities.size())
+            return false;
+        if (profile != StreamProfile::HevcMain && profile != StreamProfile::AvcHigh &&
+            profile != StreamProfile::AvcConstrainedBaseline)
+            return false;
+        if (software())
+            return adapter == -1 && profile != StreamProfile::HevcMain &&
+                   backend == (sending ? VideoBackend::OpenH264 : VideoBackend::FFmpeg);
+        if (adapter < 0)
+            return false;
+        if (sending)
+            return backend == VideoBackend::Nvenc || backend == VideoBackend::Amf || backend == VideoBackend::Qsv;
+        return backend == VideoBackend::Nvdec || backend == VideoBackend::Amf ||
+               backend == VideoBackend::OneVpl || backend == VideoBackend::Dxva;
+    }
+
+    bool operator==(const VideoOption &) const = default;
+};
+
+struct VideoRoute {
+    VideoOption encoder;
+    VideoOption decoder;
+    int tier;
+
+    bool operator==(const VideoRoute &) const = default;
+};
+
+// Fixed 8-bit SDR, HEVC Main tier or AVC packetization mode 1. Encoders
+// specify their output level, decoders specify the maximum accepted level.
+inline std::vector<VideoRoute> videoRoutes(std::span<const VideoOption> encoders,
+                                           std::span<const VideoOption> decoders,
+                                           int ceiling, bool requestGame = false)
+{
+    std::vector<VideoRoute> routes;
+    if (ceiling < 0 || ceiling > GameTier)
+        return routes;
+    for (const auto &encoder : encoders) {
+        if (!encoder.valid(true))
+            continue;
+        for (const auto &decoder : decoders) {
+            if (!decoder.valid(false) || encoder.profile != decoder.profile || encoder.level > decoder.level)
+                continue;
+            const auto common = encoder.tiers & decoder.tiers;
+            int tier = ceiling;
+            while (!(common & (1u << tier)))
+                --tier; // Both endpoints must include the weak-network tier.
+            routes.push_back({encoder, decoder, tier});
+        }
+    }
+    const auto rank = [requestGame](const VideoRoute &route) {
+        const auto &[encoder, decoder, tier] = route;
+        const int mode = 2 * int(encoder.software()) + int(decoder.software());
+        return std::tuple{mode, requestGame && tier != GameTier,
+                          std::int64_t(encoder.adapter) + decoder.adapter, encoder.adapter,
+                          encoder.profile != StreamProfile::HevcMain, -tier, decoder.backend == VideoBackend::Dxva,
+                          encoder.profile, encoder.level, decoder.level, encoder.backend, decoder.backend,
+                          encoder.tiers, decoder.tiers};
+    };
+    std::sort(routes.begin(), routes.end(), [&](const auto &a, const auto &b) { return rank(a) < rank(b); });
+    routes.erase(std::unique(routes.begin(), routes.end()), routes.end());
+    return routes;
+}
+
+} // namespace remote
