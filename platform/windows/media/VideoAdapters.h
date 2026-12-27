@@ -9,9 +9,13 @@
 
 namespace remote {
 
+// Mark the source on the texture without extending the RTC DLL's frame ABI.
+inline constexpr GUID OneVplTextureId{0x4855d2ad, 0x62c4, 0x486f, {0xb4, 0x5c, 0x97, 0x72, 0xb2, 0x68, 0xa6, 0xee}};
+
 struct VideoAdapter {
     Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
     DXGI_ADAPTER_DESC1 desc{};
+    UINT dxgiIndex = 0;
 };
 
 inline bool sameAdapter(LUID a, LUID b)
@@ -38,6 +42,7 @@ inline std::vector<VideoAdapter> videoAdapters(HMONITOR preferred = nullptr)
             }))
             continue;
 
+        item.dxgiIndex = index;
         bool ownsDisplay = false;
         for (UINT n = 0; ; ++n) {
             ComPtr<IDXGIOutput> output;

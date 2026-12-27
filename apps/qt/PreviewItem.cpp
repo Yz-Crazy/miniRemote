@@ -46,7 +46,7 @@ QString PreviewItem::decoderName() const
 {
 #ifdef MINIREMOTE_NATIVE_DXGI
     if (dxgiActive_ && dxgi_)
-        return dxgi_->usesDxva() ? QStringLiteral("DXVA") : QStringLiteral("NVDEC");
+        return dxgi_->decoderName();
 #endif
     return {};
 }

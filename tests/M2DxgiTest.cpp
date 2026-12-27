@@ -3,6 +3,9 @@
 #include "media/PreviewSource.h"
 #include "media/HardwareVideo.h"
 #include "windows/media/DxvaVideo.h"
+#ifdef MINIREMOTE_HAS_VPL
+#include "windows/media/IntelVideo.h"
+#endif
 #include "M1H264Sample.h"
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
@@ -109,7 +112,8 @@ private slots:
     void nativeSessionWindow()
     {
         QFETCH(bool, baseOnly);
-        if (!supportsHardwareVideo(true) || !nativeVideoFactory.capabilities(false).testFlag(VideoCodec::H264Hardware))
+        if (!nativeVideoFactory.capabilities(true).testFlag(VideoCodec::H264Hardware) ||
+            !nativeVideoFactory.capabilities(false).testFlag(VideoCodec::H264Hardware))
             QSKIP("requires hardware H.264 encoding and decoding");
         QTemporaryDir data;
         QVERIFY(data.isValid());
@@ -241,17 +245,24 @@ private slots:
 
     void dxgiPreview_data()
     {
-        QTest::addColumn<bool>("dxva");
-        QTest::newRow("nvdec") << false;
-        QTest::newRow("dxva") << true;
+        QTest::addColumn<QString>("backend");
+        QTest::newRow("nvdec") << QStringLiteral("NVDEC");
+        QTest::newRow("dxva") << QStringLiteral("DXVA");
+#ifdef MINIREMOTE_HAS_VPL
+        QTest::newRow("onevpl") << QStringLiteral("oneVPL");
+#endif
     }
 
     void dxgiPreview()
     {
         if (QGuiApplication::platformName() != "windows")
             QSKIP("requires the Windows DXGI preview test environment");
-        QFETCH(bool, dxva);
-        const auto &api = dxva ? dxvaVideo() : hardwareVideo();
+        QFETCH(QString, backend);
+        const auto &api =
+#ifdef MINIREMOTE_HAS_VPL
+            backend == "oneVPL" ? intelVideo() :
+#endif
+            backend == "DXVA" ? dxvaVideo() : hardwareVideo();
         std::unique_ptr<void, void (*)(void *)> decoder(api.openDecoder(), api.closeDecoder);
         if (!decoder)
             QSKIP("requested hardware decoder unavailable");
@@ -281,7 +292,7 @@ private slots:
         preview.setFrame(decode());
         QTRY_VERIFY(preview.dxgiActive());
         QVERIFY(preview.gpuTexture() && preview.clickToFirstSwapMs() >= 0);
-        QCOMPARE(preview.decoderName(), dxva ? QStringLiteral("DXVA") : QStringLiteral("NVDEC"));
+        QCOMPARE(preview.decoderName(), backend);
         QVERIFY(child() && IsWindowVisible(child()) && !IsWindowEnabled(child()));
         auto rect = [&] {
             RECT bounds{};

@@ -7,6 +7,9 @@
 #include "windows/media/D3D11DesktopPool.h"
 #include "windows/media/DxvaProbe.h"
 #include "windows/media/DxvaVideo.h"
+#ifdef MINIREMOTE_HAS_VPL
+#include "windows/media/IntelVideo.h"
+#endif
 #include <d3d11.h>
 #include <array>
 #include <vector>
@@ -228,10 +231,74 @@ bool saveKey(void *context, const uint8_t *data, size_t size, bool key)
 }
 
 #ifdef _WIN32
-int decodeDxva()
+#ifdef MINIREMOTE_HAS_VPL
+bool checkIntelEncoder(const remote::VideoAdapter &item, void *decoder)
 {
     using Handle = std::unique_ptr<void, void (*)(void *)>;
-    const auto &api = remote::dxvaVideo();
+    const auto &api = remote::intelVideo();
+    const auto &dxva = remote::dxvaVideo();
+    Handle other(remote::openDxvaDecoder(item), dxva.closeDecoder);
+    for (const auto &quality : {remote::VideoQualities[0], remote::VideoQualities[2]}) {
+        const auto [w, h] = quality.limit;
+        Handle encoder(remote::openIntelEncoder(item, w, h, 30, 1'500'000), api.closeEncoder);
+        if (!encoder) {
+            qWarning() << "QSV open failed" << w << h;
+            return false;
+        }
+        struct Frame { QSize size; QByteArray bytes; bool key; } job{{w, h}, {}, false};
+        const auto fill = [](void *p, uint8_t *y, int stride, uint8_t *uv, int uvStride) {
+            return fillSize(static_cast<Frame *>(p)->size, y, stride, uv, uvStride);
+        };
+        const auto write = [](void *p, const uint8_t *data, size_t size, bool key) {
+            auto &frame = *static_cast<Frame *>(p);
+            frame.key = key;
+            frame.bytes = QByteArray(reinterpret_cast<const char *>(data), qsizetype(size));
+            return true;
+        };
+        if (api.encode(encoder.get(), 120, quality.maxBitrate, true, &job, fill, write))
+            return false;
+        // HD 630 can reject an in-place 6 -> 2 Mbps reset at 1080p60.
+        for (int i = 0; i < 10; ++i) {
+            const bool key = i == 2;
+            const int fps = i < 3 ? 30 : quality.fps;
+            const int peak = (std::min)(6'000'000, quality.maxBitrate);
+            const int rate = i < 3 ? 1'500'000 : i < 5 ? peak : i < 7 ? 2'000'000 : quality.maxBitrate;
+            job.bytes.clear();
+            if (!api.encode(encoder.get(), fps, rate, key, &job, fill, write) || job.bytes.isEmpty() ||
+                ((i == 0 || i == 5 || key) && !job.key) || (i == 1 && job.key) ||
+                (job.key && !job.bytes.contains(QByteArray::fromHex("0000012764002a")) &&
+                 !job.bytes.contains(QByteArray::fromHex("0000014764002a")) &&
+                 !job.bytes.contains(QByteArray::fromHex("0000016764002a")))) {
+                qWarning() << "QSV frame failed" << i;
+                return false;
+            }
+            const auto verify = [&](const RemoteH264 &backend, void *handle) {
+                RemoteSurface output{};
+                if (!backend.decode(handle, reinterpret_cast<const uint8_t *>(job.bytes.constData()),
+                                    job.bytes.size(), &output) || !output.handle)
+                    return false;
+                Handle lease(output.handle, output.release);
+                return output.read(output.handle, &job.size, checkRed) && checkD3D11(output, &item.desc.AdapterLuid);
+            };
+            if (!verify(api, decoder) || (other && !verify(dxva, other.get()))) {
+                qWarning() << "QSV decode failed" << i;
+                return false;
+            }
+        }
+        qInfo() << "PASS QSV -> oneVPL" << job.size << quality.fps << "also DXVA" << bool(other);
+    }
+    return true;
+}
+#endif
+
+int decodeAdapters(bool intel)
+{
+    using Handle = std::unique_ptr<void, void (*)(void *)>;
+    const auto &api =
+#ifdef MINIREMOTE_HAS_VPL
+        intel ? remote::intelVideo() :
+#endif
+        remote::dxvaVideo();
     const auto &nv = remote::hardwareVideo();
     std::vector<std::pair<QSize, QByteArray>> encoded;
     if (remote::supportsHardwareVideo(true)) {
@@ -252,13 +319,23 @@ int decodeDxva()
     }
     int tested = 0, failures = 0;
     for (const auto &item : remote::videoAdapters()) {
-        qInfo() << "DXVA" << QString::fromWCharArray(item.desc.Description);
-        Handle decoder(remote::openDxvaDecoder(item), api.closeDecoder);
+        if (intel && item.desc.VendorId != 0x8086)
+            continue;
+        qInfo() << (intel ? "oneVPL" : "DXVA") << item.dxgiIndex << QString::fromWCharArray(item.desc.Description);
+        Handle decoder(
+#ifdef MINIREMOTE_HAS_VPL
+            intel ? remote::openIntelDecoder(item) :
+#endif
+            remote::openDxvaDecoder(item), api.closeDecoder);
         if (!decoder) {
-            qInfo() << "No DXVA H.264 decoder opened";
+            qInfo() << "No H.264 decoder opened";
             continue;
         }
         ++tested;
+#ifdef MINIREMOTE_HAS_VPL
+        if (intel && !checkIntelEncoder(item, decoder.get()))
+            ++failures;
+#endif
         const auto check = [&](const QByteArray &bytes, QSize expected) {
             RemoteSurface frame{};
             if (!api.decode(decoder.get(), reinterpret_cast<const uint8_t *>(bytes.constData()),
@@ -278,18 +355,18 @@ int decodeDxva()
             api.decode(decoder.get(), nullptr, 0, &held) ||
             !api.decode(decoder.get(), data, idr.size(), &held) || !held.handle) {
             ++failures;
-            qCritical() << "FAIL: DXVA invalid input or initial frame";
+            qCritical() << "FAIL: invalid input or initial frame";
             continue;
         }
         Handle lease(held.handle, held.release);
         if (!check(deltaFrame(), {320, 180}) || !check(largerKey(), {640, 360}) ||
             !check(idr, {320, 180}) || !check(deltaFrame(), {320, 180})) {
             ++failures;
-            qCritical() << "FAIL: DXVA bitstream or GPU readback";
+            qCritical() << "FAIL: bitstream or GPU readback";
         }
         for (const auto &[size, bytes] : encoded) {
             if (!check(bytes, size)) {
-                qCritical() << "FAIL: NVENC to DXVA" << size;
+                qCritical() << "FAIL: NVENC to hardware decoder" << size;
                 ++failures;
             }
         }
@@ -306,14 +383,14 @@ int decodeDxva()
         }
         leases.clear();
         if (!bounded || !check(idr, {320, 180})) {
-            qCritical() << "FAIL: DXVA surface pool exhaustion or recovery";
+            qCritical() << "FAIL: surface pool exhaustion or recovery";
             ++failures;
         }
         decoder.reset();
         QSize expected(320, 180);
         if (!held.read(held.handle, &expected, checkRed) || !checkD3D11(held, &item.desc.AdapterLuid)) {
             ++failures;
-            qCritical() << "FAIL: retained DXVA surface";
+            qCritical() << "FAIL: retained decoder surface";
         }
     }
     return failures ? 1 : tested ? 0 : 77;
@@ -324,7 +401,11 @@ int main(int argc, char **argv)
 {
 #ifdef _WIN32
     if (argc == 2 && std::strcmp(argv[1], "--decode-dxva") == 0)
-        return decodeDxva();
+        return decodeAdapters(false);
+#ifdef MINIREMOTE_HAS_VPL
+    if (argc == 2 && std::strcmp(argv[1], "--intel") == 0)
+        return decodeAdapters(true);
+#endif
     if (argc == 2 && std::strcmp(argv[1], "--probe-dxva") == 0)
         return probeVideoAdapters();
 #endif
@@ -332,6 +413,9 @@ int main(int argc, char **argv)
         qInfo("Run without arguments to check hardware H.264. Exit 77 if no decoder is available. "
               "Use --require-encoder to require both hardware encoding and decoding.");
 #ifdef _WIN32
+#ifdef MINIREMOTE_HAS_VPL
+        qInfo("Use --intel to exercise QSV and oneVPL on Intel adapters.");
+#endif
         qInfo("Use --probe-dxva to check H.265/H.264 decoder creation on each Windows adapter.");
         qInfo("Use --decode-dxva to test H.264 decoding, resizing and texture leases on each adapter.");
 #endif

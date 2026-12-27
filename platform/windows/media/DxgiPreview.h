@@ -22,7 +22,7 @@ public:
     bool prepare(const VideoFrame &frame);
     HANDLE frameLatencyWaitableObject() const;
     void hide();
-    bool usesDxva() const { return dxva_; }
+    QString decoderName() const { return decoder_; }
     bool needsPresent() const { return regionChanged_ || !IsWindowVisible(child_); }
     Result present(const VideoFrame &frame);
 
@@ -40,7 +40,7 @@ private:
     HANDLE frameLatencyHandle_ = nullptr;
     QRect target_, panel_, menu_;
     bool regionChanged_ = false;
-    bool dxva_ = false;
+    QString decoder_ = QStringLiteral("NVDEC");
     UINT width_ = 0, height_ = 0;
 };
 

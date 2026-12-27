@@ -7,6 +7,9 @@
 #include <utility>
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
 #include "windows/media/DxvaVideo.h"
+#ifdef MINIREMOTE_HAS_VPL
+#include "windows/media/IntelVideo.h"
+#endif
 #endif
 
 namespace remote {
@@ -170,6 +173,16 @@ VideoCodecs videoCapabilities(bool sending)
         if (high51Factory() && (!sending || supportsHardwareVideo(true, VideoQualities[GameTier])))
             codecs |= VideoCodec::H264High51;
     }
+#ifdef MINIREMOTE_HAS_VPL
+    else if (sending) {
+        const auto &api = intelVideo();
+        const auto &q = VideoQualities[2];
+        if (auto *encoder = api.openEncoder(q.limit.width, q.limit.height, q.fps, q.maxBitrate)) {
+            api.closeEncoder(encoder);
+            codecs |= VideoCodec::H264Hardware;
+        }
+    }
+#endif
 #endif
     return codecs;
 }
@@ -186,6 +199,10 @@ std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &loc
 #ifdef Q_OS_WIN
     if (!sending && codec == VideoCodec::H264Hardware)
         hardware = &windowsH264Receiver();
+#ifdef MINIREMOTE_HAS_VPL
+    if (sending && codec == VideoCodec::H264Hardware)
+        hardware = &windowsH264Sender();
+#endif
 #endif
 #endif
     if (!hardware && codec != VideoCodec::Vp8Libvpx)

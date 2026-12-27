@@ -54,6 +54,8 @@ cmake --install out/build/windows-release --config Release --prefix out/stage
 
 构建支持旧 NVIDIA 驱动的 `full` 客户端时，在配置命令中同时传入 `MINIREMOTE_M0_RTC_DIR`、`MINIREMOTE_NV_HEADERS`（12.2）和 `MINIREMOTE_NV81_HEADERS`（8.1）。两个头文件目录均指向含 `ffnvcodec/` 的 `include/`。源码版本见 `third_party/versions.lock`，Windows CI 的 `full` 包默认启用两套接口。运行时按驱动报告的 API 版本自动选择，用户无需安装 SDK。详见[旧驱动验证](docs/lab.md#Windows-NVIDIA-旧驱动验证)。
 
+Windows CI 的 `full` 包也启用 Intel QSV 编码与 oneVPL 解码。本地构建可检出 `third_party/versions.lock` 固定的 Intel libvpl v2.13.0，在上述配置中增加 `-DMINIREMOTE_VPL_HEADERS=<libvpl>/api`。只使用头文件，运行时动态加载系统目录的 `libvpl.dll`。未配置头文件或驱动不支持时仍可使用 NVIDIA 和 DXVA。详见[核显验证](docs/lab.md#Windows-Intel-H264-编解码)。
+
 开发版 Windows 身份使用当前用户应用数据目录内的 PEM 文件，安全性依赖该用户目录的 ACL。正式 CNG 存储尚未接入。
 
 M0 的固定版本 WebRTC 构建入口、Qt 探针和验收步骤见 [实验手册](docs/lab.md)。
@@ -68,11 +70,11 @@ M0 的固定版本 WebRTC 构建入口、Qt 探针和验收步骤见 [实验手�
 
 新版 Windows `full` 包在 `bin` 中提供 DXGI 和 H.264 探针。用 Python 3.9 或更高版本在包根目录执行 `python scripts/run-video-m1.py --seconds 30` 检查本机采集、硬编和硬解。排查双机卡顿时，按[对照步骤](docs/lab.md#Windows-双机卡顿复测)用 `scripts/compare-video-m1.py` 启动两端并汇总 CPU 回读与 GPU 直通的分段耗时。
 
-每次连接时，被控端检查编码器、主控端检查解码器。Windows 被控端可用 NVIDIA NVENC，且主控端可用 Windows NVDEC 或 macOS VideoToolbox 硬解时，双方协商 H.264 High 4.2。两端均支持 Windows 游戏档时优先协商 High 5.1。Windows 编解码能力探测使用 CUDA 设备 0。Windows `full` 主控仅宣告 NVDEC H.264 解码能力，NVDEC 探测失败或被控端没有共同的 H.264 编码能力时拒绝连接，不协商 VP8 或 JPEG。Windows `clients` 和 macOS 保留各自既有的兼容协商。无需安装 FFmpeg。
+每次连接时，被控端检查编码器、主控端检查解码器。Windows `full` 的 H.264 High 4.2 发送端按主屏优先选择 NVENC 或 Intel QSV。接收端逐卡尝试，NVIDIA 先试 NVDEC，Intel 先试 oneVPL，两者失败后均可试本卡 DXVA，其他显卡直接试 DXVA。macOS 可用 VideoToolbox 硬解。双方均支持 Windows 游戏档时 v1 优先协商 High 5.1，仍使用 NVENC 和 NVDEC。Windows `full` 主控没有共同的 H.264 硬件能力时拒绝连接。Windows `clients` 和 macOS 保留各自既有的兼容协商。无需安装 FFmpeg。
 
-Windows 被控端协商到 H.264 且主屏直连 NVIDIA 显卡、未旋转时，默认尝试用 D3D11 缩放桌面纹理并转换为 NV12，直接交给 NVENC。纹理路径不可用时，回到 CPU 回读并继续使用 H.264 硬编。可在启动被控端前设置 `MINIREMOTE_FORCE_CPU_CAPTURE=1` 做对照。被控端日志的 `capture_path` 记录实际路径，主控端的「画面传递」只描述接收端呈现。详见[双机复测](docs/lab.md#Windows-双机卡顿复测)。
+Windows 被控端协商到 H.264 且主屏直连 NVIDIA 显卡、未旋转时，默认尝试用 D3D11 缩放桌面纹理并转换为 NV12，直接交给 NVENC。纹理路径不可用时，回到 CPU 回读并继续使用 H.264 硬编。QSV 目前使用系统内存 NV12 输入。可在启动被控端前设置 `MINIREMOTE_FORCE_CPU_CAPTURE=1` 做对照。被控端日志的 `capture_path` 记录实际路径，主控端的「画面传递」只描述接收端呈现。详见[双机复测](docs/lab.md#Windows-双机卡顿复测)。
 
-在「会话信息」查看选定的编解码器、编码和解码模式。Windows `full` 主控只接受 H.264 硬解路径，不呈现 JPEG，也不协商 VP8。旧 JPEG 对端会提示升级客户端。无共同 H.264 方案时停止连接。NVDEC 运行中发生不可恢复的错误会结束会话，不会静默改用 VP8；重连时重新检测。Windows `full` 主控仅通过原生 DXGI 交换链呈现 H.264 RTC 视频，使用 NVIDIA 设备上的 CUDA RGBA 纹理交接。如果 H.264 原生交接或 DXGI 提交失败，窗口会显示错误并停用键鼠转发，不回退到 Qt Quick 或 CPU 解码。交换链通过同一设备的 RGBA 纹理复制提交，尚未实现直接 NV12 扫描输出。查看「画面传递」确认实际路径。macOS 主控和 Windows `clients` 保留各自的既有渲染与兼容行为。双机性能和延迟仍待验收。两端需要同一提交的新版 WebRTC 库，详见[联测步骤](docs/lab.md#M1-视频编解码协商)。
+在「会话信息」查看选定的编解码器、编码和解码模式。Windows `full` 主控只接受 H.264 硬解路径，不呈现 JPEG，也不协商 VP8。旧 JPEG 对端会提示升级客户端。无共同 H.264 方案时停止连接。硬解运行中发生不可恢复的错误会结束会话，不会静默改用 VP8；重连时重新检测。Windows `full` 主控仅通过原生 DXGI 交换链呈现 H.264 RTC 视频，NVDEC 使用 CUDA 转换，oneVPL 与 DXVA 使用 D3D11 视频处理器转换。如果 H.264 原生交接或 DXGI 提交失败，窗口会显示错误并停用键鼠转发，不回退到 Qt Quick 或 CPU 解码。交换链通过同一设备的 RGBA 纹理复制提交，尚未实现直接 NV12 扫描输出。查看「画面传递」确认实际路径。macOS 主控和 Windows `clients` 保留各自的既有渲染与兼容行为。双机性能和延迟仍待验收。两端需要同一提交的新版 WebRTC 库，详见[联测步骤](docs/lab.md#M1-视频编解码协商)。
 
 在主控会话窗口点「画质」，无需断开即可切换流畅（默认 720p30）、标准（1080p30）或高清（1080p60）。Windows 双端使用导出 `remoteVideoCreateHigh51` 的新版 WebRTC 库、通过硬件能力探测并协商到 High 5.1 后，菜单额外提供游戏档（1080p120，码率上限 16 Mbps）。使用旧版 V6 库时保留前三档。切换不改变被控端的显示设置。打开菜单会停止键鼠转发。被控端确认后更新目标，无法应用时回退，重连恢复流畅档。
 

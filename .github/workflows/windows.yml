@@ -114,6 +114,16 @@ jobs:
           sparse-checkout: include/ffnvcodec
           persist-credentials: false
 
+      - name: Check out Intel oneVPL interface headers
+        if: matrix.variant == 'full'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: intel/libvpl
+          ref: 5f6bd8a1e753c8f63a3fd8b36894d6968b808a6d # v2.13.0
+          path: out/libvpl
+          sparse-checkout: api/vpl
+          persist-credentials: false
+
       - name: Set up C++ compiler cache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
@@ -129,6 +139,7 @@ jobs:
           if ('${{ matrix.variant }}' -eq 'full') {
             Get-Item out/rtc/remote-m0-h264-peer-probe.exe
             $options += "-DMINIREMOTE_M0_RTC_DIR=$env:GITHUB_WORKSPACE\out\rtc"
+            $options += "-DMINIREMOTE_VPL_HEADERS=$env:GITHUB_WORKSPACE\out\libvpl\api"
             $options += "-DMINIREMOTE_NV_HEADERS=$env:GITHUB_WORKSPACE\out\nv-codec-headers\include"
             $options += "-DMINIREMOTE_NV81_HEADERS=$env:GITHUB_WORKSPACE\out\nv-codec-headers-81\include"
           }
