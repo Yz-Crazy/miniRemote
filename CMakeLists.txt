@@ -261,7 +261,8 @@ if(hardware_video_source)
     target_include_directories(remote-h264 PUBLIC src third_party)
     if(WIN32)
         target_include_directories(remote-h264 PRIVATE "${MINIREMOTE_NV_HEADERS}")
-        target_link_libraries(remote-h264 PRIVATE dxgi user32)
+        target_sources(remote-h264 PRIVATE platform/windows/media/DxvaVideo.cpp)
+        target_link_libraries(remote-h264 PRIVATE d3d11 dxgi dxguid user32 ole32 mfuuid wmcodecdspuuid)
         target_compile_definitions(remote-h264 PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
         if(MINIREMOTE_NV81_HEADERS)
             # Build the same backend against each ABI. Never pass SDK structs between them.
@@ -288,6 +289,9 @@ if(hardware_video_source)
             target_link_libraries(m1-h264-tests PRIVATE d3d11 dxgi dxguid)
             add_test(NAME m1-dxva-probe COMMAND m1-h264-tests --probe-dxva)
             set_tests_properties(m1-dxva-probe PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
+            add_test(NAME m1-dxva-decode COMMAND m1-h264-tests --decode-dxva)
+            set_tests_properties(m1-dxva-decode PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77
+                ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
             install(TARGETS m1-h264-tests RUNTIME DESTINATION bin)
             install(FILES scripts/run-video-m1.py scripts/compare-video-m1.py scripts/m1_camera.py
                 scripts/m0_markers.py scripts/check-av-m1.py scripts/check-first-frame-m1.py

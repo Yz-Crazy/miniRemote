@@ -123,6 +123,15 @@ bool DxgiPreview::prepare(const VideoFrame &frame)
     if (!frame.isValid() || !frame.getNativeResource || !child_)
         return false;
     if (!device_) {
+        // DXVA supplies its own multithread-protected device. Use that device
+        // directly so the RGBA blit and swap chain never cross adapters.
+        if (auto *texture = static_cast<ID3D11Texture2D *>(frame.getNativeResource(frame.context, nullptr))) {
+            texture->GetDevice(&device_);
+            device_->GetImmediateContext(&context_);
+            dxva_ = true;
+        }
+    }
+    if (!device_) {
         // Bind the swap chain to the adapter accepted by the actual decoder.
         const auto monitor = MonitorFromWindow(GetParent(child_), MONITOR_DEFAULTTOPRIMARY);
         for (const auto &adapter : videoAdapters(monitor)) {

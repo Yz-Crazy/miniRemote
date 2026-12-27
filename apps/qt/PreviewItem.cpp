@@ -42,6 +42,15 @@ bool PreviewItem::nativeRtcVideo() const
     return nativeVideo();
 }
 
+QString PreviewItem::decoderName() const
+{
+#ifdef MINIREMOTE_NATIVE_DXGI
+    if (dxgiActive_ && dxgi_)
+        return dxgi_->usesDxva() ? QStringLiteral("DXVA") : QStringLiteral("NVDEC");
+#endif
+    return {};
+}
+
 #ifdef MINIREMOTE_NATIVE_DXGI
 void PreviewItem::setDxgiError(const QString &error)
 {

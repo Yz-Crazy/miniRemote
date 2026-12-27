@@ -567,10 +567,17 @@ private:
     std::array<std::shared_ptr<Surface>, 5> surfaces_;
 };
 
+void *createNvdec(const VideoAdapter &adapter)
+{
+    auto decoder = std::make_unique<Decoder>();
+    return decoder->open(adapter) ? decoder.release() : nullptr;
+}
+
 }
 
 #ifdef MINIREMOTE_HAS_NV81
 const RemoteH264 &hardwareVideo81();
+void *openNvdec81(const VideoAdapter &adapter);
 
 // GetMaxSupportedVersion packs major and minor into nibbles, unlike
 // NVENCAPI_VERSION used when opening a session.
@@ -591,6 +598,19 @@ static bool useLegacyBackend()
     return result == NV_ENC_SUCCESS && needsNv81(version);
 }
 #endif
+
+#ifdef MINIREMOTE_NV81
+void *openNvdec81(const VideoAdapter &adapter)
+#else
+void *openNvdec(const VideoAdapter &adapter)
+#endif
+{
+#ifdef MINIREMOTE_HAS_NV81
+    if (&hardwareVideo() == &hardwareVideo81())
+        return openNvdec81(adapter);
+#endif
+    return createNvdec(adapter);
+}
 
 #ifdef MINIREMOTE_NV81
 const RemoteH264 &hardwareVideo81()
@@ -623,9 +643,8 @@ const RemoteH264 &hardwareVideo()
             for (const auto &adapter : videoAdapters()) {
                 if (adapter.desc.VendorId != 0x10de)
                     continue;
-                auto decoder = std::make_unique<Decoder>();
-                if (decoder->open(adapter))
-                    return decoder.release();
+                if (auto *decoder = createNvdec(adapter))
+                    return decoder;
             }
             return nullptr;
         },

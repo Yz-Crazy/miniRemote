@@ -13,6 +13,7 @@ Popup {
     required property bool nativeVideo
     required property string dxgiError
     required property bool dxgiActive
+    required property string decoderName
     required property string qualityName
     property real presentationFps: -1
     property real swapDelayMs: -1
@@ -202,7 +203,9 @@ Popup {
                 Detail {
                     visible: panel.rtc
                     name: qsTr("解码模式")
-                    value: !panel.info.videoReady ? "—" : panel.info.hardwareVideo ? qsTr("硬件解码") : qsTr("软件解码 · libvpx")
+                    value: !panel.info.videoReady ? "—"
+                           : panel.decoderName.length ? qsTr("硬件解码 · %1").arg(panel.decoderName)
+                           : panel.info.hardwareVideo ? qsTr("硬件解码") : qsTr("软件解码 · libvpx")
                 }
                 Detail {
                     visible: panel.info.hardwareVideo === true || (panel.nativeVideo && panel.rtc)

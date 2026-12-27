@@ -205,6 +205,7 @@ ApplicationWindow {
         gpuTexture: preview.gpuTexture
         nativeVideo: preview.nativeVideo
         dxgiActive: preview.dxgiActive
+        decoderName: preview.decoderName
         dxgiError: preview.dxgiError
         qualityName: remoteWindow.qualityNames[remoteWindow.info.qualityIndex] || "—"
         // A toolbar press must not auto-close the panel before the button toggles it.

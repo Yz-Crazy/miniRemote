@@ -21,7 +21,7 @@
 | 语言与构建 | **C++20、Qt 6 Quick/QML、CMake Presets**。两端媒体和设备层直接接 Windows/D3D11 接口，RTC 与 UI 各自经 C++ 接口衔接。原生 libwebrtc 用上游 GN/Ninja 单独构建，CMake 导入固定提交的头文件和产物。M0 固定 Qt、RTC 提交、编译器、运行库、SDK 和构建参数，并验证整应用链接与分发。 |
 | RTC | C++ libwebrtc `PeerConnection`，一路视频（参考基线为 H.264）、一路 Opus 音频、两个 DataChannel。通过编码器和解码器工厂接入媒体实现，使用 RTC 拥塞控制、反馈、发送配速、ICE、DTLS-SRTP 和 SCTP。 |
 | 被控端 | DXGI Desktop Duplication 取桌面，D3D11 做缩放和像素格式转换，NVIDIA NVENC 编 H.264，WASAPI loopback 采系统声并接入 RTC 音频设备适配层，`SendInput` 执行普通桌面会话的键鼠输入。 |
-| 主控端 | NVIDIA NVDEC 硬解 H.264，经 CUDA 将 NV12 转换为 RGBA D3D11 纹理。Windows `full` 主控当前只协商 H.264 硬解，通过原生 D3D11 和 DXGI 交换链呈现，Qt Quick 管理会话界面。WASAPI 播放音频。首版双端均采用 NVIDIA 参考机，以实际启用硬编、硬解和 GPU 纹理路径为验收项。 |
+| 主控端 | Windows `full` 主控当前协商 H.264 硬解。High 4.2 支持 NVDEC 和 DXVA，High 5.1 沿用 NVDEC。CUDA 或 D3D11 视频处理器将 NV12 转换为 RGBA 纹理，通过原生 DXGI 交换链呈现，Qt Quick 管理会话界面。WASAPI 播放音频。首版双端均采用 NVIDIA 参考机，以实际启用硬编、硬解和 GPU 纹理路径为验收项。 |
 | 自建服务器 | Linux 上运行 C++/Qt Core + Network + WebSockets 的小型信令进程，用 OpenSSL 验证设备签名。WSS 在部署入口终止 TLS，内部信令端口仅限回环访问。coturn 提供 STUN 和 TURN/UDP，同一套配置可自建部署。每个实例手动预登记设备与允许路由的设备对，服务端无账号体系。 |
 
 **Windows 扩展目标**见 [多显卡编解码与自动降级设计](Windows多显卡编解码与自动降级.md)。两端优先在当前显卡上尝试 H.265 硬件编解码，再试 H.264 硬件编解码，然后尝试其他显卡，最后按需启用 H.264 软编或软解。扩展路径单独记录验收结果，保留 NVIDIA 参考机的 H.264 基线。

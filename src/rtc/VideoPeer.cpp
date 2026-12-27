@@ -6,7 +6,7 @@
 #include <cstring>
 #include <utility>
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
-#include <windows.h>
+#include "windows/media/DxvaVideo.h"
 #endif
 
 namespace remote {
@@ -147,6 +147,24 @@ VideoCodecs videoCapabilities(bool sending)
     if (remoteVideoSupportsVp8(sending))
         codecs |= VideoCodec::Vp8Libvpx;
 #ifdef MINIREMOTE_HARDWARE_H264
+#ifdef Q_OS_WIN
+    if (!sending) {
+        // NVDEC alone can advertise both profiles. Only probe the fallback
+        // here when necessary. The negotiated High 4.2 factory picks the GPU.
+        if (supportsHardwareVideo(false)) {
+            codecs |= VideoCodec::H264Hardware;
+            if (high51Factory())
+                codecs |= VideoCodec::H264High51;
+        } else {
+            const auto &api = windowsH264Receiver();
+            if (auto *decoder = api.openDecoder()) {
+                api.closeDecoder(decoder);
+                codecs |= VideoCodec::H264Hardware;
+            }
+        }
+        return codecs;
+    }
+#endif
     if (supportsHardwareVideo(sending)) {
         codecs |= VideoCodec::H264Hardware;
         if (high51Factory() && (!sending || supportsHardwareVideo(true, VideoQualities[GameTier])))
@@ -165,6 +183,10 @@ std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &loc
 #ifdef MINIREMOTE_HARDWARE_H264
     if (isHardwareH264(codec))
         hardware = &hardwareVideo();
+#ifdef Q_OS_WIN
+    if (!sending && codec == VideoCodec::H264Hardware)
+        hardware = &windowsH264Receiver();
+#endif
 #endif
     if (!hardware && codec != VideoCodec::Vp8Libvpx)
         return {};

@@ -29,6 +29,16 @@ $options += @("-DMINIREMOTE_M0_RTC_DIR=$PWD/out/rtc", "-DMINIREMOTE_NV_HEADERS=$
 
 本机回环用红色合成帧检查普通窗口和最大化窗口进出全屏、鼠标位置，以及打开会话信息、切换画质、关闭面板后两处采样点的颜色。静止帧用例单独检查裁剪恢复，不依赖下一帧到达。150% 用例通过 Qt 缩放因子运行。跨屏 DPI 变化、双机延迟与物理显示帧率需要另测。
 
+### Windows H.264 DXVA 硬解
+
+在 Windows `full` 构建目录执行 `ctest -R '^m1-dxva-(probe|decode)$' -V --no-tests=error`。也可设置 `$env:QT_FORCE_STDERR_LOGGING='1'` 后分别执行 `./m1-h264-tests.exe --probe-dxva` 和 `./m1-h264-tests.exe --decode-dxva`。
+
+- `probe` 记录每个适配器的 H.264、H.265 Main 解码器创建结果。创建成功仅代表资源可分配。
+- `decode` 用 H.264 High 4.2 合成帧逐卡检查 IDR、P 帧、变分辨率、NV12 和 RGBA 回读、适配器 LUID、帧池饱和恢复和解码器销毁后的帧租约。本机有可用 NVENC 时额外编码 720p、1080p 红色画面并交给每张可用卡解码。缺 NVENC 时这两项单独记为 `NOT_RUN`。无可用 DXVA 解码器时返回 77，未打开的适配器均不计通过。
+- 窗口回归检查 `nativeSessionWindow(default)`、`nativeSessionWindow(high42)` 和 `dxgiPreview(nvdec/dxva)` 的实际结果。核对日志中 `session decoder` 和会话信息的解码模式。旧版 RTC DLL 的内部实现名固定为 NVDEC，不能据此认定实际解码后端。故障注入用例会主动提交无效纹理并验证停用输入和断开重连。
+
+本机合成源与 WebRTC 回环证据见 `artifacts/078f8f6-local/dxva-001/`。AMD、无 NVIDIA 设备的独立主控、双机时延及实际呈现帧率需另测。
+
 ### Windows NVIDIA 旧驱动验证
 
 在 Windows x64 开发者终端中使用固定提交的 RTC 产物和两套 FFmpeg/nv-codec-headers。下面的路径沿用 Windows CI 布局。旧接口只用于 Windows 会话编解码和 `m1-h264-tests`，不改变独立 M0 探针和外部 FFmpeg 的版本要求。

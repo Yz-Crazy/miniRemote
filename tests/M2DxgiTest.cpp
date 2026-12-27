@@ -2,6 +2,7 @@
 #include "TestPeer.h"
 #include "media/PreviewSource.h"
 #include "media/HardwareVideo.h"
+#include "windows/media/DxvaVideo.h"
 #include "M1H264Sample.h"
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
@@ -98,17 +99,31 @@ private slots:
         QTRY_VERIFY(!preview->dxgiActive() && preview->dxgiError().isEmpty());
     }
 
+    void nativeSessionWindow_data()
+    {
+        QTest::addColumn<bool>("baseOnly");
+        QTest::newRow("default") << false;
+        QTest::newRow("high42") << true;
+    }
+
     void nativeSessionWindow()
     {
-        if (!supportsHardwareVideo(true) || !supportsHardwareVideo(false))
-            QSKIP("requires NVENC and NVDEC");
+        QFETCH(bool, baseOnly);
+        if (!supportsHardwareVideo(true) || !nativeVideoFactory.capabilities(false).testFlag(VideoCodec::H264Hardware))
+            QSKIP("requires hardware H.264 encoding and decoding");
         QTemporaryDir data;
         QVERIFY(data.isValid());
         QList<InputEvent> clicks;
         Session host(Session::Host, data.filePath("host"));
         Session viewer(Session::Viewer, data.filePath("viewer"));
         SessionPresentation presentation(viewer);
-        host.setVideoFactory(nativeVideoFactory);
+        auto factory = nativeVideoFactory;
+        if (baseOnly) {
+            factory.capabilities = [](bool sending) {
+                return nativeVideoFactory.capabilities(sending) & VideoCodec::H264Hardware;
+            };
+        }
+        host.setVideoFactory(factory);
         viewer.setVideoFactory(nativeVideoFactory, Session::ViewerVideo::HardwareH264Only);
         QImage picture(320, 180, QImage::Format_RGB32);
         picture.fill(Qt::red);
@@ -138,6 +153,13 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(preview->dxgiActive() || viewer.state() == Session::Idle, 10000);
         QVERIFY2(preview->dxgiActive(), qPrintable(viewer.status() + " / " + host.status()));
         QVERIFY(viewer.details().hardwareVideo && preview->gpuTexture());
+        if (baseOnly)
+            QVERIFY(!viewer.details().gameSupported);
+        qInfo() << "session decoder" << preview->decoderName();
+        QVERIFY(!preview->decoderName().isEmpty());
+        auto *panelInfo = window->findChild<QObject *>("sessionInfoPanel");
+        QVERIFY(panelInfo);
+        QTRY_COMPARE(panelInfo->property("decoderName").toString(), preview->decoderName());
         window->requestActivate();
         QTRY_VERIFY(window->isActive() && mouse->isEnabled());
         auto click = [window](QQuickItem *item) {
@@ -217,14 +239,22 @@ private slots:
         QTRY_VERIFY(!IsWindow(child));
     }
 
+    void dxgiPreview_data()
+    {
+        QTest::addColumn<bool>("dxva");
+        QTest::newRow("nvdec") << false;
+        QTest::newRow("dxva") << true;
+    }
+
     void dxgiPreview()
     {
         if (QGuiApplication::platformName() != "windows")
             QSKIP("requires the Windows DXGI preview test environment");
-        const auto &api = hardwareVideo();
+        QFETCH(bool, dxva);
+        const auto &api = dxva ? dxvaVideo() : hardwareVideo();
         std::unique_ptr<void, void (*)(void *)> decoder(api.openDecoder(), api.closeDecoder);
         if (!decoder)
-            QSKIP("no NVDEC hardware decoder");
+            QSKIP("requested hardware decoder unavailable");
         const auto key = test::redIdr320x180();
         auto decode = [&] {
             RemoteSurface surface{};
@@ -251,6 +281,7 @@ private slots:
         preview.setFrame(decode());
         QTRY_VERIFY(preview.dxgiActive());
         QVERIFY(preview.gpuTexture() && preview.clickToFirstSwapMs() >= 0);
+        QCOMPARE(preview.decoderName(), dxva ? QStringLiteral("DXVA") : QStringLiteral("NVDEC"));
         QVERIFY(child() && IsWindowVisible(child()) && !IsWindowEnabled(child()));
         auto rect = [&] {
             RECT bounds{};
@@ -307,6 +338,7 @@ private slots:
         QTRY_VERIFY(preview.dxgiActive() && child());
         preview.setFrame({});
         QVERIFY(!preview.dxgiActive() && !preview.gpuTexture() && !child());
+        QVERIFY(preview.decoderName().isEmpty());
     }
 private:
     static bool isRed(HWND window, int x, int y)

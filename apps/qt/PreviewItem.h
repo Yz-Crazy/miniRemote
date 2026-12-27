@@ -24,6 +24,7 @@ class PreviewItem : public QQuickItem {
     Q_PROPERTY(bool nativeVideo READ nativeVideo CONSTANT)
     Q_PROPERTY(bool nativeRtcVideo READ nativeRtcVideo CONSTANT)
     Q_PROPERTY(bool dxgiActive READ dxgiActive NOTIFY dxgiActiveChanged)
+    Q_PROPERTY(QString decoderName READ decoderName NOTIFY dxgiActiveChanged)
     Q_PROPERTY(QString dxgiError READ dxgiError NOTIFY dxgiErrorChanged)
     Q_PROPERTY(QRectF panelArea MEMBER panelArea_ NOTIFY overlaysChanged)
     Q_PROPERTY(QRectF menuArea MEMBER menuArea_ NOTIFY overlaysChanged)
@@ -38,6 +39,7 @@ public:
     bool nativeVideo() const;
     bool nativeRtcVideo() const;
     bool dxgiActive() const { return dxgiActive_; }
+    QString decoderName() const;
     QString dxgiError() const { return dxgiError_; }
     SessionPresentation *frameSource() const { return frameSource_; }
     void setFrameSource(SessionPresentation *source);

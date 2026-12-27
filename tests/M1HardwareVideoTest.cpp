@@ -6,6 +6,7 @@
 #elif defined(_WIN32)
 #include "windows/media/D3D11DesktopPool.h"
 #include "windows/media/DxvaProbe.h"
+#include "windows/media/DxvaVideo.h"
 #include <d3d11.h>
 #include <array>
 #include <vector>
@@ -114,27 +115,41 @@ bool checkTextureEncoder(const RemoteH264 &api, Decode decode, bool game = false
            decode(packet);
 }
 
-bool checkD3D11(const RemoteSurface &surface)
+bool checkD3D11(const RemoteSurface &surface, const LUID *dxvaAdapter = nullptr)
 {
     using Microsoft::WRL::ComPtr;
     ComPtr<ID3D11Device> device;
     if (!surface.texture)
         return false;
     ID3D11Texture2D *texture = nullptr;
-    auto adapters = remote::videoAdapters();
-    // Try other vendors first. Rejection must leave this frame usable on its owning GPU.
-    std::stable_partition(adapters.begin(), adapters.end(), [](const auto &a) { return a.desc.VendorId != 0x10de; });
-    for (const auto &item : adapters) {
-        device.Reset();
-        if (FAILED(D3D11CreateDevice(item.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
-                                     D3D11_SDK_VERSION, &device, nullptr, nullptr)))
-            continue;
-        texture = static_cast<ID3D11Texture2D *>(surface.texture(surface.handle, device.Get()));
-        qInfo() << "NVDEC texture adapter" << QString::fromWCharArray(item.desc.Description) << bool(texture);
-        if (texture && item.desc.VendorId != 0x10de)
+    if (dxvaAdapter) {
+        texture = static_cast<ID3D11Texture2D *>(surface.texture(surface.handle, nullptr));
+        if (!texture)
             return false;
-        if (texture)
-            break;
+        texture->GetDevice(&device);
+        ComPtr<IDXGIDevice> dxgi;
+        ComPtr<IDXGIAdapter> adapter;
+        DXGI_ADAPTER_DESC desc{};
+        if (FAILED(device.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)) ||
+            FAILED(adapter->GetDesc(&desc)) || !remote::sameAdapter(*dxvaAdapter, desc.AdapterLuid) ||
+            texture != surface.texture(surface.handle, device.Get()))
+            return false;
+    } else {
+        auto adapters = remote::videoAdapters();
+        // Try other vendors first. Rejection must leave this frame usable on its owning GPU.
+        std::stable_partition(adapters.begin(), adapters.end(), [](const auto &a) { return a.desc.VendorId != 0x10de; });
+        for (const auto &item : adapters) {
+            device.Reset();
+            if (FAILED(D3D11CreateDevice(item.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+                                         D3D11_SDK_VERSION, &device, nullptr, nullptr)))
+                continue;
+            texture = static_cast<ID3D11Texture2D *>(surface.texture(surface.handle, device.Get()));
+            qInfo() << "NVDEC texture adapter" << QString::fromWCharArray(item.desc.Description) << bool(texture);
+            if (texture && item.desc.VendorId != 0x10de)
+                return false;
+            if (texture)
+                break;
+        }
     }
     if (!texture)
         return false;
@@ -164,23 +179,42 @@ bool checkD3D11(const RemoteSurface &surface)
 }
 #endif
 
+QByteArray largerKey()
+{
+    return QByteArray::fromHex("000000010910000000016764002aacb201405ff2e0220000030002000003"
+        "00f11e3064900000000168ebc3cb22c000000165888404bffee8c9fccb2b"
+        "2fe3d437b34629b349a71cc23d1d30eaf51ca3e4368c45e5110c00000300"
+        "000300000300c003a02c69759100dd780000064800d784b426a1d41701a8"
+        "1de2823a853080100000030000030000030000030000030016f1");
+}
+
+QByteArray deltaFrame()
+{
+    return QByteArray::fromHex("000000010930000001419a3b109ffdf100009780");
+}
+
 bool checkRed(void *context, int width, int height, const uint8_t *luma, int stride, const uint8_t *uv, int uvStride)
 {
     return QSize(width, height) == *static_cast<QSize *>(context) && luma && uv && stride >= width && uvStride >= width &&
            luma[0] > 65 && luma[0] < 100 && uv[0] < 120 && uv[1] > 200;
 }
 
-bool fillRed(void *, uint8_t *luma, int stride, uint8_t *uv, int uvStride)
+bool fillSize(QSize size, uint8_t *luma, int stride, uint8_t *uv, int uvStride)
 {
-    for (int row = 0; row < 180; ++row)
-        std::memset(luma + row * stride, 81, 320);
-    for (int row = 0; row < 90; ++row) {
-        for (int col = 0; col < 320; col += 2) {
+    for (int row = 0; row < size.height(); ++row)
+        std::memset(luma + row * stride, 81, size.width());
+    for (int row = 0; row < size.height() / 2; ++row) {
+        for (int col = 0; col < size.width(); col += 2) {
             uv[row * uvStride + col] = 90;
             uv[row * uvStride + col + 1] = 240;
         }
     }
     return true;
+}
+
+bool fillRed(void *, uint8_t *luma, int stride, uint8_t *uv, int uvStride)
+{
+    return fillSize({320, 180}, luma, stride, uv, uvStride);
 }
 
 bool saveKey(void *context, const uint8_t *data, size_t size, bool key)
@@ -193,9 +227,104 @@ bool saveKey(void *context, const uint8_t *data, size_t size, bool key)
 
 }
 
+#ifdef _WIN32
+int decodeDxva()
+{
+    using Handle = std::unique_ptr<void, void (*)(void *)>;
+    const auto &api = remote::dxvaVideo();
+    const auto &nv = remote::hardwareVideo();
+    std::vector<std::pair<QSize, QByteArray>> encoded;
+    if (remote::supportsHardwareVideo(true)) {
+        for (const auto &quality : {remote::VideoQualities[0], remote::VideoQualities[2]}) {
+            const auto [w, h] = quality.limit;
+            Handle encoder(nv.openEncoder(w, h, quality.fps, quality.maxBitrate), nv.closeEncoder);
+            struct Job { QSize size; QByteArray bytes; } job{{w, h}, {}};
+            const auto fill = [](void *p, uint8_t *y, int stride, uint8_t *uv, int uvStride) {
+                return fillSize(static_cast<Job *>(p)->size, y, stride, uv, uvStride);
+            };
+            const auto write = [](void *p, const uint8_t *data, size_t size, bool key) {
+                return saveKey(&static_cast<Job *>(p)->bytes, data, size, key);
+            };
+            if (!encoder || !nv.encode(encoder.get(), quality.fps, quality.maxBitrate, true, &job, fill, write))
+                return 1;
+            encoded.emplace_back(job.size, job.bytes);
+        }
+    }
+    int tested = 0, failures = 0;
+    for (const auto &item : remote::videoAdapters()) {
+        qInfo() << "DXVA" << QString::fromWCharArray(item.desc.Description);
+        Handle decoder(remote::openDxvaDecoder(item), api.closeDecoder);
+        if (!decoder) {
+            qInfo() << "No DXVA H.264 decoder opened";
+            continue;
+        }
+        ++tested;
+        const auto check = [&](const QByteArray &bytes, QSize expected) {
+            RemoteSurface frame{};
+            if (!api.decode(decoder.get(), reinterpret_cast<const uint8_t *>(bytes.constData()),
+                            size_t(bytes.size()), &frame) || !frame.handle) {
+                qWarning() << "decode failed";
+                return false;
+            }
+            Handle lease(frame.handle, frame.release);
+            qInfo() << "frame" << frame.width << frame.height;
+            return QSize(frame.width, frame.height) == expected && frame.read(frame.handle, &expected, checkRed) &&
+                   checkD3D11(frame, &item.desc.AdapterLuid);
+        };
+        const auto idr = remote::test::redIdr320x180();
+        const auto *data = reinterpret_cast<const uint8_t *>(idr.constData());
+        RemoteSurface held{};
+        if (api.decode(decoder.get(), data, MaxH264FrameBytes + 1, &held) ||
+            api.decode(decoder.get(), nullptr, 0, &held) ||
+            !api.decode(decoder.get(), data, idr.size(), &held) || !held.handle) {
+            ++failures;
+            qCritical() << "FAIL: DXVA invalid input or initial frame";
+            continue;
+        }
+        Handle lease(held.handle, held.release);
+        if (!check(deltaFrame(), {320, 180}) || !check(largerKey(), {640, 360}) ||
+            !check(idr, {320, 180}) || !check(deltaFrame(), {320, 180})) {
+            ++failures;
+            qCritical() << "FAIL: DXVA bitstream or GPU readback";
+        }
+        for (const auto &[size, bytes] : encoded) {
+            if (!check(bytes, size)) {
+                qCritical() << "FAIL: NVENC to DXVA" << size;
+                ++failures;
+            }
+        }
+        // One old lease and four new ones fill the pool. Releasing a slot
+        // should let the next frame through without reopening the decoder.
+        std::vector<Handle> leases;
+        bool bounded = true;
+        for (int i = 0; i < 5; ++i) {
+            RemoteSurface output{};
+            const bool ok = api.decode(decoder.get(), data, idr.size(), &output);
+            if (output.handle)
+                leases.emplace_back(output.handle, output.release);
+            bounded &= ok && bool(output.handle) == (i < 4);
+        }
+        leases.clear();
+        if (!bounded || !check(idr, {320, 180})) {
+            qCritical() << "FAIL: DXVA surface pool exhaustion or recovery";
+            ++failures;
+        }
+        decoder.reset();
+        QSize expected(320, 180);
+        if (!held.read(held.handle, &expected, checkRed) || !checkD3D11(held, &item.desc.AdapterLuid)) {
+            ++failures;
+            qCritical() << "FAIL: retained DXVA surface";
+        }
+    }
+    return failures ? 1 : tested ? 0 : 77;
+}
+#endif
+
 int main(int argc, char **argv)
 {
 #ifdef _WIN32
+    if (argc == 2 && std::strcmp(argv[1], "--decode-dxva") == 0)
+        return decodeDxva();
     if (argc == 2 && std::strcmp(argv[1], "--probe-dxva") == 0)
         return probeVideoAdapters();
 #endif
@@ -204,6 +333,7 @@ int main(int argc, char **argv)
               "Use --require-encoder to require both hardware encoding and decoding.");
 #ifdef _WIN32
         qInfo("Use --probe-dxva to check H.265/H.264 decoder creation on each Windows adapter.");
+        qInfo("Use --decode-dxva to test H.264 decoding, resizing and texture leases on each adapter.");
 #endif
         return 0;
     }
@@ -237,12 +367,8 @@ int main(int argc, char **argv)
                surface.read(lease.get(), &expected, checkRed);
     };
     const auto key = remote::test::redIdr320x180();
-    const auto larger = QByteArray::fromHex("000000010910000000016764002aacb201405ff2e0220000030002000003"
-        "00f11e3064900000000168ebc3cb22c000000165888404bffee8c9fccb2b"
-        "2fe3d437b34629b349a71cc23d1d30eaf51ca3e4368c45e5110c00000300"
-        "000300000300c003a02c69759100dd780000064800d784b426a1d41701a8"
-        "1de2823a853080100000030000030000030000030000030016f1");
-    const auto delta = QByteArray::fromHex("000000010930000001419a3b109ffdf100009780");
+    const auto larger = largerKey();
+    const auto delta = deltaFrame();
     if (decode({}) || decode(QByteArray::fromHex("000001")) || !decode(key) || !decode(delta) || !decode(key)) {
         qCritical() << "FAIL: H.264 High 4.2 IDR/P/IDR decode or invalid input handling";
         return 1;
