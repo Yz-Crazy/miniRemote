@@ -129,7 +129,11 @@ int main(int argc, char *argv[])
                                         : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
     SessionPresentation presentation(session);
 #ifdef MINIREMOTE_WEBRTC_VIDEO
+#ifdef MINIREMOTE_NATIVE_DXGI
+    session.setVideoFactory(remote::nativeVideoFactory, remote::Session::ViewerVideo::HardwareH264Only);
+#else
     session.setVideoFactory(remote::nativeVideoFactory);
+#endif
 #ifdef Q_OS_WIN
     session.setAudioDriver(mode == remote::Session::Host ? remote::captureSystemAudio : remote::playSystemAudio);
 #elif defined(Q_OS_MACOS)

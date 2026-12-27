@@ -23,6 +23,12 @@ $options += @("-DMINIREMOTE_M0_RTC_DIR=$PWD/out/rtc", "-DMINIREMOTE_NV_HEADERS=$
 
 在完整源码的 Windows Release 构建中执行 `ctest --preset windows-release -R '^m1-viewer(-scale-150)?$' --no-tests=error --output-on-failure`。与独立测试串行运行，避免争用发现端口。`sessionWindowLifecycle` 覆盖错误验证码、四次正常连接、最小化后断开与复连、旧帧和统计清理。将 JUnit、依赖清单和测试日志归档到当轮证据目录。回环使用合成画面和测试输入接收器，双机验收另行记录。
 
+### Windows 原生会话窗口回归
+
+在 Windows `full` 构建目录下运行 `ctest -R '^m2-dxgi-preview(-scale-150)?$' -V --no-tests=error`。使用支持 NVENC 和 NVDEC 的 NVIDIA 显卡，保持桌面已解锁、测试窗口可见且无遮挡。核对两轮的 `nativeSessionWindow` 和 `dxgiPreview` 都实际执行并通过。缺硬件导致跳过时对应硬件检查记为 `NOT_RUN`。
+
+本机回环用红色合成帧检查普通窗口和最大化窗口进出全屏、鼠标位置，以及打开会话信息、切换画质、关闭面板后两处采样点的颜色。静止帧用例单独检查裁剪恢复，不依赖下一帧到达。150% 用例通过 Qt 缩放因子运行。跨屏 DPI 变化、双机延迟与物理显示帧率需要另测。
+
 ### Windows NVIDIA 旧驱动验证
 
 在 Windows x64 开发者终端中使用固定提交的 RTC 产物和两套 FFmpeg/nv-codec-headers。下面的路径沿用 Windows CI 布局。旧接口只用于 Windows 会话编解码和 `m1-h264-tests`，不改变独立 M0 探针和外部 FFmpeg 的版本要求。

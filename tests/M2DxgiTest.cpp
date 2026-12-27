@@ -32,6 +32,7 @@ private slots:
         QTest::newRow("missing-h264-texture") << 0;
         QTest::newRow("vp8-is-rejected") << 1;
         QTest::newRow("legacy-jpeg-is-rejected") << 2;
+        QTest::newRow("vp8-only-host-is-rejected") << 3;
     }
 
     void sessionPreview()
@@ -39,16 +40,19 @@ private slots:
         QFETCH(int, mode);
         const bool vp8 = mode == 1;
         const bool jpeg = mode == 2;
-        test::TestPeer::encoders = test::TestPeer::decoders = vp8 ? VideoCodec::Vp8Libvpx : VideoCodec::H264Hardware;
+        const auto both = VideoCodec::Vp8Libvpx | VideoCodec::H264Hardware;
+        QScopedValueRollback<VideoCodecs> encoders(test::TestPeer::encoders,
+                                                   mode == 3 ? VideoCodecs(VideoCodec::Vp8Libvpx) : both);
+        QScopedValueRollback<VideoCodecs> decoders(test::TestPeer::decoders,
+                                                   vp8 ? VideoCodecs(VideoCodec::Vp8Libvpx) : both);
         QTemporaryDir data;
         QVERIFY(data.isValid());
         Session host(Session::Host, data.filePath("host"));
         Session viewer(Session::Viewer, data.filePath("viewer"));
         SessionPresentation presentation(viewer);
-        if (!jpeg) {
+        viewer.setVideoFactory(test::TestPeer::factory, Session::ViewerVideo::HardwareH264Only);
+        if (!jpeg)
             host.setVideoFactory(test::TestPeer::factory);
-            viewer.setVideoFactory(test::TestPeer::factory);
-        }
         PreviewSource source(host, [] {
             QImage picture(320, 180, QImage::Format_RGB32);
             picture.fill(Qt::blue);
@@ -72,16 +76,9 @@ private slots:
         QVERIFY(preview->nativeRtcVideo());
         preview->beginAttempt();
         viewer.connectTo(host.deviceId(), host.temporaryPassword());
-        if (vp8) {
-            QTRY_VERIFY(viewer.status().contains("H.264 硬件解码器"));
-            QVERIFY(!viewer.previewAvailable());
-            QVERIFY(viewer.state() != Session::Connected);
-            QVERIFY(preview->frame().isNull());
-            QVERIFY(!preview->dxgiActive() && preview->dxgiError().isEmpty());
-            return;
-        }
-        if (jpeg) {
-            QTRY_VERIFY(viewer.status().contains("Windows full 主控"));
+        if (mode != 0) {
+            const auto reason = vp8 ? "H.264 硬件解码器" : jpeg ? "Windows full 主控" : "没有共同可用";
+            QTRY_VERIFY(viewer.status().contains(reason));
             QVERIFY(!viewer.previewAvailable());
             QVERIFY(viewer.state() != Session::Connected);
             QVERIFY(preview->frame().isNull());
@@ -89,20 +86,135 @@ private slots:
             return;
         }
         QTRY_VERIFY(viewer.hasPreviewFrame() && window->isExposed());
-        if (vp8) {
-            QTRY_VERIFY(preview->dxgiActive());
-            QVERIFY(!preview->gpuTexture() && preview->dxgiError().isEmpty());
-            QVERIFY(preview->clickToFirstSwapMs() >= 0 && !status->isVisible());
-        } else {
-            QTRY_VERIFY(!preview->dxgiError().isEmpty());
-            QVERIFY(!preview->dxgiActive() && !toggle->isEnabled() && status->isVisible());
-            QCOMPARE(status->property("text").toString(), preview->dxgiError());
-            QCOMPARE(panel->property("dxgiError").toString(), preview->dxgiError());
-            QCOMPARE(preview->clickToFirstSwapMs(), -1);
-            QCOMPARE(preview->sampleSwapDelayMs(), -1.);
-        }
+        QVERIFY(viewer.details().hardwareVideo);
+        QTRY_VERIFY(!preview->dxgiError().isEmpty());
+        QVERIFY(!preview->dxgiActive() && !toggle->isEnabled() && status->isVisible());
+        const auto dxgiError = preview->dxgiError();
+        QCOMPARE(status->property("text").toString(), dxgiError);
+        QCOMPARE(panel->property("dxgiError").toString(), dxgiError);
+        QCOMPARE(preview->clickToFirstSwapMs(), -1);
+        QCOMPARE(preview->sampleSwapDelayMs(), -1.);
         viewer.disconnectPeer();
         QTRY_VERIFY(!preview->dxgiActive() && preview->dxgiError().isEmpty());
+    }
+
+    void nativeSessionWindow()
+    {
+        if (!supportsHardwareVideo(true) || !supportsHardwareVideo(false))
+            QSKIP("requires NVENC and NVDEC");
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        QList<InputEvent> clicks;
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        SessionPresentation presentation(viewer);
+        host.setVideoFactory(nativeVideoFactory);
+        viewer.setVideoFactory(nativeVideoFactory, Session::ViewerVideo::HardwareH264Only);
+        QImage picture(320, 180, QImage::Format_RGB32);
+        picture.fill(Qt::red);
+        PreviewSource source(host, [&] { return picture; });
+        QVERIFY(host.setInputReceiver([&](const InputEvent &event) {
+            if (event.type == InputEvent::ButtonDown)
+                clicks.append(event);
+        }));
+        host.setControlAllowed(true);
+        QVERIFY(host.startListening(0));
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{"presentation", QVariant::fromValue(&presentation)}, {"deviceId", host.deviceId()}});
+        engine.load(QUrl("qrc:/viewer/SessionWindow.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        auto *preview = window->findChild<PreviewItem *>();
+        auto *full = window->findChild<QQuickItem *>("fullScreenButton");
+        auto *mouse = window->findChild<QQuickItem *>("forwardMouse");
+        auto *info = window->findChild<QQuickItem *>("sessionInfoButton");
+        auto *quality = window->findChild<QQuickItem *>("qualityButton");
+        auto *menu = window->findChild<QObject *>("qualityMenu");
+        QVERIFY(preview && full && mouse && info && quality && menu);
+        window->resize(640, 480);
+        preview->beginAttempt();
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY_WITH_TIMEOUT(preview->dxgiActive() || viewer.state() == Session::Idle, 10000);
+        QVERIFY2(preview->dxgiActive(), qPrintable(viewer.status() + " / " + host.status()));
+        QVERIFY(viewer.details().hardwareVideo && preview->gpuTexture());
+        window->requestActivate();
+        QTRY_VERIFY(window->isActive() && mouse->isEnabled());
+        auto click = [window](QQuickItem *item) {
+            QTest::mouseClick(window, Qt::LeftButton, {}, item->mapToScene(item->boundingRect().center()).toPoint());
+        };
+        const auto parent = reinterpret_cast<HWND>(window->winId());
+        const auto child = FindWindowExW(parent, nullptr, L"STATIC", L"miniRemote.DXGI");
+        QVERIFY(child);
+        auto matchesWindow = [&] {
+            RECT bounds{};
+            if (!GetWindowRect(child, &bounds))
+                return false;
+            MapWindowPoints(nullptr, parent, reinterpret_cast<POINT *>(&bounds), 2);
+            const auto dpr = window->effectiveDevicePixelRatio();
+            QRectF target({}, QSizeF(320, 180).scaled(preview->size(), Qt::KeepAspectRatio));
+            target.moveCenter(preview->mapToScene(preview->boundingRect().center()));
+            return QRect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top)
+                   == QRectF(target.topLeft() * dpr, target.size() * dpr).toAlignedRect();
+        };
+        QTRY_VERIFY(matchesWindow());
+        click(mouse);
+        QTRY_VERIFY(preview->mouseSession());
+        QTest::mouseClick(window, Qt::LeftButton, {}, preview->mapToScene({100, 4}).toPoint());
+        click(full);
+        QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
+        QTRY_VERIFY(matchesWindow());
+        QTRY_VERIFY(preview->mouseSession());
+        const auto size = QSizeF(320, 180).scaled(preview->size(), Qt::KeepAspectRatio);
+        const auto center = preview->mapToScene(preview->boundingRect().center());
+        const auto point = center + QPointF(size.width() / 4, -size.height() / 4);
+        QTest::mouseClick(window, Qt::LeftButton, {}, point.toPoint());
+        QTRY_COMPARE(clicks.size(), 1);
+        QVERIFY(qAbs(int(clicks.front().horizontal) - 49152) < 500);
+        QVERIFY(qAbs(int(clicks.front().vertical) - 16384) < 500);
+        click(full);
+        QTRY_COMPARE(window->visibility(), QWindow::Windowed);
+        QTRY_COMPARE(window->size(), QSize(640, 480));
+        QTRY_VERIFY(matchesWindow());
+        click(info);
+        QTRY_VERIFY(!preview->property("panelArea").toRectF().isEmpty());
+        const auto panel = preview->property("panelArea").toRectF();
+        click(quality);
+        QTRY_VERIFY(menu->property("visible").toBool());
+        QQuickItem *standard = nullptr;
+        QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, standard), Q_ARG(int, 1)));
+        QTRY_VERIFY(standard && standard->isVisible() && standard->width() > 0);
+        const auto menuArea = preview->property("menuArea").toRectF();
+        QVERIFY(!menuArea.isEmpty());
+        click(standard);
+        QTRY_COMPARE(viewer.details().qualityIndex, 1);
+        QTRY_VERIFY(preview->property("menuArea").toRectF().isEmpty());
+        if (!preview->property("panelArea").toRectF().isEmpty())
+            click(info);
+        QTRY_VERIFY(preview->property("panelArea").toRectF().isEmpty());
+        QTRY_VERIFY(matchesWindow());
+        QVERIFY(preview->dxgiActive() && preview->dxgiError().isEmpty());
+        QCOMPARE(clicks.size(), 1);
+        // The native child is composed outside Qt Quick. Sample only the test window.
+        QRectF video({}, QSizeF(320, 180).scaled(preview->size(), Qt::KeepAspectRatio));
+        video.moveCenter(preview->mapToScene(preview->boundingRect().center()));
+        for (const auto &area : {panel, menuArea}) {
+            const auto exposed = area.intersected(video);
+            QVERIFY(!exposed.isEmpty());
+            const auto pos = exposed.center() * window->effectiveDevicePixelRatio();
+            QTRY_VERIFY(isRed(parent, qRound(pos.x()), qRound(pos.y())));
+        }
+        window->showMaximized();
+        QTRY_COMPARE(window->visibility(), QWindow::Maximized);
+        QTRY_VERIFY(matchesWindow());
+        click(full);
+        QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
+        QTRY_VERIFY(matchesWindow());
+        click(full);
+        QTRY_COMPARE(window->visibility(), QWindow::Maximized);
+        QTRY_VERIFY(matchesWindow());
+        viewer.disconnectPeer();
+        QTRY_VERIFY(!IsWindow(child));
     }
 
     void dxgiPreview()
@@ -162,6 +274,10 @@ private slots:
         QTRY_VERIFY(!covered(50) && covered(150) && !covered(250));
         preview.setProperty("panelArea", QRectF());
         QTRY_VERIFY(covered(50) && !covered(250));
+        preview.setProperty("menuArea", QRectF());
+        QTRY_VERIFY(covered(50) && covered(250));
+        QTRY_VERIFY(isRed(child(), qRound(50 * dpr), qRound(20 * dpr)));
+        QTRY_VERIFY(isRed(child(), qRound(250 * dpr), qRound(20 * dpr)));
         preview.setVisible(false);
         QVERIFY(child() && !IsWindowVisible(child()));
         preview.setVisible(true);
@@ -191,6 +307,22 @@ private slots:
         QTRY_VERIFY(preview.dxgiActive() && child());
         preview.setFrame({});
         QVERIFY(!preview.dxgiActive() && !preview.gpuTexture() && !child());
+    }
+private:
+    static bool isRed(HWND window, int x, int y)
+    {
+        POINT point{x, y};
+        if (!window || !ClientToScreen(window, &point))
+            return false;
+        const auto top = GetAncestor(window, GA_ROOT);
+        if (GetAncestor(WindowFromPoint(point), GA_ROOT) != top)
+            return false;
+        const auto dc = GetDC(nullptr);
+        if (!dc)
+            return false;
+        const auto color = GetPixel(dc, point.x, point.y);
+        ReleaseDC(nullptr, dc);
+        return GetRValue(color) > 200 && GetGValue(color) < 50 && GetBValue(color) < 50;
     }
 };
 

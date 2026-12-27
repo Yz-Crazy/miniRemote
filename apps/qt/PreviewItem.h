@@ -8,6 +8,10 @@
 #include <QQuickItem>
 #include <QSet>
 #include <QString>
+#ifdef MINIREMOTE_NATIVE_DXGI
+#include <QTimer>
+#include <QWinEventNotifier>
+#endif
 
 #ifdef MINIREMOTE_NATIVE_DXGI
 namespace remote { class DxgiPreview; }
@@ -83,10 +87,14 @@ protected:
 private:
 #ifdef MINIREMOTE_NATIVE_DXGI
     void stopDxgi();
+    void schedulePresent(int delayMs = 0);
     void presentDxgi();
     void setDxgiError(const QString &error);
     std::unique_ptr<remote::DxgiPreview> dxgi_;
-    bool retryPending_ = false;
+    std::unique_ptr<QWinEventNotifier> frameLatencyNotifier_;
+    bool framePermit_ = false;
+    QRect videoPixels() const;
+    QTimer presentTimer_;
 #endif
     QString dxgiError_;
     QRectF panelArea_, menuArea_;

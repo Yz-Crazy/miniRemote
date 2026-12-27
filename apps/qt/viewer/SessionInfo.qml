@@ -48,7 +48,7 @@ Popup {
     }
 
     width: Math.min(398, parent.width - 20)
-    height: Math.min(parent.height - y - 10, rows.implicitHeight + heading.implicitHeight + 48)
+    height: Math.min(Overlay.overlay.height - y - 10, rows.implicitHeight + heading.implicitHeight + 48)
     padding: 16
     modal: false
     dim: false

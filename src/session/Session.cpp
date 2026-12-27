@@ -1019,10 +1019,12 @@ void Session::sampleStats()
     emit statsChanged();
 }
 
-void Session::setVideoFactory(VideoPeer::Factory factory)
+void Session::setVideoFactory(VideoPeer::Factory factory, ViewerVideo policy)
 {
-    if (state() == Idle && !listening())
+    if (state() == Idle && !listening()) {
         videoFactory_ = factory;
+        viewerVideo_ = policy;
+    }
 }
 
 bool Session::setInputReceiver(InputReceiver receiver)
@@ -1444,11 +1446,11 @@ void Session::receiveHello(const QJsonObject &message)
             return;
         }
         requestedDecoders_ = videoFactory_.capabilities(false);
-#ifdef MINIREMOTE_NATIVE_DXGI
-        requestedDecoders_ &= VideoCodecs(VideoCodec::H264Hardware);
-#endif
+        if (viewerVideo_ == ViewerVideo::HardwareH264Only)
+            requestedDecoders_ &= VideoCodecs(VideoCodec::H264Hardware);
         if (!requestedDecoders_) {
-            finish(tr("主控端没有可用的 H.264 硬件解码器。"), "close");
+            finish(viewerVideo_ == ViewerVideo::HardwareH264Only
+                       ? tr("主控端没有可用的 H.264 硬件解码器。") : tr("主控端没有可用的视频解码器。"), "close");
             return;
         }
         request.insert("video_decoders", requestedDecoders_.toInt());
@@ -1533,12 +1535,11 @@ void Session::receiveRequest(const QJsonObject &message)
 void Session::receiveAuthorization(const QJsonObject &message)
 {
     const bool rtc = message.contains("video");
-#ifdef MINIREMOTE_NATIVE_DXGI
-    if (!rtc) {
+    // Legacy RTC approvals without negotiated capabilities imply VP8.
+    if (viewerVideo_ == ViewerVideo::HardwareH264Only && (!rtc || !requestedDecoders_)) {
         finish(tr("Windows full 主控仅支持原生 H.264 视频，请升级被控端后重连。"), "close");
         return;
     }
-#endif
     if ((rtc && !usesVideo()) || (usesVideo() && message.contains("preview")) ||
         (requestedDecoders_ && !rtc) || (!requestedDecoders_ && message.contains("video_encoders"))) {
         finish(tr("两端视频版本不匹配，请使用同一版本的客户端。"), "close");

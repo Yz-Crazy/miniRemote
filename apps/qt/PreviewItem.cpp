@@ -1,7 +1,6 @@
 #include "PreviewItem.h"
 #ifdef MINIREMOTE_NATIVE_DXGI
 #include "windows/media/DxgiPreview.h"
-#include <QTimer>
 #endif
 #include <QSGSimpleTextureNode>
 #include <QSGTexture>
@@ -22,6 +21,8 @@ PreviewItem::PreviewItem(QQuickItem *parent) : QQuickItem(parent)
     setFlag(ItemHasContents);
 #ifdef MINIREMOTE_NATIVE_DXGI
     connect(this, &PreviewItem::overlaysChanged, this, &QQuickItem::polish);
+    presentTimer_.setSingleShot(true);
+    connect(&presentTimer_, &QTimer::timeout, this, &PreviewItem::presentDxgi);
 #endif
 }
 
@@ -52,6 +53,9 @@ void PreviewItem::setDxgiError(const QString &error)
 
 void PreviewItem::stopDxgi()
 {
+    presentTimer_.stop();
+    frameLatencyNotifier_.reset();
+    framePermit_ = false;
     dxgi_.reset();
     presentationClock_.invalidate();
     presentedFrames_ = swapSamples_ = 0;
@@ -80,7 +84,23 @@ void PreviewItem::itemChange(ItemChange change, const ItemChangeData &data)
 void PreviewItem::updatePolish()
 {
     if (nativeRtcVideo() && dxgiError_.isEmpty() && frame_.isValid())
-        presentDxgi();
+        schedulePresent();
+}
+
+void PreviewItem::schedulePresent(int delayMs)
+{
+    if (!presentTimer_.isActive() || delayMs == 0)
+        presentTimer_.start(delayMs);
+}
+
+static QRect physicalRect(QRectF area, qreal scale)
+{
+    return QRectF(area.topLeft() * scale, area.size() * scale).toAlignedRect();
+}
+
+QRect PreviewItem::videoPixels() const
+{
+    return physicalRect(mapRectToScene(frameRect()), window()->effectiveDevicePixelRatio());
 }
 
 void PreviewItem::presentDxgi()
@@ -93,29 +113,36 @@ void PreviewItem::presentDxgi()
     if (!presentationClock_.isValid())
         presentationClock_.start();
     const auto scale = window()->effectiveDevicePixelRatio();
-    const auto pixels = [scale](QRectF area) {
-        return QRectF(area.topLeft() * scale, area.size() * scale).toAlignedRect();
-    };
     if (!dxgi_)
         dxgi_ = std::make_unique<remote::DxgiPreview>();
     using Result = remote::DxgiPreview::Result;
     auto result = Result::Failed;
-    if (dxgi_->position(reinterpret_cast<HWND>(window()->winId()), pixels(mapRectToScene(frameRect())),
-                        pixels(panelArea_), pixels(menuArea_))) {
-        if (dxgiActive_ && lastPainted_ == revision_ && dxgi_->visible())
+    if (dxgi_->position(reinterpret_cast<HWND>(window()->winId()), videoPixels(),
+                        physicalRect(panelArea_, scale), physicalRect(menuArea_, scale))) {
+        if (dxgiActive_ && lastPainted_ == revision_ && !dxgi_->needsPresent())
             return;
-        result = dxgi_->present(frame_);
+        if (!frameLatencyNotifier_) {
+            if (!dxgi_->prepare(frame_)) {
+                result = Result::Failed;
+            } else {
+                frameLatencyNotifier_ = std::make_unique<QWinEventNotifier>(dxgi_->frameLatencyWaitableObject(), this);
+                connect(frameLatencyNotifier_.get(), &QWinEventNotifier::activated, this, [this] {
+                    framePermit_ = true;
+                    schedulePresent();
+                });
+                return;
+            }
+        } else if (!framePermit_) {
+            return;
+        } else {
+            framePermit_ = false;
+            result = dxgi_->present(frame_);
+        }
     }
     if (result == Result::Busy) {
-        // Keep just the current frame. A later arrival supersedes this retry.
-        if (!retryPending_) {
-            retryPending_ = true;
-            QTimer::singleShot(4, this, [this] {
-                retryPending_ = false;
-                if (dxgi_ && (lastPainted_ != revision_ || !dxgi_->visible()))
-                    presentDxgi();
-            });
-        }
+        // Keep the consumed frame slot available for one bounded retry.
+        framePermit_ = true;
+        schedulePresent(4);
         return;
     }
     if (result == Result::Failed) {
@@ -250,7 +277,7 @@ void PreviewItem::setFrame(const remote::VideoFrame &frame)
 #ifdef MINIREMOTE_NATIVE_DXGI
     if (nativeRtcVideo()) {
         if (frame.isValid() && dxgiError_.isEmpty())
-            presentDxgi();
+            schedulePresent();
         if (resized)
             emit frameChanged();
         return;
@@ -359,7 +386,18 @@ void PreviewItem::releaseInput()
 
 bool PreviewItem::forwardMouse(QPointF position, InputEvent::Type type, qint16 value)
 {
+#ifdef MINIREMOTE_NATIVE_DXGI
+    if (!window() || !dxgiActive_)
+        return false;
+    // Match the physical edges of the native child, including fractional DPI rounding.
+    const QRectF target(videoPixels());
+    const auto scene = mapToScene(position);
+    if (panelArea_.contains(scene) || menuArea_.contains(scene))
+        return false;
+    position = scene * window()->effectiveDevicePixelRatio();
+#else
     const auto target = frameRect();
+#endif
     if (!mouseSession_ || target.isEmpty() || !target.contains(position) ||
         position.x() >= target.right() || position.y() >= target.bottom())
         return false;

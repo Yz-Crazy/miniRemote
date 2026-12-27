@@ -22,6 +22,7 @@ ApplicationWindow {
     color: "#090c10"
     // Only a connection transition should restore a window minimized by the user.
     readonly property bool connected: presentation.state === Session.Connected
+    property bool restoreMaximized: false
     visibility: connected ? Window.Windowed : Window.Hidden
     onClosing: presentation.disconnectPeer()
     Component.onCompleted: {
@@ -88,7 +89,7 @@ ApplicationWindow {
             spacing: remoteWindow.compact ? 4 : 10
             Label {
                 objectName: "controlStatus"
-                visible: !forwardMouse.visible || remoteWindow.width >= 850
+                visible: (!forwardMouse.visible && (!preview.nativeVideo || !remoteWindow.compact)) || remoteWindow.width >= 850
                 text: remoteWindow.presentation.controlAllowed ? qsTr("控制通道已授权") : qsTr("只读预览")
                 color: Theme.accent
                 font.weight: Font.DemiBold
@@ -116,6 +117,7 @@ ApplicationWindow {
             }
             Label {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 color: Theme.text
                 elide: Text.ElideRight
                 text: remoteWindow.presentation.status
@@ -152,8 +154,25 @@ ApplicationWindow {
             Button {
                 objectName: "sessionInfoButton"
                 focusPolicy: Qt.TabFocus
-                text: qsTr("会话信息")
+                text: preview.nativeVideo && remoteWindow.compact ? qsTr("信息") : qsTr("会话信息")
                 onClicked: sessionInfo.visible ? sessionInfo.close() : sessionInfo.open()
+            }
+            Button {
+                objectName: "fullScreenButton"
+                visible: preview.nativeVideo
+                focusPolicy: Qt.TabFocus
+                text: remoteWindow.visibility === Window.FullScreen ? qsTr("退出全屏") : qsTr("全屏")
+                onClicked: {
+                    if (remoteWindow.visibility === Window.FullScreen) {
+                        if (remoteWindow.restoreMaximized)
+                            remoteWindow.showMaximized()
+                        else
+                            remoteWindow.showNormal()
+                    } else {
+                        remoteWindow.restoreMaximized = remoteWindow.visibility === Window.Maximized
+                        remoteWindow.showFullScreen()
+                    }
+                }
             }
             Button {
                 objectName: "endSessionButton"
@@ -172,11 +191,12 @@ ApplicationWindow {
         dxgiActive: preview.dxgiActive
         dxgiError: preview.dxgiError
         qualityName: remoteWindow.qualityNames[remoteWindow.info.qualityIndex] || "—"
-        parent: Overlay.overlay
+        // A toolbar press must not auto-close the panel before the button toggles it.
+        parent: toolbar
         x: parent.width - width - 10
         y: toolbar.height + 6
         closePolicy: forwardMouse.checked || forwardKeyboard.checked ? Popup.NoAutoClose
-                                                                      : Popup.CloseOnPressOutside | Popup.CloseOnEscape
+                                                                      : Popup.CloseOnPressOutsideParent | Popup.CloseOnEscape
     }
 
     PreviewItem {

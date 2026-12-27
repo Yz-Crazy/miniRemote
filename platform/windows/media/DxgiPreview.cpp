@@ -2,9 +2,15 @@
 
 namespace remote {
 using Microsoft::WRL::ComPtr;
+namespace {
+constexpr UINT SwapChainFlags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+}
 
 DxgiPreview::~DxgiPreview()
 {
+    if (frameLatencyHandle_)
+        CloseHandle(frameLatencyHandle_);
+    latencyChain_.Reset();
     chain_.Reset();
     if (child_ && IsWindow(child_))
         DestroyWindow(child_);
@@ -74,6 +80,8 @@ bool DxgiPreview::position(HWND parent, QRect target, QRect panel, QRect menu)
     target_ = target;
     panel_ = panel;
     menu_ = menu;
+    // Newly exposed pixels need a successful Present even when the video is paused.
+    regionChanged_ = true;
     return true;
 }
 
@@ -95,10 +103,12 @@ bool DxgiPreview::prepareBuffers(UINT width, UINT height)
         desc.BufferCount = 2;
         desc.Scaling = DXGI_SCALING_STRETCH;
         desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-        if (FAILED(factory->CreateSwapChainForHwnd(device_.Get(), child_, &desc, nullptr, nullptr, &chain_)))
+        desc.Flags = SwapChainFlags;
+        if (FAILED(factory->CreateSwapChainForHwnd(device_.Get(), child_, &desc, nullptr, nullptr, &chain_)) ||
+            FAILED(chain_.As(&latencyChain_)) || FAILED(latencyChain_->SetMaximumFrameLatency(1)))
             return false;
     } else if ((width != width_ || height != height_) &&
-               FAILED(chain_->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0))) {
+               FAILED(chain_->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, SwapChainFlags))) {
         return false;
     }
     width_ = width;
@@ -123,6 +133,20 @@ bool DxgiPreview::copyTexture(const VideoFrame &frame, ID3D11Texture2D *buffer)
     return true;
 }
 
+bool DxgiPreview::prepare(const VideoFrame &frame)
+{
+    if (!frame.isValid() || !frame.getNativeResource || !prepareBuffers(frame.width, frame.height))
+        return false;
+    if (!frameLatencyHandle_)
+        frameLatencyHandle_ = latencyChain_->GetFrameLatencyWaitableObject();
+    return frameLatencyHandle_ != nullptr;
+}
+
+HANDLE DxgiPreview::frameLatencyWaitableObject() const
+{
+    return frameLatencyHandle_;
+}
+
 DxgiPreview::Result DxgiPreview::present(const VideoFrame &frame)
 {
     if (!frame.isValid() || !frame.getNativeResource || !prepareBuffers(frame.width, frame.height))
@@ -135,6 +159,7 @@ DxgiPreview::Result DxgiPreview::present(const VideoFrame &frame)
         return Result::Busy;
     if (result != S_OK)
         return Result::Failed;
+    regionChanged_ = false;
     if (!IsWindowVisible(child_))
         ShowWindow(child_, SW_SHOWNOACTIVATE);
     return Result::Presented;

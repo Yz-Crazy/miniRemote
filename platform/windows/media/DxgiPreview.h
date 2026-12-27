@@ -19,8 +19,10 @@ public:
     ~DxgiPreview();
 
     bool position(HWND parent, QRect target, QRect panel, QRect menu);
+    bool prepare(const VideoFrame &frame);
+    HANDLE frameLatencyWaitableObject() const;
     void hide();
-    bool visible() const { return child_ && IsWindowVisible(child_); }
+    bool needsPresent() const { return regionChanged_ || !IsWindowVisible(child_); }
     Result present(const VideoFrame &frame);
 
 private:
@@ -33,7 +35,10 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
     Microsoft::WRL::ComPtr<IDXGISwapChain1> chain_;
+    Microsoft::WRL::ComPtr<IDXGISwapChain2> latencyChain_;
+    HANDLE frameLatencyHandle_ = nullptr;
     QRect target_, panel_, menu_;
+    bool regionChanged_ = false;
     UINT width_ = 0, height_ = 0;
 };
 

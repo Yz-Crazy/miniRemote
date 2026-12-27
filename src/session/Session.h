@@ -71,7 +71,8 @@ public:
     bool canSendPreview() const;
     bool canTakeCapture();
     void sendPreview(const QByteArray &jpeg);
-    void setVideoFactory(VideoPeer::Factory factory);
+    enum class ViewerVideo { Negotiated, HardwareH264Only };
+    void setVideoFactory(VideoPeer::Factory factory, ViewerVideo policy = ViewerVideo::Negotiated);
     using InputReceiver = std::function<void(const InputEvent &)>;
     bool setInputReceiver(InputReceiver receiver);
     bool setDesktopInput(DesktopMouse::Send mouse, DesktopKeyboard::Send keyboard);
@@ -210,6 +211,7 @@ private:
     qint64 jpegDecodeNs_ = 0;
     qint64 pongMs_ = -1;
     VideoPeer::Factory videoFactory_;
+    ViewerVideo viewerVideo_ = ViewerVideo::Negotiated;
     VideoCodecs requestedDecoders_;
     VideoProfile videoProfile_;
     std::unique_ptr<VideoPeer> video_;

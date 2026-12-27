@@ -325,9 +325,6 @@ if(MINIREMOTE_M0_RTC_DIR)
     target_sources(remote-session PRIVATE src/rtc/VideoPeer.cpp)
     target_link_libraries(remote-session PRIVATE miniremote-m0-rtc)
     target_compile_definitions(remote-session PUBLIC MINIREMOTE_WEBRTC_VIDEO)
-    if(WIN32 AND MINIREMOTE_M0_RTC_DIR AND MINIREMOTE_BUILD_QT_APPS)
-        target_compile_definitions(remote-session PUBLIC MINIREMOTE_NATIVE_DXGI)
-    endif()
     if(APPLE)
         # GN's ./ install name bypasses LC_RPATH. Fix the consumers without
         # modifying the cached library or the copies embedded in the bundles.
@@ -495,8 +492,10 @@ if(BUILD_TESTING)
             qt_add_resources(m2-dxgi-tests viewer_ui PREFIX "/viewer"
                 FILES apps/qt/viewer/SessionWindow.qml apps/qt/viewer/SessionInfo.qml apps/qt/Theme.js)
             add_test(NAME m2-dxgi-preview COMMAND m2-dxgi-tests -o -,txt)
-            set_tests_properties(m2-dxgi-preview PROPERTIES TIMEOUT 45 RESOURCE_LOCK lan_discovery
+            add_test(NAME m2-dxgi-preview-scale-150 COMMAND m2-dxgi-tests -o -,txt)
+            set_tests_properties(m2-dxgi-preview m2-dxgi-preview-scale-150 PROPERTIES TIMEOUT 45 RESOURCE_LOCK lan_discovery
                 ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
+            set_property(TEST m2-dxgi-preview-scale-150 APPEND PROPERTY ENVIRONMENT "QT_SCALE_FACTOR=1.5")
         endif()
         if(TARGET remote-platform-apple)
             target_link_libraries(m1-viewer-tests PRIVATE remote-platform-apple)
