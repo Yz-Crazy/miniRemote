@@ -420,6 +420,74 @@ private slots:
         QTRY_COMPARE(host.state(), Session::Idle);
     }
 
+    void gameTierRequiresBothHardwarePeers()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        QScopedValueRollback<VideoCodecs> encoders(test::TestPeer::encoders, HardwareCodecs);
+        QScopedValueRollback<VideoCodecs> decoders(test::TestPeer::decoders, HardwareCodecs);
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(test::TestPeer::factory);
+        viewer.setVideoFactory(test::TestPeer::factory, Session::ViewerVideo::HardwareH264Only);
+        QImage frame(320, 180, QImage::Format_RGB32);
+        frame.fill(Qt::red);
+        PreviewSource source(host, [&] { return frame; });
+        QVERIFY(host.startListening(0));
+        SessionPresentation presentation(viewer);
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{"presentation", QVariant::fromValue(&presentation)}, {"deviceId", host.deviceId()}});
+        engine.load(QUrl("qrc:/viewer/SessionWindow.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        auto *menu = window->findChild<QObject *>("qualityMenu");
+        auto *quality = window->findChild<QQuickItem *>("qualityButton");
+        QVERIFY(menu && quality);
+        for (const int legacy : {0, 1, 2}) {
+            test::TestPeer::encoders = legacy == 1 ? VideoCodecs(VideoCodec::H264Hardware) : HardwareCodecs;
+            test::TestPeer::decoders = legacy == 2 ? VideoCodecs(VideoCodec::H264Hardware) : HardwareCodecs;
+            viewer.connectTo(host.deviceId(), host.temporaryPassword());
+            QTRY_VERIFY(viewer.hasPreviewFrame());
+            QVERIFY(viewer.details().hardwareVideo);
+            QCOMPARE(viewer.details().gameSupported, legacy == 0);
+            QCOMPARE(viewer.details().qualityIndex, 0);
+            QVERIFY(!viewer.requestQuality(4));
+            QTRY_COMPARE(menu->property("count").toInt(), legacy ? 3 : 4);
+            if (!legacy) {
+                {
+                    QScopedValueRollback<bool> reject(test::TestPeer::rejectHighFps, true);
+                    QVERIFY(viewer.requestQuality(GameTier));
+                    QTRY_VERIFY(viewer.details().qualityRejected);
+                    QCOMPARE(host.videoQuality().fps, 30);
+                }
+                QTRY_VERIFY(window->isExposed() && quality->isEnabled());
+                QTest::mouseClick(window, Qt::LeftButton, {}, quality->mapToScene(quality->boundingRect().center()).toPoint());
+                QTRY_VERIFY(menu->property("opened").toBool());
+                QQuickItem *game = nullptr;
+                QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, game), Q_ARG(int, GameTier)));
+                QTRY_VERIFY(game && game->isVisible() && game->isEnabled() && game->width() > 0 && game->height() > 0);
+                QTRY_VERIFY(game->y() > 0 && game->window() == window);
+                QVERIFY(game->property("text").toString().contains("1080p120"));
+                QSignalSpy triggered(game, SIGNAL(triggered()));
+                QTest::mouseClick(window, Qt::LeftButton, {}, game->mapToScene(game->boundingRect().center()).toPoint());
+                QCOMPARE(triggered.count(), 1);
+                QTRY_COMPARE(viewer.details().qualityIndex, GameTier);
+                QCOMPARE(host.videoQuality().fps, 120);
+                QCOMPARE(host.videoQuality().maxBitrate, 16'000'000);
+            } else {
+                QVERIFY(!viewer.requestQuality(GameTier));
+            }
+            QVERIFY(viewer.requestQuality(2));
+            QTRY_COMPARE(viewer.details().qualityIndex, 2);
+            QCOMPARE(host.videoQuality().fps, 60);
+            viewer.disconnectPeer();
+            QTRY_COMPARE(host.state(), Session::Idle);
+            QVERIFY(!viewer.details().gameSupported);
+            QTRY_COMPARE(menu->property("count").toInt(), 3);
+        }
+    }
+
     void keyboardNeedsFocusAndReleasesOnExit()
     {
         QTemporaryDir data;

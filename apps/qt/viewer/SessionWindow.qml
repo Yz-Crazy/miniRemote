@@ -12,7 +12,8 @@ ApplicationWindow {
     property bool waitingForSwap: false
     readonly property var info: presentation.sessionInfo
     readonly property bool compact: width < 730
-    readonly property var qualityNames: [qsTr("流畅 · 720p30"), qsTr("标准 · 1080p30"), qsTr("高清 · 1080p60")]
+    readonly property var qualityNames: [qsTr("流畅 · 720p30"), qsTr("标准 · 1080p30"),
+                                         qsTr("高清 · 1080p60"), qsTr("游戏 · 1080p120")]
     signal attemptFinished(real milliseconds)
     transientParent: null
     title: qsTr("miniRemote · 远程会话 · %1").arg(deviceId)
@@ -149,6 +150,21 @@ ApplicationWindow {
                     QualityTier { tier: 0 }
                     QualityTier { tier: 1 }
                     QualityTier { tier: 2 }
+                    readonly property bool gameAvailable: remoteWindow.info.gameSupported === true
+                    property var gameItem: null
+                    Component {
+                        id: gameOption
+                        QualityTier { tier: 3 }
+                    }
+                    onGameAvailableChanged: {
+                        if (gameAvailable && !gameItem) {
+                            gameItem = gameOption.createObject(null)
+                            qualityMenu.addItem(gameItem)
+                        } else if (!gameAvailable && gameItem) {
+                            qualityMenu.removeItem(gameItem)
+                            gameItem = null
+                        }
+                    }
                 }
             }
             Button {

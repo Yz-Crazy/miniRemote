@@ -45,6 +45,8 @@ extern "C" {
 MINIREMOTE_VIDEO_API bool remoteVideoSupportsVp8(bool sending);
 MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateV6(bool sending, uint32_t localIp, uint32_t peerIp, bool audio,
                                                       bool input, const RemoteH264 *hardware);
+MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateHigh51(bool sending, uint32_t localIp, uint32_t peerIp, bool audio,
+                                                         bool input, const RemoteH264 *hardware);
 MINIREMOTE_VIDEO_API bool remoteInputSend(RemoteVideo *video, const RemoteInputPacket *packet);
 MINIREMOTE_VIDEO_API bool remoteInputRead(RemoteVideo *video, RemoteInputPacket *packet);
 MINIREMOTE_VIDEO_API void remoteVideoSetWakeup(RemoteVideo *video, RemoteVideoWakeup wakeup, void *context);

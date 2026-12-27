@@ -16,6 +16,7 @@
 #endif
 
 #include <QJsonDocument>
+#include <QLibrary>
 #include <QScopedValueRollback>
 #include <QTemporaryDir>
 #include <QThread>
@@ -729,10 +730,22 @@ private slots:
     }
 
 #ifdef MINIREMOTE_WEBRTC_VIDEO
+    void nativeH264BridgeLoopback_data()
+    {
+        QTest::addColumn<bool>("game");
+        QTest::newRow("high42") << false;
+#ifdef Q_OS_WIN
+        if (QLibrary::resolve("miniremote_m0_rtc", "remoteVideoCreateHigh51"))
+            QTest::newRow("high51") << true;
+#endif
+    }
+
     void nativeH264BridgeLoopback()
     {
+        QFETCH(bool, game);
         struct Probe {
             std::atomic_int encoded{0};
+            std::atomic_int fps{0};
             std::atomic_int released{0};
             std::atomic_bool reject{false};
             std::atomic_bool fallback{false};
@@ -775,7 +788,8 @@ private slots:
             [](void *, int width, int height, int, uint32_t) -> void * {
                 return width == 320 && height == 180 ? new Pixels{} : nullptr;
             },
-            [](void *, void *texture, int, uint32_t, bool, void *context, WriteH264 write) {
+            [](void *, void *texture, int fps, uint32_t, bool, void *context, WriteH264 write) {
+                static_cast<Probe *>(texture)->fps = fps;
                 if (static_cast<Probe *>(texture)->reject)
                     return false;
                 const auto key = test::redIdr320x180();
@@ -784,8 +798,11 @@ private slots:
         };
         using Peer = std::unique_ptr<RemoteVideo, decltype(&remoteVideoDestroy)>;
         const auto loopback = QHostAddress(QHostAddress::LocalHost).toIPv4Address();
-        Peer host(remoteVideoCreateV6(true, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
-        Peer viewer(remoteVideoCreateV6(false, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
+        const auto create = game ? reinterpret_cast<decltype(&remoteVideoCreateHigh51)>(
+            QLibrary::resolve("miniremote_m0_rtc", "remoteVideoCreateHigh51")) : &remoteVideoCreateV6;
+        QVERIFY(create);
+        Peer host(create(true, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
+        Peer viewer(create(false, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
         QVERIFY(host && viewer);
         QVERIFY(!remoteVideoCanSubmit(host.get(), nullptr, nullptr));
         int leases = 0;
@@ -802,6 +819,9 @@ private slots:
         QImage input(321, 181, QImage::Format_RGB32);
         input.fill(Qt::red);
         QImage output;
+        const QByteArray level = game ? "profile-level-id=640033" : "profile-level-id=64002a";
+        const QByteArray wrongLevel = game ? "profile-level-id=64002a" : "profile-level-id=640033";
+        bool configured = false;
         QElapsedTimer timer;
         timer.start();
         while (output.isNull() && timer.elapsed() < 10000) {
@@ -812,16 +832,22 @@ private slots:
             QVERIFY(sent >= 0 && received >= 0);
             if (offer) {
                 QByteArray altered(offer);
-                QVERIFY(altered.contains("profile-level-id=64002a"));
-                altered.replace("profile-level-id=64002a", "profile-level-id=640033");
+                QVERIFY(altered.contains(level));
+                altered.replace(level, wrongLevel);
                 QVERIFY(!remoteVideoDescribe(viewer.get(), altered.constData()));
                 QVERIFY(remoteVideoDescribe(viewer.get(), offer));
             }
             if (answer) {
-                QVERIFY(QByteArrayView(answer).contains("profile-level-id=64002a"));
+                QVERIFY(QByteArrayView(answer).contains(level));
                 QVERIFY(remoteVideoDescribe(host.get(), answer));
             }
             if (sent && received) {
+                if (!configured) {
+                    QVERIFY(!remoteVideoSetQuality(host.get(), 120, 16'000'001));
+                    QVERIFY(!remoteVideoSetQuality(host.get(), 60, 8'000'001));
+                    QCOMPARE(remoteVideoSetQuality(host.get(), 120, 16'000'000), game);
+                    configured = true;
+                }
                 QVERIFY(!remoteVideoCanSubmit(viewer.get(), nullptr, nullptr));
                 if (remoteVideoCanSubmit(host.get(), nullptr, nullptr)) {
                     QVERIFY(remoteVideoSendTexture(host.get(), &texture));
@@ -839,6 +865,19 @@ private slots:
         QCOMPARE(output.size(), QSize(320, 180));
         QVERIFY(output.pixelColor(50, 50).red() > 200);
         QVERIFY(probe.encoded > 0);
+        if (game) {
+            QCOMPARE(probe.fps.load(), 120);
+            QVERIFY(remoteVideoSetQuality(host.get(), 60, 8'000'000));
+            timer.restart();
+            while (probe.fps > 60 && timer.elapsed() < 3000) {
+                if (remoteVideoCanSubmit(host.get(), nullptr, nullptr)) {
+                    QVERIFY(remoteVideoSendTexture(host.get(), &texture));
+                    ++leases;
+                }
+                QTest::qWait(33);
+            }
+            QVERIFY(probe.fps > 0 && probe.fps <= 60);
+        }
         QVERIFY(!probe.fallback);
         QVERIFY(!remoteVideoSendTexture(viewer.get(), &texture));
         texture.width = 321;
@@ -894,7 +933,7 @@ private slots:
 #ifdef MINIREMOTE_WEBRTC_VIDEO
         const auto expected = selectVideoCodec(nativeVideoFactory.capabilities(true), nativeVideoFactory.capabilities(false));
         QVERIFY(expected != VideoCodec::None);
-        const bool hardware = expected == VideoCodec::H264Hardware;
+        const bool hardware = isHardwareH264(expected);
         host.setVideoFactory(nativeVideoFactory);
         viewer.setVideoFactory(nativeVideoFactory);
 #else

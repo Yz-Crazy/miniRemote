@@ -68,15 +68,15 @@ M0 的固定版本 WebRTC 构建入口、Qt 探针和验收步骤见 [实验手�
 
 新版 Windows `full` 包在 `bin` 中提供 DXGI 和 H.264 探针。用 Python 3.9 或更高版本在包根目录执行 `python scripts/run-video-m1.py --seconds 30` 检查本机采集、硬编和硬解。排查双机卡顿时，按[对照步骤](docs/lab.md#Windows-双机卡顿复测)用 `scripts/compare-video-m1.py` 启动两端并汇总 CPU 回读与 GPU 直通的分段耗时。
 
-每次连接时，被控端检查编码器、主控端检查解码器。Windows 被控端可用 NVIDIA NVENC，且主控端可用 Windows NVDEC 或 macOS VideoToolbox 硬解时，优先使用 H.264 High 4.2。Windows 编解码能力探测使用 CUDA 设备 0。Windows `full` 主控仅宣告 NVDEC H.264 解码能力，NVDEC 探测失败或被控端没有共同的 H.264 编码能力时拒绝连接，不协商 VP8 或 JPEG。Windows `clients` 和 macOS 保留各自既有的兼容协商。无需安装 FFmpeg。
+每次连接时，被控端检查编码器、主控端检查解码器。Windows 被控端可用 NVIDIA NVENC，且主控端可用 Windows NVDEC 或 macOS VideoToolbox 硬解时，双方协商 H.264 High 4.2。两端均支持 Windows 游戏档时优先协商 High 5.1。Windows 编解码能力探测使用 CUDA 设备 0。Windows `full` 主控仅宣告 NVDEC H.264 解码能力，NVDEC 探测失败或被控端没有共同的 H.264 编码能力时拒绝连接，不协商 VP8 或 JPEG。Windows `clients` 和 macOS 保留各自既有的兼容协商。无需安装 FFmpeg。
 
 Windows 被控端协商到 H.264 且主屏直连 NVIDIA 显卡、未旋转时，默认尝试用 D3D11 缩放桌面纹理并转换为 NV12，直接交给 NVENC。纹理路径不可用时，回到 CPU 回读并继续使用 H.264 硬编。可在启动被控端前设置 `MINIREMOTE_FORCE_CPU_CAPTURE=1` 做对照。被控端日志的 `capture_path` 记录实际路径，主控端的「画面传递」只描述接收端呈现。详见[双机复测](docs/lab.md#Windows-双机卡顿复测)。
 
 在「会话信息」查看选定的编解码器、编码和解码模式。Windows `full` 主控只接受 H.264 硬解路径，不呈现 JPEG，也不协商 VP8。旧 JPEG 对端会提示升级客户端。无共同 H.264 方案时停止连接。NVDEC 运行中发生不可恢复的错误会结束会话，不会静默改用 VP8；重连时重新检测。Windows `full` 主控仅通过原生 DXGI 交换链呈现 H.264 RTC 视频，使用 NVIDIA 设备上的 CUDA RGBA 纹理交接。如果 H.264 原生交接或 DXGI 提交失败，窗口会显示错误并停用键鼠转发，不回退到 Qt Quick 或 CPU 解码。交换链通过同一设备的 RGBA 纹理复制提交，尚未实现直接 NV12 扫描输出。查看「画面传递」确认实际路径。macOS 主控和 Windows `clients` 保留各自的既有渲染与兼容行为。双机性能和延迟仍待验收。两端需要同一提交的新版 WebRTC 库，详见[联测步骤](docs/lab.md#M1-视频编解码协商)。
 
-在主控会话窗口点「画质」，无需断开即可切换流畅（默认 720p30）、标准（1080p30）或高清（1080p60）。只在支持切档的 WebRTC 会话提供，切换不改变被控端的显示设置。打开菜单会停止键鼠转发。被控端确认后更新目标，无法应用时回退，重连恢复流畅档。
+在主控会话窗口点「画质」，无需断开即可切换流畅（默认 720p30）、标准（1080p30）或高清（1080p60）。Windows 双端使用导出 `remoteVideoCreateHigh51` 的新版 WebRTC 库、通过硬件能力探测并协商到 High 5.1 后，菜单额外提供游戏档（1080p120，码率上限 16 Mbps）。使用旧版 V6 库时保留前三档。切换不改变被控端的显示设置。打开菜单会停止键鼠转发。被控端确认后更新目标，无法应用时回退，重连恢复流畅档。
 
-档位是上限。画面保持比例，不放大小屏；静态桌面、CPU 性能和网络都会影响实际帧率。「会话信息」分别显示目标上限、实际接收尺寸、接收帧率、Qt 呈现帧率和估算编码码率。选择高清不代表通过 1080p60 性能验收。
+档位是上限。画面保持比例，不放大小屏；静态桌面、CPU 性能和网络都会影响实际帧率。「会话信息」分别显示目标上限、实际接收尺寸、接收帧率、呈现帧率和估算编码码率。Windows 原生窗口统计 DXGI 提交，实际显示帧率和输入延迟须在双机环境测量。
 
 配对后通过 WSS 交换签名的完整 SDP（含 DTLS 指纹和 ICE 候选），每端仅接受与 WSS 对端 IPv4 一致的单个 UDP host 候选，协商失败结束会话。双机测试时，在被控端切换窗口、静止 10 秒再恢复操作，检查主控画面保持并更新。断开后更换屏幕内容并重新连接，确认清屏且不会重现上一轮画面。
 

@@ -81,7 +81,7 @@ private:
 };
 
 bool allowed(const webrtc::SessionDescriptionInterface &description, const webrtc::IPAddress &address,
-             bool audio, bool input, bool hardware)
+             bool audio, bool input, const miniremote::H264Backend *hardware)
 {
     const auto &contents = description.description()->contents();
     if (contents.size() != 1u + unsigned(audio) + unsigned(input) || contents.front().rejected)
@@ -96,7 +96,7 @@ bool allowed(const webrtc::SessionDescriptionInterface &description, const webrt
         if (!codec.IsMediaCodec())
             continue;
         if (codec.clockrate != 90000 || codec.name != (hardware ? "H264" : "VP8") ||
-            (hardware && !miniremote::matchesH264(codec.params)))
+            (hardware && !miniremote::matchesH264(codec.params, hardware->high51)))
             return false;
         hasVideo = true;
     }
@@ -281,8 +281,10 @@ struct RemoteVideo {
         dependencies.audio_encoder_factory = webrtc::CreateOpusAudioEncoderFactory();
         dependencies.audio_decoder_factory = webrtc::CreateOpusAudioDecoderFactory();
         if (hardware) {
-            dependencies.video_encoder_factory = std::make_unique<miniremote::H264EncoderFactory>(sending ? hardware : nullptr);
-            dependencies.video_decoder_factory = std::make_unique<miniremote::H264DecoderFactory>(sending ? nullptr : hardware);
+            dependencies.video_encoder_factory = std::make_unique<miniremote::H264EncoderFactory>(
+                sending ? hardware : nullptr, hardware->high51);
+            dependencies.video_decoder_factory = std::make_unique<miniremote::H264DecoderFactory>(
+                sending ? nullptr : hardware, hardware->high51);
         } else {
             dependencies.video_encoder_factory = std::make_unique<EncoderFactory>();
             dependencies.video_decoder_factory = std::make_unique<DecoderFactory>();
@@ -344,7 +346,7 @@ struct RemoteVideo {
             return false;
         auto description = webrtc::CreateSessionDescription(
             sending ? webrtc::SdpType::kAnswer : webrtc::SdpType::kOffer, sdp);
-        if (!description || !allowed(*description, peerIp, withAudio, withInput, bool(hardware)))
+        if (!description || !allowed(*description, peerIp, withAudio, withInput, hardware.get()))
             return false;
         remoteSet = webrtc::make_ref_counted<miniremote::SetDescription>();
         peer->SetRemoteDescription(remoteSet.get(), description.release());
@@ -399,7 +401,7 @@ struct RemoteVideo {
             if (peer->ice_gathering_state() != PeerConnectionInterface::kIceGatheringComplete)
                 return 0;
             const auto *local = peer->local_description();
-            if (!local || !allowed(*local, localIp, withAudio, withInput, bool(hardware)))
+            if (!local || !allowed(*local, localIp, withAudio, withInput, hardware.get()))
                 return -1;
             localSdp = local->ToString();
             *description = localSdp.c_str();
@@ -464,8 +466,8 @@ bool remoteVideoSupportsVp8(bool sending)
     return sending ? supportsVp8<EncoderFactory>() : supportsVp8<DecoderFactory>();
 }
 
-RemoteVideo *remoteVideoCreateV6(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
-                                 const RemoteH264 *hardware)
+static RemoteVideo *createVideo(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
+                                const RemoteH264 *hardware, bool high51)
 {
     auto video = std::make_unique<RemoteVideo>(sending, localIp, peerIp, audio, input);
     if (hardware) {
@@ -474,6 +476,7 @@ RemoteVideo *remoteVideoCreateV6(bool sending, uint32_t localIp, uint32_t peerIp
             return nullptr;
         video->hardware = std::make_shared<miniremote::H264Backend>();
         video->hardware->api = *hardware;
+        video->hardware->high51 = high51;
     }
 #ifdef WEBRTC_WIN
     if (video->winsock.error())
@@ -486,6 +489,18 @@ RemoteVideo *remoteVideoCreateV6(bool sending, uint32_t localIp, uint32_t peerIp
         return nullptr;
     }
     return video.release();
+}
+
+RemoteVideo *remoteVideoCreateV6(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
+                                 const RemoteH264 *hardware)
+{
+    return createVideo(sending, localIp, peerIp, audio, input, hardware, false);
+}
+
+RemoteVideo *remoteVideoCreateHigh51(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
+                                     const RemoteH264 *hardware)
+{
+    return hardware ? createVideo(sending, localIp, peerIp, audio, input, hardware, true) : nullptr;
 }
 
 void remoteVideoSetWakeup(RemoteVideo *video, RemoteVideoWakeup wakeup, void *context)
@@ -546,7 +561,9 @@ int remoteVideoPoll(RemoteVideo *video, const char **description)
 
 bool remoteVideoSetQuality(RemoteVideo *video, int fps, int maxBitrate)
 {
-    if (!video->sending || !video->ready || (fps != 30 && fps != 60) || maxBitrate <= 0 || maxBitrate > 8'000'000)
+    const bool game = fps == 120 && video->hardware && video->hardware->high51;
+    if (!video->sending || !video->ready || (fps != 30 && fps != 60 && !game) ||
+        maxBitrate <= 0 || maxBitrate > (game ? 16'000'000 : 8'000'000))
         return false;
     return video->signaling->BlockingCall([&] {
         const auto tracks = video->peer->GetTransceivers();
@@ -564,10 +581,14 @@ bool remoteVideoSetQuality(RemoteVideo *video, int fps, int maxBitrate)
         if (!sender->SetParameters(parameters).ok())
             return false;
         const auto applied = sender->GetParameters();
-        return applied.encodings.size() == 1 && applied.encodings.front().max_framerate == fps &&
-               applied.encodings.front().max_bitrate_bps == maxBitrate &&
-               applied.encodings.front().scale_resolution_down_by == 1.0 &&
-               applied.degradation_preference == parameters.degradation_preference;
+        if (applied.encodings.size() != 1 || applied.encodings.front().max_framerate != fps ||
+            applied.encodings.front().max_bitrate_bps != maxBitrate ||
+            applied.encodings.front().scale_resolution_down_by != 1.0 ||
+            applied.degradation_preference != parameters.degradation_preference)
+            return false;
+        if (video->hardware)
+            video->hardware->gameTier = game;
+        return true;
     });
 }
 

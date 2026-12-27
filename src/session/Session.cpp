@@ -563,8 +563,11 @@ void Session::acceptConnections()
         auto message = transcript_.message("hello");
         message.insert("host_nonce", encode(transcript_.hostNonce));
         message.insert("host_key", encode(transcript_.hostKey));
-        if (previewEnabled_ && usesVideo())
+        if (previewEnabled_ && usesVideo()) {
             message.insert("codec_version", CodecVersion);
+            // Protocol support only. Actual capabilities are bound to the signed request and approval.
+            message.insert("h264_high51", true);
+        }
         if (transcript_.session.isEmpty() || transcript_.attempt.isEmpty() || transcript_.hostNonce.isEmpty() ||
             !sendSigned(message, "hello")) {
             finish(tr("无法生成设备验证挑战。"));
@@ -874,7 +877,8 @@ SessionDetails Session::details() const
     current.audio = videoProfile_.audio;
     if (videoReady_) {
         current.videoCodec = videoProfile_.codec == VideoCodec::Vp8Libvpx ? "VP8" : "H.264";
-        current.hardwareVideo = videoProfile_.codec == VideoCodec::H264Hardware;
+        current.hardwareVideo = isHardwareH264(videoProfile_.codec);
+        current.gameSupported = current.qualitySupported && videoProfile_.codec == VideoCodec::H264High51;
     }
     return current;
 }
@@ -1210,7 +1214,7 @@ bool Session::requestQuality(int index)
 {
     if (role_ != Viewer || state() != Connected || !videoReady_ || !hasPreviewFrame() ||
         !hostDetails_.qualitySupported || heartbeatDeadline_.hasExpired() ||
-        !qualityState_.canRequest(index))
+        (index == GameTier && videoProfile_.codec != VideoCodec::H264High51) || !qualityState_.canRequest(index))
         return false;
     qualityState_.beginRequest(index);
     if (!sendQuality("video_quality", index)) {
@@ -1234,7 +1238,8 @@ bool Session::receiveQuality(const QJsonObject &message)
 {
     const int index = message.value("tier").toInt(-1);
     const int sequence = message.value("seq").toInt();
-    if (!VideoQualityState::validTier(index) || sequence <= 0)
+    if (!VideoQualityState::validTier(index) || sequence <= 0 ||
+        (index == GameTier && videoProfile_.codec != VideoCodec::H264High51))
         return false;
     const auto purpose = qualityPurpose(message.value("type").toString(), sequence, index);
     const auto &key = role_ == Host ? transcript_.viewerKey : transcript_.hostKey;
@@ -1314,7 +1319,8 @@ void Session::pollVideo()
         if (videoProfile_.audio)
             startAudio();
         if (videoTrace_)
-            traceVideo("video_start", {{"hardware_h264", videoProfile_.codec == VideoCodec::H264Hardware},
+            traceVideo("video_start", {{"hardware_h264", isHardwareH264(videoProfile_.codec)},
+                                       {"h264_high51", videoProfile_.codec == VideoCodec::H264High51},
                                        {"audio", videoProfile_.audio}, {"loopback", socket_->peerAddress().isLoopback()}});
         const auto codec = videoProfile_.codec == VideoCodec::Vp8Libvpx ? tr("VP8 软件编解码") : tr("H.264 硬件编解码");
         transition(Connected, videoProfile_.audio ? tr("WebRTC 视频已连接（%1 + Opus 系统声音）。").arg(codec)
@@ -1446,8 +1452,10 @@ void Session::receiveHello(const QJsonObject &message)
             return;
         }
         requestedDecoders_ = videoFactory_.capabilities(false);
+        if (!message.value("h264_high51").toBool())
+            requestedDecoders_.setFlag(VideoCodec::H264High51, false);
         if (viewerVideo_ == ViewerVideo::HardwareH264Only)
-            requestedDecoders_ &= VideoCodecs(VideoCodec::H264Hardware);
+            requestedDecoders_ &= HardwareCodecs;
         if (!requestedDecoders_) {
             finish(viewerVideo_ == ViewerVideo::HardwareH264Only
                        ? tr("主控端没有可用的 H.264 硬件解码器。") : tr("主控端没有可用的视频解码器。"), "close");
@@ -1495,7 +1503,9 @@ void Session::receiveRequest(const QJsonObject &message)
     auto authorization = transcript_.message("approve");
     QByteArray purpose = "approve";
     if (previewEnabled_ && usesVideo()) {
-        const auto encoders = videoFactory_.capabilities(true);
+        auto encoders = videoFactory_.capabilities(true);
+        if (!decoders.testFlag(VideoCodec::H264High51))
+            encoders.setFlag(VideoCodec::H264High51, false);
         videoProfile_.codec = selectVideoCodec(encoders, decoders ? decoders : VideoCodecs(VideoCodec::Vp8Libvpx));
         if (videoProfile_.codec == VideoCodec::None) {
             finish(tr("两端没有共同可用的视频编解码器。"), decoders ? "codec_mismatch" : "denied");

@@ -43,7 +43,7 @@ public:
 
     bool canSubmit() override
     {
-        return codec != VideoCodec::H264Hardware ||
+        return !isHardwareH264(codec) ||
                encoder.ready([](void *context) { (*static_cast<std::function<void()> *>(context))(); }, &resumeCapture_);
     }
 

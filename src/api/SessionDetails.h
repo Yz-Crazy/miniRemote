@@ -17,6 +17,7 @@ struct SessionDetails {
     bool available = false;
     bool loopback = false;
     bool qualitySupported = false;
+    bool gameSupported = false;
     bool rtc = false;
     bool videoReady = false;
     bool qualityPending = false;

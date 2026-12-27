@@ -94,7 +94,7 @@ public:
     const VideoQuality &videoQuality() const { return VideoQualities[qualityState_.currentTier()]; }
     bool requestQuality(int index) override;
     bool vp8Video() const { return videoReady_ && videoProfile_.codec == VideoCodec::Vp8Libvpx; }
-    bool hardwareEncoding() const { return role_ == Host && videoProfile_.codec == VideoCodec::H264Hardware; }
+    bool hardwareEncoding() const { return role_ == Host && isHardwareH264(videoProfile_.codec); }
     void submitVideo(const CaptureFrame &image, const CaptureTiming &timing);
     void captureFailed(const QString &reason);
 

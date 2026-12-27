@@ -41,6 +41,24 @@ private slots:
         QVERIFY(!transcript.matches(stale));
     }
 
+    void high51RequiresBaseH264AndBindsProfile()
+    {
+        QVERIFY(!readVideoCodecs(4));
+        QVERIFY(!readVideoCodecs(5));
+        QVERIFY(!readVideoCodecs(8));
+        QCOMPARE(readVideoCodecs(6), HardwareCodecs);
+        QCOMPARE(readVideoCodecs(7), HardwareCodecs | VideoCodec::Vp8Libvpx);
+        QCOMPARE(selectVideoCodec(HardwareCodecs, HardwareCodecs), VideoCodec::H264High51);
+        QCOMPARE(selectVideoCodec(HardwareCodecs, VideoCodec::H264Hardware), VideoCodec::H264Hardware);
+        const VideoProfile game{VideoCodec::H264High51, true, true, true};
+        const auto name = QString::fromLatin1(game.name());
+        QCOMPARE(VideoProfile::parse(name, game.codec).name(), game.name());
+        QCOMPARE(VideoProfile::parse(name, VideoCodec::H264Hardware).codec, VideoCodec::None);
+        QVERIFY(requestPurpose(HardwareCodecs) != requestPurpose(VideoCodec::H264Hardware));
+        QVERIFY(approvalPurpose(game, HardwareCodecs, HardwareCodecs) !=
+                approvalPurpose(game, HardwareCodecs, VideoCodec::H264Hardware));
+    }
+
     void identitySignsAndVerifies()
     {
         QTemporaryDir directory;

@@ -22,13 +22,15 @@
 
 namespace miniremote {
 
-inline const webrtc::CodecParameterMap H264Parameters{
-    {"profile-level-id", "64002a"}, {"packetization-mode", "1"}, {"level-asymmetry-allowed", "1"},
-};
-
-inline bool matchesH264(const webrtc::CodecParameterMap &parameters)
+inline webrtc::CodecParameterMap h264Parameters(bool high51)
 {
-    for (const auto &[key, value] : H264Parameters) {
+    return {{"profile-level-id", high51 ? "640033" : "64002a"},
+            {"packetization-mode", "1"}, {"level-asymmetry-allowed", "1"}};
+}
+
+inline bool matchesH264(const webrtc::CodecParameterMap &parameters, bool high51)
+{
+    for (const auto &[key, value] : h264Parameters(high51)) {
         const auto found = parameters.find(key);
         if (found == parameters.end() || found->second != value)
             return false;
@@ -38,6 +40,8 @@ inline bool matchesH264(const webrtc::CodecParameterMap &parameters)
 
 struct H264Backend {
     RemoteH264 api;
+    bool high51 = false;
+    std::atomic_bool gameTier{false};
     EncoderAvailability availability;
     std::atomic_bool failed{false};
     std::atomic_int badKeys{0};
@@ -72,7 +76,7 @@ public:
         if (!codec || codec->codecType != webrtc::kVideoCodecH264 || !validH264Size(codec->width, codec->height))
             return fail();
         fps_ = std::clamp<int>(codec->maxFramerate, 1, 60);
-        bitrate_ = std::clamp<uint32_t>(codec->startBitrate, 1, 8000) * 1000;
+        bitrate_ = std::clamp<uint32_t>(codec->startBitrate, 1, backend_->high51 ? 16000 : 8000) * 1000;
         width_ = codec->width;
         height_ = codec->height;
         // The first input determines the D3D11 device or the CPU upload path.
@@ -97,7 +101,7 @@ public:
     {
         if (rates.framerate_fps > 0)
             fps_ = int(std::clamp(rates.framerate_fps, 1.0, 60.0) + 0.5);
-        bitrate_ = std::min<uint32_t>(rates.bitrate.get_sum_bps(), 8'000'000);
+        bitrate_ = std::min<uint32_t>(rates.bitrate.get_sum_bps(), backend_->high51 ? 16'000'000 : 8'000'000);
         if (!bitrate_)
             needKey_ = true;
     }
@@ -150,16 +154,24 @@ public:
             return true;
         };
         const auto &api = backend_->api;
+        // A measured input rate can cross 60 repeatedly. Only a negotiated tier
+        // change should reopen NVENC and emit a new SPS/IDR at the same resolution.
+        const bool game = backend_->gameTier.load();
+        if (game != gameEncoder_) {
+            closeEncoder();
+            gameEncoder_ = game;
+        }
+        const int fps = game ? 120 : fps_;
         if (buffer->type() == webrtc::VideoFrameBuffer::Type::kNative) {
             // remoteVideoSendTexture is the only native producer on this sender.
             const auto &input = static_cast<TextureBuffer *>(buffer.get())->input();
             if (backend_->textureFailed)
                 return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
             if (!encoder_) {
-                encoder_ = api.openTextureEncoder(input.bgra, width_, height_, fps_, bitrate_);
+                encoder_ = api.openTextureEncoder(input.bgra, width_, height_, fps, bitrate_);
                 textureEncoder_ = encoder_ != nullptr;
             }
-            if (!textureEncoder_ || !api.encodeTexture(encoder_, input.bgra, fps_, bitrate_, needKey_, &job, write) ||
+            if (!textureEncoder_ || !api.encodeTexture(encoder_, input.bgra, fps, bitrate_, needKey_, &job, write) ||
                 !job.image.size() || (needKey_ && !job.image.IsKey())) {
                 backend_->textureFailed = true;
                 const char *reason = encoder_ ? "nvenc_texture_encode" : "nvenc_texture_open";
@@ -172,10 +184,10 @@ public:
             if (textureEncoder_)
                 closeEncoder();
             if (!encoder_)
-                encoder_ = api.openEncoder(width_, height_, fps_, bitrate_);
+                encoder_ = api.openEncoder(width_, height_, fps, bitrate_);
             job.pixels = buffer->ToI420();
             if (!encoder_ || !job.pixels || job.pixels->width() != width_ || job.pixels->height() != height_ ||
-                !api.encode(encoder_, fps_, bitrate_, needKey_, &job, fill, write) || !job.image.size())
+                !api.encode(encoder_, fps, bitrate_, needKey_, &job, fill, write) || !job.image.size())
                 return fail();
         }
         auto &image = job.image;
@@ -210,6 +222,7 @@ private:
 
     std::shared_ptr<H264Backend> backend_;
     bool textureEncoder_ = false;
+    bool gameEncoder_ = false;
     void *encoder_ = nullptr;
     webrtc::EncodedImageCallback *callback_ = nullptr;
     int width_ = 0;
@@ -317,22 +330,24 @@ private:
 template <class Factory, class Interface, class Implementation>
 class H264Factory final : public Factory {
 public:
-    explicit H264Factory(std::shared_ptr<H264Backend> backend) : backend_(std::move(backend)) {}
+    H264Factory(std::shared_ptr<H264Backend> backend, bool high51)
+        : backend_(std::move(backend)), high51_(high51) {}
 
     std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override
     {
-        return {{"H264", H264Parameters}};
+        return {{"H264", h264Parameters(high51_)}};
     }
 
     std::unique_ptr<Interface> Create(const webrtc::Environment &, const webrtc::SdpVideoFormat &format) override
     {
-        if (!backend_ || format.name != "H264" || !matchesH264(format.parameters))
+        if (!backend_ || format.name != "H264" || !matchesH264(format.parameters, high51_))
             return {};
         return std::make_unique<Implementation>(backend_);
     }
 
 private:
     std::shared_ptr<H264Backend> backend_;
+    const bool high51_;
 };
 
 using H264EncoderFactory = H264Factory<webrtc::VideoEncoderFactory, webrtc::VideoEncoder, H264Encoder>;

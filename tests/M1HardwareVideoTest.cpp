@@ -40,7 +40,7 @@ bool openNvidiaDevice(Microsoft::WRL::ComPtr<ID3D11Device> &device)
 bool saveKey(void *context, const uint8_t *data, size_t size, bool key);
 
 template <typename Decode>
-bool checkTextureEncoder(const RemoteH264 &api, Decode decode)
+bool checkTextureEncoder(const RemoteH264 &api, Decode decode, bool game = false)
 {
     using Handle = std::unique_ptr<void, void (*)(void *)>;
     Microsoft::WRL::ComPtr<ID3D11Device> device;
@@ -50,8 +50,8 @@ bool checkTextureEncoder(const RemoteH264 &api, Decode decode)
     {
         remote::D3D11DesktopPool pool;
         D3D11_TEXTURE2D_DESC desc{};
-        desc.Width = 640;
-        desc.Height = 360;
+        desc.Width = game ? 1920 : 640;
+        desc.Height = game ? 1080 : 360;
         desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
         desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         const std::vector<uint32_t> red(desc.Width * desc.Height, 0xffff0000u);
@@ -71,8 +71,19 @@ bool checkTextureEncoder(const RemoteH264 &api, Decode decode)
         if (pool.copy(*input.Get(), held) || held.get() != slot)
             return false;
     }
-    Handle encoder(api.openTextureEncoder(held.get(), 320, 180, 30, 500000), api.closeEncoder);
     QByteArray packet;
+    if (game) {
+        Handle encoder(api.openTextureEncoder(held.get(), 1920, 1080, 120, 16'000'000), api.closeEncoder);
+        if (!encoder || api.encodeTexture(encoder.get(), held.get(), 121, 16'000'000, true, &packet, saveKey))
+            return false;
+        for (const int fps : {120, 90, 120}) {
+            if (!api.encodeTexture(encoder.get(), held.get(), fps, 16'000'000, true, &packet, saveKey) ||
+                !packet.contains(QByteArray::fromHex("00000167640033")) || !decode(packet, QSize(1920, 1080)))
+                return false;
+        }
+        return true;
+    }
+    Handle encoder(api.openTextureEncoder(held.get(), 320, 180, 30, 500000), api.closeEncoder);
     return encoder && api.encodeTexture(encoder.get(), held.get(), 30, 500000, true, &packet, saveKey) &&
            decode(packet) && api.encodeTexture(encoder.get(), held.get(), 60, 800000, true, &packet, saveKey) &&
            decode(packet);
@@ -216,6 +227,11 @@ int main(int argc, char **argv)
             return 1;
         }
         qInfo() << "PASS: D3D11 BGRA -> scaled NV12 -> NVENC/NVDEC, texture lease and rate update";
+        if (!checkTextureEncoder(api, decode, true)) {
+            qCritical() << "FAIL: D3D11 1080p120 High 5.1 NVENC/NVDEC";
+            return 1;
+        }
+        qInfo() << "PASS: D3D11 1080p High 5.1 SPS, 120/90/120 fps configuration and NVDEC";
 #endif
     } else if (requireEncoder) {
         qCritical() << "FAIL: required H.264 hardware encoder unavailable";

@@ -27,6 +27,9 @@ inline constexpr std::array VideoQualities{
     VideoQuality{{1280, 720}, 30, 3'000'000},
     VideoQuality{{1920, 1080}, 30, 5'000'000},
     VideoQuality{{1920, 1080}, 60, 8'000'000},
+    VideoQuality{{1920, 1080}, 120, 16'000'000},
 };
+
+inline constexpr int GameTier = 3;
 
 } // namespace remote

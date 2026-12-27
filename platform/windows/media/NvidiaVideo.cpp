@@ -85,7 +85,7 @@ public:
 
     bool open(int width, int height, int fps, uint32_t bitrate, void *texture = nullptr)
     {
-        if (!validH264Size(width, height) || fps < 1 || fps > 60 || !bitrate ||
+        if (!validH264Size(width, height) || fps < 1 || fps > 120 || !bitrate ||
             nvenc_load_functions(&library_, nullptr))
             return false;
         api_.version = NV_ENCODE_API_FUNCTION_LIST_VER;
@@ -138,7 +138,7 @@ public:
         config_.gopLength = NVENC_INFINITE_GOPLENGTH;
         config_.frameIntervalP = 1;
         auto &h264 = config_.encodeCodecConfig.h264Config;
-        h264.level = NV_ENC_LEVEL_H264_42;
+        h264.level = fps > 60 ? NV_ENC_LEVEL_H264_51 : NV_ENC_LEVEL_H264_42;
         h264.chromaFormatIDC = 1;
         h264.idrPeriod = NVENC_INFINITE_GOPLENGTH;
         h264.repeatSPSPPS = 1;
@@ -188,7 +188,9 @@ public:
 
     bool encode(int fps, uint32_t bitrate, bool key, void *context, FillNv12 fill, WriteH264 write, void *texture = nullptr)
     {
-        if (fps < 1 || fps > 60 || !bitrate || !write || (texture ? !registered_ : (!input_ || !fill)))
+        // Crossing the level boundary requires reopening the encoder with a fresh SPS.
+        if (fps < 1 || fps > 120 || (fps > 60) != (params_.frameRateNum > 60) ||
+            !bitrate || !write || (texture ? !registered_ : (!input_ || !fill)))
             return false;
         if (params_.frameRateNum != uint32_t(fps) || config_.rcParams.averageBitRate != bitrate) {
             config_.rcParams.averageBitRate = config_.rcParams.maxBitRate = bitrate;

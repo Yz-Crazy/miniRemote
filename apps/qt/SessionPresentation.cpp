@@ -28,6 +28,7 @@ QVariantMap SessionPresentation::sessionInfo() const
         {"hostVersion", QString::fromStdString(details.hostVersion)},
         {"capture", QString::fromStdString(details.captureMethod)},
         {"qualitySupported", details.qualitySupported},
+        {"gameSupported", details.gameSupported},
         {"viewerIp", QString::fromStdString(details.viewerAddress)},
         {"hostIp", QString::fromStdString(details.hostAddress)},
         {"loopback", details.loopback},

@@ -14,6 +14,8 @@ QByteArray VideoProfile::name() const
     if (codec == VideoCodec::None || (keyboard && !input))
         return {};
     QByteArray result = codec == VideoCodec::Vp8Libvpx ? "rtc-vp8" : "rtc-h264";
+    if (codec == VideoCodec::H264High51)
+        result += "-high51";
     if (audio)
         result += "-opus";
     if (input)
@@ -37,9 +39,10 @@ VideoProfile VideoProfile::parse(const QString &name, VideoCodec codec)
 
 VideoCodecs readVideoCodecs(const QJsonValue &value)
 {
-    constexpr auto known = VideoCodec::Vp8Libvpx | VideoCodec::H264Hardware;
+    constexpr auto known = VideoCodec::Vp8Libvpx | HardwareCodecs;
     const int mask = value.toInt();
-    if (mask <= 0 || (mask & ~known.toInt()))
+    if (mask <= 0 || (mask & ~known.toInt()) ||
+        ((mask & int(VideoCodec::H264High51)) && !(mask & int(VideoCodec::H264Hardware))))
         return {};
     return VideoCodecs::fromInt(mask);
 }

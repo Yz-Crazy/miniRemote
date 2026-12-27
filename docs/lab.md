@@ -233,26 +233,34 @@ Select-String -Path .\capture-cpu.log,.\capture-auto.log -Pattern "capture_path=
 
 ## M1 视频编解码协商
 
-协议 v3 复用 WSS 握手，不增加往返。RTC 被控端在 `hello` 提示 `codec_version=1`；主控在 `request` 提交 `video_decoders`，被控端在 `approve` 返回 `video_encoders` 和选定的 `video`。能力为非零整数位掩码，1 代表 libvpx VP8，2 代表硬件 H.264。拒绝未知位、非法值或协商中途缺失的字段。双方按交集优先选硬件 H.264，再选 VP8。H.264 的 offer 和 answer 均须使用 High 4.2（`profile-level-id=64002a`）、`packetization-mode=1` 和 `level-asymmetry-allowed=1`。
+协议 v3 复用 WSS 握手。RTC 被控端在 `hello` 提示 `codec_version=1`。主控在 `request` 提交 `video_decoders`，被控端在 `approve` 返回 `video_encoders` 和选定的 `video`。能力位 1 代表 libvpx VP8，2 代表硬件 H.264，4 代表可选的 High 5.1 扩展且必须同时有位 2。拒绝未知位、非法值或协商中途缺失的字段。Windows `full` 主控只请求 H.264，缺少硬解或无共同硬件格式时终止连接。
 
-请求签名绑定解码能力，授权签名绑定双方能力和选定的媒体配置，SDP 签名沿用同一配置及当前会话和尝试。旧端未声明版本或未发能力请求时沿用原 VP8 配置与签名，要求本端支持 VP8。协商不一致或无交集时结束会话，不能启动采集。重连重新检测。JPEG 不参与协商。
+`hello.h264_high51=true` 只提示被控端能识别扩展位。没有该提示时主控不发送位 4，主控未请求时被控端也不返回位 4。Windows 两端须使用导出 `remoteVideoCreateHigh51` 的 RTC 库，被控端额外试建 1080p120 编码器。双方能力交集包含位 2 和 4 时使用 `rtc-h264-high51` 前缀，SDP 的 `profile-level-id` 为 `640033`。普通硬件 H.264 保持 `64002a`。offer 和 answer 必须匹配签名配置，使用 `packetization-mode=1` 和 `level-asymmetry-allowed=1`。用 `MINIREMOTE_VIDEO_TRACE=1` 核对两端 `video_start.h264_high51`。
+
+请求签名绑定解码能力，授权签名绑定双方能力和选定的媒体配置，SDP 签名沿用同一配置及当前会话和尝试。允许 VP8 的客户端与未声明版本的旧端通信时沿用原 VP8 配置与签名。协商不一致或无交集时结束会话，不能启动采集。重连重新检测。JPEG 不参与协商。
 
 Windows `full` 使用已锁定的 `MINIREMOTE_NV_HEADERS` 编译，运行时从系统目录加载驱动，能力探测检查 CUDA 设备 0，D3D11 纹理编码使用主屏所在设备。发送端试建 1080p60 NVENC，接收端检查 NVDEC H.264 8 位 4:2:0 能力及解析器。Mac 接收端试建强制硬解的 VideoToolbox 会话。探测不等于实际吞吐。硬编不使用 B 帧，按 RTC 分配调整码率，关键帧带 SPS/PPS。奇数尺寸裁掉最右一列或最下一行。会话内保持已签名的编解码格式。纹理编码失败后改用 CPU 回读并以关键帧恢复 NVENC，CPU 路径编码也失败或连续三次关键帧解码失败时关闭会话。
 
 1. 重新构建原生库（含 `remoteVideoCreateV6`、`remoteVideoSendTexture`、`remoteVideoTakeFrame`、`remoteVideoSetWakeup`、`remoteVideoCanSubmit` 和 `remoteVideoStatsV3`），运行 `m1-video` 和 `pairing`，核对双端能力匹配、回退、无交集、签名绑定、旧版请求及重连清理。原生构建的 `nativeH264BridgeLoopback` 用固定 IDR 和编解码替身检查真实 PeerConnection、发送端可提交状态、错误 profile 拒绝、纹理引用释放、纹理失败后恢复 CPU 输入、奇数裁边、NV12 转换和编码失败上报，不能代替硬件验收。
-2. 源码构建可运行 `ctest --preset windows-release -R m1-h264-hardware -V`（Mac 换成 `macos-rtc`）。检查红色 IDR/P 帧和 320×180 → 640×360 → 320×180 切换。无硬解时跳过，记 `NOT_RUN`；仅在同时可用 NVENC 时额外检查编解码回环和码率切换。测试程序不放入发布包。
-3. 使用同提交 Windows `full` 被控端和 Windows `full` 或 macOS `macos-rtc` 主控端，先用测试图，再用实际主屏。Windows 仅有集显时确认 VP8 软件编解码。换用能运行 NVENC 的被控端搭配 NVDEC 或 VideoToolbox 主控端，确认「会话信息」为 H.264 硬件编解码，同时核对系统 GPU 视频引擎活动。记录两端版本、显卡、驱动、所选模式及出画情况。
-4. 两种模式都按下节切档、开启声音验证 Opus、断开重连，核对画面更新、控制授权和清屏。Windows full 用 DXGI 交换链呈现 H.264 或 VP8。H.264 检查「GPU · DXGI 独立交换链」，VP8 检查「VP8 上传 · DXGI 独立交换链」。故意提交没有原生纹理的 H.264 帧，确认窗口显示错误、清除视频并停用键鼠转发；重连确认恢复呈现。无桌面硬件条件的 CTest 不计入 A3。Mac 主控使用硬解和 Qt Metal 后端时核对「GPU · Metal 纹理」，切到软件后端或 VP8 后应显示「CPU · 图像转换」。以上不计为 A2 性能通过。
+2. 源码构建可运行 `ctest --preset windows-release -R m1-h264-hardware -V`（Mac 换成 `macos-rtc`）。检查红色 IDR/P 帧和 320×180 → 640×360 → 320×180 切换。无硬解时跳过，记 `NOT_RUN`；仅在同时可用 NVENC 时额外检查编解码回环和码率切换。Windows `full` 包的 `bin` 目录包含该硬件测试程序。
+3. 使用同提交 Windows `full` 被控端和 Windows `full` 或 macOS `macos-rtc` 主控端，先用测试图，再用实际主屏。Windows `full` 主控仅有集显时确认拒绝连接。换用能运行 NVENC 的被控端搭配 NVDEC 或 VideoToolbox 主控端，确认「会话信息」为 H.264 硬件编解码，同时核对系统 GPU 视频引擎活动。记录两端版本、显卡、驱动、所选模式及出画情况。
+4. 两种模式都按下节切档、开启声音验证 Opus、断开重连，核对画面更新、控制授权和清屏。Windows `full` 主控只呈现原生 H.264，检查「GPU · DXGI 独立交换链」。故意提交没有原生纹理的 H.264 帧，确认窗口显示错误、清除视频并停用键鼠转发；重连确认恢复呈现。无桌面硬件条件的 CTest 不计入 A3。Mac 主控使用硬解和 Qt Metal 后端时核对「GPU · Metal 纹理」，切到软件后端或 VP8 后应显示「CPU · 图像转换」。以上不计为 A2 性能通过。
 
 在有图形会话和硬解的 Mac 上运行 `ctest --preset macos-dev -R m1-metal-preview -V`，确认 `metalPreview` 实际执行。用固定红色 IDR 验证 VideoToolbox 解码、Metal 颜色转换、Qt 窗口画面和清屏。测试在 CPU 回读时返回蓝色，检查 GPU 模式下回读次数为零，并验证无原生纹理时回退到蓝色。窗口抓图仅用于测试，不能替代双机 WebRTC 联测。
 
-Windows 接收端最多保留 5 个设备缓冲，全部占用时继续解码参考帧并跳过该帧呈现。NVDEC 输出先在设备内复制 NV12，Qt 渲染线程只对选中的帧执行 CUDA 转换和一次 RGBA 设备内拷贝。纹理按缓冲首次使用时注册，以 CUDA 映射和解除映射同步。正常纹理路径不回读像素，设备不兼容或包装失败时尝试 CPU 回读。硬解测试在解码器关闭后校验旧帧，Windows 额外在首块 NVIDIA 适配器读取 D3D11 纹理左上和右下角验证 RGBA。多显卡时核对该适配器与 CUDA 设备 0 一致。
+Windows 接收端最多保留 5 个设备缓冲，全部占用时继续解码参考帧并跳过该帧呈现。NVDEC 输出先在设备内复制 NV12，主控只对选中的帧执行 CUDA 转换和一次 RGBA 设备内拷贝。纹理按缓冲首次使用时注册，以 CUDA 映射和解除映射同步。正常纹理路径不回读像素，Windows 原生主控交接失败时显示错误并停用键鼠转发。硬解测试在解码器关闭后校验旧帧，Windows 额外在首块 NVIDIA 适配器读取 D3D11 纹理左上和右下角验证 RGBA。多显卡时核对该适配器与 CUDA 设备 0 一致。
+
+## Windows 游戏档专项验证
+
+1. 在新版 Windows `full` 包中执行 `bin/m1-h264-tests.exe --require-encoder`。检查 D3D11 红色纹理的 High 5.1 SPS、120/90/120 帧率配置和 NVDEC 输出。此项只验证配置和画面。
+2. 在同次构建目录运行 `ctest -R '^(m1-video|m1-viewer(-scale-150)?)$' -V`。检查 `nativeH264BridgeLoopback(high51)` 实际执行，并核对错误级别拒绝和 120 → 60 切换。只有 `high42` 行意味着新版桥接尚未验证。菜单与握手回归使用媒体替身。
+3. 同一提交的新版两端完成下节切档后，按 A3 单独记录物理显示、输入延迟和游戏场景。A7 弱网降档与恢复单独验收。
 
 ## M1 会话内画质切换
 
-协议 v3 的签名 `host_info` 中 `quality_version=1` 表示支持三个固定档位。仅在 WebRTC 画面就绪后请求切档。经当前 WSS 交换 `video_quality` 和 `video_quality_ack`，签名绑定会话、尝试、消息类型、递增的 `seq` 和 `tier`。同一时间只允许一个请求；答复返回实际应用的档位。发送端参数设置失败时尝试恢复原档，无法恢复或 5 秒未确认则结束会话。旧端没有协商能力时不发请求。切档不需要键鼠权限，也不授予任何权限。
+协议 v3 的签名 `host_info` 中 `quality_version=1` 表示支持基础三个档位。另有签名的 High 5.1 配置才允许请求游戏档（`tier=3`，1920×1080 / 120 fps / 16 Mbps）。仅在 WebRTC 画面就绪后请求切档。经当前 WSS 交换 `video_quality` 和 `video_quality_ack`，签名绑定会话、尝试、消息类型、递增的 `seq` 和 `tier`。同一时间只允许一个请求；答复返回实际应用的档位。发送端参数设置失败时尝试恢复原档，无法恢复或 5 秒未确认则结束会话。旧端没有协商能力时不发请求。切档不需要键鼠权限，也不授予任何权限。
 
-1. 使用同一提交的原生包，先用 `--test-picture`，再用 Windows 主屏。首次连接确认流畅（0：1280×720 / 30 fps / 3 Mbps），依次切换标准（1：1920×1080 / 30 fps / 5 Mbps）、高清（2：1920×1080 / 60 fps / 8 Mbps）、流畅。数值均为上限。每档保持动态画面 10 秒，记录确认结果、实际尺寸、接收及呈现帧率、估算编码码率和上下行带宽。确认会话不重建、声音不中断。
+1. 使用同一提交的原生包，先用 `--test-picture`，再用 Windows 主屏。首次连接确认流畅（0：1280×720 / 30 fps / 3 Mbps），依次切换标准（1：1920×1080 / 30 fps / 5 Mbps）、高清（2：1920×1080 / 60 fps / 8 Mbps）、流畅。数值均为上限。在 High 5.1 会话中额外执行高清 → 游戏 → 高清，检查同分辨率跨档时重新发送 SPS/PPS 和 IDR。每档保持动态画面 10 秒，记录确认结果、实际尺寸、接收及呈现帧率、估算编码码率和上下行带宽。确认会话不重建、声音不中断。
 2. 在主屏静止时升档，检查能够从上次采集的原始画面重新缩放。用小尺寸及非 16:9 屏幕复查不放大、等比留边及鼠标定位。窗口缩小时仍能打开菜单。按住按键时打开画质菜单应释放键鼠，切档后不自动恢复转发。
 3. 断开重连，确认目标恢复流畅且旧统计已清空。JPEG 会话不显示画质入口。测试图和回环仅验证功能，Windows 双机实际呈现和输入反馈按 A2 单独验收。
 

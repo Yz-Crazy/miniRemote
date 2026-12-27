@@ -5,6 +5,9 @@
 
 #include <cstring>
 #include <utility>
+#if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
+#include <windows.h>
+#endif
 
 namespace remote {
 namespace {
@@ -126,14 +129,29 @@ private:
     std::function<void()> resumeCapture_;
 };
 
+// Older full packages only export V6 and must keep the original three tiers.
+auto high51Factory() -> decltype(&remoteVideoCreateHigh51)
+{
+#if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
+    static const auto create = reinterpret_cast<decltype(&remoteVideoCreateHigh51)>(
+        GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCreateHigh51"));
+    return create;
+#else
+    return nullptr;
+#endif
+}
+
 VideoCodecs videoCapabilities(bool sending)
 {
     VideoCodecs codecs;
     if (remoteVideoSupportsVp8(sending))
         codecs |= VideoCodec::Vp8Libvpx;
 #ifdef MINIREMOTE_HARDWARE_H264
-    if (supportsHardwareVideo(sending))
+    if (supportsHardwareVideo(sending)) {
         codecs |= VideoCodec::H264Hardware;
+        if (high51Factory() && (!sending || supportsHardwareVideo(true, VideoQualities[GameTier])))
+            codecs |= VideoCodec::H264High51;
+    }
 #endif
     return codecs;
 }
@@ -145,12 +163,15 @@ std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &loc
         return {};
     const RemoteH264 *hardware = nullptr;
 #ifdef MINIREMOTE_HARDWARE_H264
-    if (codec == VideoCodec::H264Hardware)
+    if (isHardwareH264(codec))
         hardware = &hardwareVideo();
 #endif
     if (!hardware && codec != VideoCodec::Vp8Libvpx)
         return {};
-    auto *peer = remoteVideoCreateV6(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, hardware);
+    const auto create = codec == VideoCodec::H264High51 ? high51Factory() : &remoteVideoCreateV6;
+    if (!create)
+        return {};
+    auto *peer = create(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, hardware);
     if (!peer)
         return {};
     return std::make_unique<NativeVideoPeer>(peer);
