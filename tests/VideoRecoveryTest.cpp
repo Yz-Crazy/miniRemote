@@ -200,7 +200,7 @@ private slots:
             if (avc) {
                 plan.offer.hevc = -1;
                 plan.offer.game = true;
-                plan.offer.avcTiers = V4ExtraTiers & ~(1 << GameTier);
+                plan.offer.avcTiers = AvcExtraTiers;
             } else {
                 plan.offer.avc = -1;
                 plan.offer.hevcTiers = !initial ? 1 << Saver60Tier : scenario == "sparse"
@@ -225,7 +225,8 @@ private slots:
         QVERIFY(host.startListening(0));
         viewer.connectTo(host.deviceId(), host.temporaryPassword());
         QTRY_VERIFY(viewer.hasPreviewFrame());
-        const int extras = legacy ? 0 : scenario == "sparse" ? 1 << Saver120Tier : V4ExtraTiers;
+        const int extras = legacy ? 0 : scenario == "sparse" ? 1 << Saver120Tier
+                         : avc ? AvcExtraTiers | (1 << GameTier) : V4ExtraTiers;
         QCOMPARE(viewer.details().extraQualityTiers, extras);
         for (int tier = 1; tier <= LastTier; ++tier) {
             const bool available = tier < GameTier || (extras & (1 << tier));

@@ -47,10 +47,23 @@ struct RemoteVideoRoute {
 
 inline constexpr size_t MaxH264FrameBytes = 4 * 1024 * 1024;
 
-inline bool validVideoSize(int width, int height, bool hevc51)
+inline bool validVideoSize(int width, int height, bool extended)
 {
-    return width >= 2 && height >= 2 && width <= (hevc51 ? 3840 : 1920) &&
-           height <= (hevc51 ? 2160 : 1080) && !(width % 2) && !(height % 2);
+    return width >= 2 && height >= 2 && width <= (extended ? 3840 : 1920) &&
+           height <= (extended ? 2160 : 1080) && !(width % 2) && !(height % 2);
+}
+
+// Use the negotiated AVC levels only. Progressive pictures occupy whole
+// 16x16 macroblocks, including the cropped last row of a 1080p frame.
+inline int avcLevelIdc(int width, int height, int fps)
+{
+    if (!validVideoSize(width, height, true) || fps < 1 || fps > 144)
+        return 0;
+    if (width <= 1920 && height <= 1080 && fps <= 60)
+        return 42;
+    const int blocks = ((width + 15) / 16) * ((height + 15) / 16);
+    const int rate = blocks * fps;
+    return rate <= 983040 ? 51 : rate <= 2073600 ? 52 : 0;
 }
 
 inline bool validH264Size(int width, int height)

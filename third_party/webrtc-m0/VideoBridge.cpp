@@ -469,7 +469,8 @@ bool remoteVideoSupportsVp8(bool sending)
 
 static RemoteVideo *createVideo(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
                                 const RemoteH264 *hardware, bool high51, bool hevc = false,
-                                const RemoteVideoRoute *route = nullptr, int hevcLevel = 123, int highRateLevel = 0)
+                                const RemoteVideoRoute *route = nullptr, int hevcLevel = 123, int highRateLevel = 0,
+                                bool avcUhd = false)
 {
     auto video = std::make_unique<RemoteVideo>(sending, localIp, peerIp, audio, input);
     if (hardware) {
@@ -484,6 +485,7 @@ static RemoteVideo *createVideo(bool sending, uint32_t localIp, uint32_t peerIp,
         video->hardware->hevc = hevc;
         video->hardware->hevcLevel = hevcLevel;
         video->hardware->highRate = highRateLevel != 0;
+        video->hardware->avcUhd = avcUhd;
     }
 #ifdef WEBRTC_WIN
     if (video->winsock.error())
@@ -546,6 +548,15 @@ RemoteVideo *remoteVideoCreateHighRateV1(bool sending, uint32_t localIp, uint32_
         return nullptr;
     return createVideo(sending, localIp, peerIp, audio, input, &route->api, route->high51, route->hevc,
                        route, route->hevc ? levelIdc : 123, levelIdc);
+}
+
+RemoteVideo *remoteVideoCreateAvcUhdV1(bool sending, uint32_t localIp, uint32_t peerIp,
+                                       bool audio, bool input, const RemoteVideoRoute *route, int levelIdc)
+{
+    if (!route || !route->context || route->hevc || !route->high51 ||
+        (sending ? !route->openEncoder : !route->openDecoder) || (levelIdc != 51 && levelIdc != 52))
+        return nullptr;
+    return createVideo(sending, localIp, peerIp, audio, input, &route->api, true, false, route, 123, levelIdc, true);
 }
 
 bool remoteVideoCodecFailed(const RemoteVideo *video)
@@ -692,13 +703,13 @@ bool remoteVideoSend(RemoteVideo *video, const uint8_t *pixels, int width, int h
     const bool extended = video->hardware && video->hardware->extended();
     if (!video->sending || !video->ready || !pixels || width <= 0 || width > (extended ? 3840 : 1920)
         || height <= 0 || height > (extended ? 2160 : 1080)
-        || (video->hardware && !video->hardware->permitsRate(width, height, video->hardware->targetFps))
         || stride < width * 4)
         return false;
     if (video->hardware) {
         width -= width % 2;
         height -= height % 2;
-        if (!video->hardware->validSize(width, height))
+        if (!video->hardware->validSize(width, height) ||
+            !video->hardware->permitsRate(width, height, video->hardware->targetFps))
             return false;
     }
     const auto buffer = webrtc::I420Buffer::Create(width, height);

@@ -135,6 +135,30 @@ bool checkTextureEncoder(const RemoteH264 &api, Decode decode, bool game = false
             !packet.contains(QByteArray::fromHex("00000167640034")) || !decode(packet, QSize(1920, 1080)))
             return false;
         qInfo() << "PASS: 1080p144 High 5.2 SPS and NVDEC";
+        fast.reset();
+        if (avcLevelIdc(2562, 1440, 144) || avcLevelIdc(3840, 2160, 90) ||
+            avcLevelIdc(3840, 2160, 120) || avcLevelIdc(3840, 2160, 144))
+            return false;
+        for (const auto &q : remote::VideoQualities) {
+            const auto [w, h] = q.limit;
+            if (w <= 1920 || (w == 3840 && q.fps > 60))
+                continue;
+            const bool high52 = w == 3840 ? q.fps == 60 : q.fps > 60;
+            if (avcLevelIdc(w, h, q.fps) != (high52 ? 52 : 51))
+                return false;
+            Handle large(api.openTextureEncoder(held.get(), w, h, q.fps, q.maxBitrate), api.closeEncoder);
+            if (!large) {
+                qInfo() << "AVC texture unavailable" << QSize(w, h) << q.fps;
+                continue;
+            }
+            if ((w == 3840 && api.encodeTexture(large.get(), held.get(), q.fps == 30 ? 60 : 30,
+                                                8'000'000, true, &packet, saveKey)) ||
+                !api.encodeTexture(large.get(), held.get(), q.fps, q.maxBitrate, true, &packet, saveKey) ||
+                !packet.contains(QByteArray::fromHex(high52 ? "00000167640034" : "00000167640033")) ||
+                !decode(packet, QSize(w, h)))
+                return false;
+            qInfo() << "PASS: NVENC texture SPS and NVDEC" << QSize(w, h) << q.fps << (high52 ? 52 : 51);
+        }
         return true;
     }
     Handle encoder(api.openTextureEncoder(held.get(), 320, 180, 30, 500000), api.closeEncoder);

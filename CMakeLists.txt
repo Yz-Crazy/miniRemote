@@ -565,6 +565,9 @@ if(BUILD_TESTING)
             enable_dxgi_preview(m2-dxgi-tests)
             qt_add_resources(m2-dxgi-tests viewer_ui PREFIX "/viewer"
                 FILES apps/qt/viewer/SessionWindow.qml apps/qt/viewer/SessionInfo.qml apps/qt/Theme.js)
+            add_test(NAME m2-avc-loopback COMMAND m2-dxgi-tests nvidiaAvcLoopback -o -,txt)
+            set_tests_properties(m2-avc-loopback PROPERTIES TIMEOUT 45 RESOURCE_LOCK lan_discovery
+                ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
             # The routed session exercises hardware negotiation, reconnect,
             # all common HEVC resolutions and recovery. Keep its own time budget.
             set(dxgi_preview_cases sessionPreview unavailableSoftware nativePerformanceReport dxgiPreview)

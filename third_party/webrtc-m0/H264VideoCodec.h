@@ -57,11 +57,16 @@ struct H264Backend {
     bool hevc = false;
     int hevcLevel = 123;
     bool highRate = false;
-    bool extended() const { return hevc && hevcLevel >= 153; }
+    bool avcUhd = false;
+    bool extended() const { return avcUhd || (hevc && hevcLevel >= 153); }
     uint32_t maxKbps() const { return extended() ? 40000 : avcLevel >= 51 ? 16000 : 8000; }
     bool validSize(int w, int h) const { return validVideoSize(w, h, extended()); }
     bool permitsRate(int w, int h, int fps) const
     {
+        if (avcUhd) {
+            const int required = avcLevelIdc(w, h, fps ? fps : 60);
+            return required && required <= avcLevel;
+        }
         if (fps <= 60)
             return true;
         if (!hevc)
@@ -191,15 +196,15 @@ public:
         // change should reopen NVENC and emit a new SPS/IDR at the same resolution.
         const int target = backend_->targetFps.load();
         // A queued frame may predate a switch to a faster, smaller tier.
-        if (!backend_->permitsRate(width_, height_, target))
+        if (!backend_->permitsRate(width_, height_, target ? target : fps_))
             return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
         if (target != encoderTarget_) {
             closeEncoder();
             encoderTarget_ = target;
         }
         const int fps = target ? target : fps_;
-        // A smaller desktop keeps its actual dimensions and may use Main 4.1
-        // even on a 5.1 peer. Bound the previous rate allocation during switches.
+        // Smaller desktops may use a lower level. Bound the previous rate
+        // allocation during switches.
         uint32_t bitrate = bitrate_;
         if (backend_->extended()) {
             const bool hd = width_ <= 1920 && height_ <= 1080;

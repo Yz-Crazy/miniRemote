@@ -102,7 +102,7 @@ inline VideoCodec selectNativeCodec(const VideoOffer &encoders, const VideoOffer
         return tiers ? VideoCodec::H265Main51 : VideoCodec::H265Main41;
     }
     const auto selected = selectVideoCodec(encoders.codecs(), decoders.codecs());
-    if (selected == VideoCodec::H264High51 && (encoders.avcTiers & decoders.avcTiers & (1 << Hd144Tier)))
+    if (selected == VideoCodec::H264High51 && (encoders.avcTiers & decoders.avcTiers & Avc52Tiers))
         return VideoCodec::H264High52;
     return selected;
 }
@@ -113,7 +113,7 @@ inline int commonExtraTiers(VideoCodec codec, const VideoOffer &local, const Vid
         return local.hevcTiers & remote.hevcTiers;
     const int avc = local.avcTiers & remote.avcTiers;
     if (highRateAvc(codec))
-        return avc | (1 << GameTier);
+        return (avc & (codec == VideoCodec::H264High52 ? AvcExtraTiers : AvcExtraTiers & ~Avc52Tiers)) | (1 << GameTier);
     return codec == VideoCodec::H264Hardware ? avc & (1 << Saver60Tier) : 0;
 }
 

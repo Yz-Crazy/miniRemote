@@ -26,6 +26,8 @@ const auto hevc51Factory = reinterpret_cast<decltype(&remoteVideoCreateHevc51V1)
     GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCreateHevc51V1"));
 const auto highRateFactory = reinterpret_cast<decltype(&remoteVideoCreateHighRateV1)>(
     GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCreateHighRateV1"));
+const auto avcUhdFactory = reinterpret_cast<decltype(&remoteVideoCreateAvcUhdV1)>(
+    GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCreateAvcUhdV1"));
 const auto codecFailed = reinterpret_cast<decltype(&remoteVideoCodecFailed)>(
     GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCodecFailed"));
 
@@ -250,7 +252,7 @@ int probeHardwareTiers(const VideoAdapter &adapter, bool sending, bool hevc, int
         if (!(candidates & (1 << tier)))
             continue;
         const auto &quality = VideoQualities[tier];
-        // Decoder startup already tested a real IDR. Check NV12 allocation at
+        // Check NV12 allocation on the selected adapter at
         // each target size separately. Sustained frame rate needs a live run.
         if (sending ? probeEncoder(adapter, quality, hevc)
                     : SUCCEEDED(probeDxvaDecoder(*video.Get(), profile, quality.limit)))
@@ -294,6 +296,7 @@ NativePlan probeNative(bool sending, std::span<const VideoPath> excluded, bool a
     const auto &q = VideoQualities[2];
     for (int i = 0; i < 16 && i < int(devices.size()); ++i) {
         const std::span single(&devices[i], 1);
+        int nvdecAvcTiers = 0;
         const auto available = [&](bool hevc) {
             auto &path = hevc ? plan.hevc : plan.avc;
             path = {deviceId(devices[i]), VideoPath::Vendor, hevc};
@@ -304,7 +307,7 @@ NativePlan probeNative(bool sending, std::span<const VideoPath> excluded, bool a
                         continue;
                     if (hit(path))
                         return true;
-                    if (auto *decoder = openWindowsDecoder(single, hevc, mode)) {
+                    if (auto *decoder = openWindowsDecoder(single, hevc, mode, &nvdecAvcTiers)) {
                         windowsH264Receiver(hevc).closeDecoder(decoder);
                         return true;
                     }
@@ -336,17 +339,14 @@ NativePlan probeNative(bool sending, std::span<const VideoPath> excluded, bool a
                 if (!sending || hit(plan.path(VideoCodec::H264High51, sending))) {
                     offer.game = true;
                 } else {
-                    const auto &game = VideoQualities[GameTier];
-                    if (auto *encoder = openWindowsEncoder(single, game.limit.width, game.limit.height,
-                                                           game.fps, game.maxBitrate)) {
-                        windowsH264Sender().closeEncoder(encoder);
-                        offer.game = true;
-                    }
+                    offer.game = probeEncoder(devices[i], VideoQualities[GameTier], false);
                 }
             }
             int candidates = (1 << Saver60Tier) | (offer.game ? 1 << Saver120Tier : 0);
             if (highRateFactory && offer.game)
-                candidates |= (1 << Saver90Tier) | (1 << Saver144Tier) | (1 << Hd90Tier) | (1 << Hd144Tier);
+                candidates = avcUhdFactory ? AvcExtraTiers : AvcExtraTiers & ~AvcUhdTiers;
+            if (!sending && offer.game && beforeAvc == plan.cacheHits)
+                candidates &= nvdecAvcTiers;
             offer.avcTiers = beforeAvc != plan.cacheHits ? cached.offer.avcTiers & candidates
                 : probeHardwareTiers(devices[i], sending, false, candidates);
         }
@@ -502,8 +502,9 @@ std::unique_ptr<VideoPeer> createRouted(bool sending, const QHostAddress &local,
             return openWindowsDecoder(std::span(&r.adapter, 1), r.path.hevc,
                 r.path.kind == VideoPath::Dxva ? DecoderMode::Dxva : DecoderMode::Vendor);
         };
-        auto *peer = highRateFactory && level
-            ? highRateFactory(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, &route, level)
+        const auto highRate = route.high51 && avcUhdFactory ? avcUhdFactory : highRateFactory;
+        auto *peer = highRate && level
+            ? highRate(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, &route, level)
             : create(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, &route);
         if (peer)
             return std::make_unique<NativeVideoPeer>(peer, std::move(context));

@@ -83,13 +83,13 @@ const RemoteH264 &windowsH264Sender(bool hevc)
     return hevc ? senderApi<true>() : senderApi<false>();
 }
 
-void *openNvdec(const VideoAdapter &adapter);
+void *openNvdec(const VideoAdapter &adapter, int *avcTiers);
 
-void *openWindowsDecoder(std::span<const VideoAdapter> adapters, bool hevc, DecoderMode mode)
+void *openWindowsDecoder(std::span<const VideoAdapter> adapters, bool hevc, DecoderMode mode, int *nvdecAvcTiers)
 {
     for (const auto &adapter : adapters) {
         if (mode != DecoderMode::Dxva && adapter.desc.VendorId == 0x10de) {
-            if (auto *decoder = (hevc ? openNvdecHevc : openNvdec)(adapter)) {
+            if (auto *decoder = hevc ? openNvdecHevc(adapter) : openNvdec(adapter, nvdecAvcTiers)) {
                 const auto &api = hevc ? nvidiaHevc() : hardwareVideo();
                 if (!hevc)
                     return new Receiver{api, decoder};

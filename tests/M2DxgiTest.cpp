@@ -4,6 +4,8 @@
 #include "media/PreviewSource.h"
 #include "media/HardwareVideo.h"
 #include "windows/media/DxvaVideo.h"
+#include "windows/media/VideoAdapters.h"
+#include <QLibrary>
 #ifdef MINIREMOTE_HAS_AMF
 #include "windows/media/AmdVideo.h"
 #endif
@@ -230,6 +232,112 @@ private slots:
         }
         viewer.disconnectPeer();
         QTRY_COMPARE(host.state(), Session::Idle);
+    }
+
+    void nvidiaAvcLoopback_data()
+    {
+        QTest::addColumn<bool>("limit51");
+        QTest::newRow("all") << false;
+        QTest::newRow("receiver51") << true;
+    }
+
+    void nvidiaAvcLoopback()
+    {
+        QFETCH(bool, limit51);
+        if (!nativeVideoFactory.canRecover())
+            QSKIP("Requires routed native video");
+        // Exclude the primary iGPU and HEVC through the normal recovery filter.
+        std::vector<VideoPath> excluded;
+        for (const auto &item : videoAdapters()) {
+            const auto luid = item.desc.AdapterLuid;
+            const auto id = (std::uint64_t(std::uint32_t(luid.HighPart)) << 32) | luid.LowPart;
+            for (auto kind : {VideoPath::Vendor, VideoPath::Dxva}) {
+                excluded.push_back({id, kind, true});
+                if (item.desc.VendorId != 0x10de || kind == VideoPath::Dxva)
+                    excluded.push_back({id, kind});
+            }
+        }
+        QElapsedTimer timer;
+        timer.start();
+        const auto tx = nativeVideoFactory.probe(true, excluded, false);
+        const auto txMs = timer.restart();
+        auto rx = nativeVideoFactory.probe(false, excluded, false);
+        qInfo() << "AVC probe ms" << txMs << timer.elapsed() << "masks" << tx.offer.avcTiers << rx.offer.avcTiers;
+        if (!tx.offer.game || !rx.offer.game)
+            QSKIP("Requires NVIDIA AVC High 5.1 encode and decode");
+        if (limit51)
+            rx.offer.avcTiers &= ~Avc52Tiers;
+        const auto codec = selectNativeCodec(tx.offer, rx.offer);
+        QVERIFY(highRateAvc(codec));
+        if (limit51)
+            QCOMPARE(codec, VideoCodec::H264High51);
+        const int common = commonExtraTiers(codec, tx.offer, rx.offer);
+        const bool uhd = QLibrary::resolve("miniremote_m0_rtc", "remoteVideoCreateAvcUhdV1");
+        if (!uhd)
+            QCOMPARE((tx.offer.avcTiers | rx.offer.avcTiers) & AvcUhdTiers, 0);
+
+        const QHostAddress ip(QHostAddress::LocalHost);
+        bool missing = false;
+        auto sender = nativeVideoFactory.createRouted(true, ip, ip, false, false, codec, tx.path(codec, true), missing);
+        auto receiver = nativeVideoFactory.createRouted(false, ip, ip, false, false, codec, rx.path(codec, false), missing);
+        QVERIFY(sender && receiver);
+        sender->setWakeup([] {}, [] {});
+        receiver->setWakeup([] {}, [] {});
+        using State = VideoPeer::State;
+        timer.restart();
+        for (;;) {
+            QByteArray offer, answer;
+            const auto a = sender->poll(offer);
+            const auto b = receiver->poll(answer);
+            QVERIFY(a == State::Ready || a == State::Negotiating);
+            QVERIFY(b == State::Ready || b == State::Negotiating);
+            if (!offer.isEmpty()) {
+                QVERIFY(offer.contains(codec == VideoCodec::H264High52 ? "640034" : "640033"));
+                QVERIFY(receiver->setRemoteDescription(offer));
+            }
+            if (!answer.isEmpty())
+                QVERIFY(sender->setRemoteDescription(answer));
+            if (a == State::Ready && b == State::Ready)
+                break;
+            QVERIFY(timer.elapsed() < 8000);
+            QTest::qWait(10);
+        }
+
+        // Alternate sizes so a frame queued before the change cannot pass.
+        for (int tier : {GameTier, Qhd30Tier, Uhd30Tier, Qhd60Tier, Uhd60Tier, Qhd90Tier, Hd144Tier,
+                         Qhd120Tier, Saver60Tier, Qhd144Tier, 1, Saver90Tier, 2, Saver120Tier,
+                         Hd90Tier, Saver144Tier, 0}) {
+            if (tier >= GameTier && !(common & (1 << tier)))
+                continue;
+            const auto &q = VideoQualities[tier];
+            QVERIFY(sender->configure(q));
+            QImage pixels(q.limit.width, q.limit.height, QImage::Format_RGB32);
+            pixels.fill(Qt::red);
+            PreviewFrame frame;
+            timer.restart();
+            while (timer.elapsed() < 4000) {
+                QByteArray sdp;
+                QCOMPARE(sender->poll(sdp), State::Ready);
+                QCOMPARE(receiver->poll(sdp), State::Ready);
+                if (sender->canSubmit())
+                    QVERIFY(sender->submit(pixels));
+                frame = receiver->takeFrame();
+                if (frame.size() == pixels.size())
+                    break;
+                QTest::qWait(20);
+            }
+            QCOMPARE(frame.size(), pixels.size());
+            QVERIFY(frame.image().pixelColor(10, 10).red() > 200);
+            qInfo() << "AVC RTC decoded" << frame.size() << q.fps;
+        }
+        QImage uhdFrame(3840, 2160, QImage::Format_RGB32);
+        uhdFrame.fill(Qt::red);
+        if (limit51 && uhd) {
+            QVERIFY(sender->configure(VideoQualities[Uhd60Tier]));
+            QVERIFY(!sender->submit(uhdFrame));
+        }
+        QVERIFY(sender->configure(VideoQualities[GameTier]));
+        QVERIFY(!sender->submit(uhdFrame));
     }
 
     void nativeSessionWindow_data()
