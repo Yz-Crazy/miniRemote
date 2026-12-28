@@ -1,5 +1,6 @@
 #pragma once
 
+#include "PerformanceTest.h"
 #include "core/Identity.h"
 #include "core/InputAuthorization.h"
 #include "api/SessionApi.h"
@@ -65,8 +66,11 @@ public:
     SessionDetails details() const override;
     SessionStats stats() const override { return liveStats_; }
     bool recoveringVideo() const;
+    PerformanceTest &performance() { return performance_; }
+    bool performanceSupported() const { return performanceSupported_; }
+    bool startPerformance(int seconds, bool game);
     void framePresented();
-    void tracePresentation(double fps, double swapMs, bool gpuTexture, bool dxgi) const;
+    void tracePresentation(double fps, double swapMs, bool gpuTexture, bool dxgi);
     void traceFirstSwap(qint64 clickToFirstSwapMs, bool gpuTexture, bool dxgi) const;
     void setCaptureMethod(const QString &method);
     void enablePreview();
@@ -170,6 +174,7 @@ private:
     void failRecovery();
     const Transcript &mediaTranscript() const;
     void sampleStats();
+    QJsonObject viewerFields() const;
     void traceVideo(const char *event, QJsonObject fields = {}) const;
     bool releaseInput(const char *trigger, QDeadlineTimer started, bool revoke);
     bool stopInput(const char *trigger, QDeadlineTimer started = QDeadlineTimer::current(Qt::PreciseTimer));
@@ -197,6 +202,8 @@ private:
     bool checkCertificate() const;
 
     Role role_;
+    PerformanceTest performance_;
+    bool performanceSupported_ = false;
     SessionLifecycle lifecycle_;
     bool ready_ = false;
     bool previewEnabled_ = false;

@@ -468,7 +468,9 @@ ApplicationWindow {
 
                 Label {
                     Layout.fillWidth: true
-                    text: window.presentation.status
+                    text: window.presentation.performance.active
+                          ? qsTr("正在共享性能统计 · 剩余 %1").arg(window.presentation.performance.time)
+                          : window.presentation.status
                     color: window.presentation.state === Session.Connected ? Theme.accent : Theme.muted
                     wrapMode: Text.Wrap
                 }

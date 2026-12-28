@@ -1,10 +1,14 @@
 #include "SessionPresentation.h"
 
+#include <QDesktopServices>
+#include <QDir>
+#include <QUrl>
 #include <QString>
 
 SessionPresentation::SessionPresentation(remote::Session &session, QObject *parent)
     : QObject(parent), session_(session), hadFrame_(session.hasPreviewFrame())
 {
+    connect(&session_.performance(), &remote::PerformanceTest::changed, this, &SessionPresentation::performanceChanged);
     connect(&session_, &remote::Session::changed, this, &SessionPresentation::changed);
     connect(&session_, &remote::Session::listenPortChanged, this, &SessionPresentation::listenPortChanged);
     connect(&session_, &remote::Session::previewFrameChanged, this, [this] {
@@ -17,6 +21,25 @@ SessionPresentation::SessionPresentation(remote::Session &session, QObject *pare
     connect(&session_, &remote::Session::statsChanged, this, &SessionPresentation::statsChanged);
 }
 
+QVariantMap SessionPresentation::performance() const
+{
+    const auto &test = session_.performance();
+    const int seconds = test.remaining();
+    return {{"active", test.active()}, {"remaining", seconds}, {"status", test.status()},
+            {"latest", !test.latest().isEmpty()},
+            {"time", QString("%1:%2").arg(seconds / 60, 2, 10, QChar('0')).arg(seconds % 60, 2, 10, QChar('0'))}};
+}
+
+void SessionPresentation::openReports(bool latest)
+{
+    const auto &test = session_.performance();
+    if (latest && !test.latest().isEmpty()) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(test.latest()));
+    } else if (QDir().mkpath(test.directory())) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(test.directory()));
+    }
+}
+
 QVariantMap SessionPresentation::sessionInfo() const
 {
     const auto details = session_.details();
@@ -24,6 +47,7 @@ QVariantMap SessionPresentation::sessionInfo() const
         return {};
 
     QVariantMap info{
+        {"performanceSupported", session_.performanceSupported()},
         {"hostSystem", QString::fromStdString(details.hostSystem)},
         {"hostVersion", QString::fromStdString(details.hostVersion)},
         {"capture", QString::fromStdString(details.captureMethod)},

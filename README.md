@@ -39,6 +39,10 @@ open out/build/macos-rtc/remote-viewer.app
 
 在 Windows `full` 包运行 `bin\remote-host.exe --test-picture`，选择与 Mac 同子网的 IPv4 地址并打开远程协助。Mac 用设备 ID 和验证码连接，确认状态为“WebRTC 视频已连接”、帧号持续变化，结束会话后画面清空。再去掉 `--test-picture` 重启 Windows 被控端测试主屏幕。两端允许本地网络通信，视频使用 UDP。协议不匹配时连接会结束，不会自动切换到 JPEG。
 
+### Windows 双机性能测试
+
+两台电脑使用同一版 `full`。建立正常 WebRTC 会话并选好画质，在主控「会话信息 → 双机性能测试」选择游戏或桌面，点击「开始双机测试」。默认 10 分钟，也可选 2 分钟或 30 秒。自行操作游戏，测试不改变当前画质或控制权限。点击工具栏倒计时可提前结束。主控主窗口「测试报告」可打开本机 HTML 与 JSON 文件夹。详见[测试步骤和测量范围](docs/lab.md#双机性能测试与报告)。
+
 ### Windows 原生构建
 
 在 VS 2022 的 x64 开发者终端中使用 Ninja、Qt 6.8.2 的 MSVC x64 版及匹配架构的 OpenSSL 3.6.0 开发库。`PATH` 需要包含 Qt 和 OpenSSL 的运行库目录，Qt 安装需提供 `windeployqt`、OpenSSL TLS 后端和 JPEG 插件。`QT_ROOT` 与 `OPENSSL_ROOT` 指向各自的安装根目录，`OPENSSL_ROOT` 的 `bin` 下应有同一套 `libcrypto` 和 `libssl` DLL。

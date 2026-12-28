@@ -219,7 +219,7 @@ void PreviewItem::presentDxgi()
     if (lastPainted_ == revision_)
         return;
     lastPainted_ = revision_;
-    if (frameSource_ && frameSource_->recoveringVideo())
+    if (frameSource_)
         frameSource_->framePresented();
     ++presentedFrames_;
     swapDelayNs_ += frameClock_.nsecsElapsed();
@@ -639,6 +639,8 @@ QSGNode *PreviewItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 emit gpuTextureChanged();
             }
             ++presentedFrames_;
+            if (frameSource_)
+                frameSource_->framePresented();
             if (delay >= 0) {
                 swapDelayNs_ += delay;
                 ++swapSamples_;

@@ -62,6 +62,13 @@ ApplicationWindow {
                 }
             }
             Button {
+                objectName: "performanceHistoryButton"
+                text: qsTr("测试报告")
+                onClicked: window.presentation.openReports(false)
+                ToolTip.visible: hovered && window.presentation.performance.status.length > 0
+                ToolTip.text: window.presentation.performance.status
+            }
+            Button {
                 objectName: "firstSwapHistoryButton"
                 text: qsTr("首帧记录")
                 enabled: historyDialog.samples.length > 0

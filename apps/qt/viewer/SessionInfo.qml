@@ -18,6 +18,7 @@ Popup {
     property real presentationFps: -1
     property real swapDelayMs: -1
     readonly property var info: presentation.sessionInfo
+    readonly property var test: presentation.performance
     readonly property var stats: presentation.liveStats
     readonly property bool rtc: info.rtc === true
     readonly property string network: info.loopback ? qsTr("本机回环")
@@ -115,6 +116,62 @@ Popup {
                 id: rows
                 width: scroll.availableWidth - 12
                 spacing: 7
+                Section { visible: panel.rtc; text: qsTr("双机性能测试") }
+                RowLayout {
+                    visible: panel.info.performanceSupported === true
+                    Layout.fillWidth: true
+                    ComboBox {
+                        id: scenario
+                        focusPolicy: Qt.NoFocus
+                        Layout.fillWidth: true
+                        enabled: !panel.test.active
+                        model: [qsTr("游戏"), qsTr("桌面")]
+                        Accessible.name: qsTr("测试场景")
+                    }
+                    ComboBox {
+                        id: duration
+                        focusPolicy: Qt.NoFocus
+                        Layout.fillWidth: true
+                        enabled: !panel.test.active
+                        model: [qsTr("10 分钟"), qsTr("2 分钟"), qsTr("30 秒")]
+                        Accessible.name: qsTr("测试时长")
+                    }
+                    Button {
+                        objectName: "performanceButton"
+                        focusPolicy: Qt.NoFocus
+                        highlighted: true
+                        enabled: panel.test.active || panel.info.videoReady === true
+                        text: panel.test.active ? qsTr("结束 %1").arg(panel.test.time) : qsTr("开始双机测试")
+                        onClicked: {
+                            if (panel.test.active)
+                                panel.presentation.stopPerformance()
+                            else if (panel.presentation.startPerformance([600, 120, 30][duration.currentIndex],
+                                                                        scenario.currentIndex === 0))
+                                panel.close()
+                        }
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: panel.rtc
+                    color: Theme.muted
+                    wrapMode: Text.Wrap
+                    text: !panel.info.performanceSupported ? qsTr("被控端版本不支持双机测试。")
+                          : panel.test.active ? qsTr("采样中，可关闭面板继续操作。")
+                          : panel.test.status || qsTr("按当前画质记录两端设备型号与性能，不录屏。")
+                }
+                RowLayout {
+                    visible: panel.rtc
+                    Button {
+                        visible: panel.test.latest
+                        text: qsTr("打开本次报告")
+                        onClicked: panel.presentation.openReports(true)
+                    }
+                    Button {
+                        text: qsTr("查看历史报告")
+                        onClicked: panel.presentation.openReports(false)
+                    }
+                }
                 Section { text: qsTr("实时性能") }
                 Detail {
                     name: panel.rtc ? qsTr("网络延时 · ICE RTT") : qsTr("网络延时 · WSS RTT")

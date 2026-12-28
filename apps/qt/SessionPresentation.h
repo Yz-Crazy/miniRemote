@@ -10,6 +10,7 @@
 class SessionPresentation final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantMap sessionInfo READ sessionInfo NOTIFY changed)
+    Q_PROPERTY(QVariantMap performance READ performance NOTIFY performanceChanged)
     Q_PROPERTY(QVariantMap liveStats READ liveStats NOTIFY statsChanged)
     Q_PROPERTY(int state READ state NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
@@ -63,6 +64,10 @@ public:
     explicit SessionPresentation(remote::Session &session, QObject *parent = nullptr);
 
     QVariantMap sessionInfo() const;
+    QVariantMap performance() const;
+    Q_INVOKABLE bool startPerformance(int seconds, bool game) { return session_.startPerformance(seconds, game); }
+    Q_INVOKABLE void stopPerformance() { session_.performance().finish("stopped"); }
+    Q_INVOKABLE void openReports(bool latest);
     QVariantMap liveStats() const;
     int state() const { return static_cast<int>(session_.snapshot().phase); }
     QString status() const { return session_.status(); }
@@ -128,6 +133,7 @@ public:
 signals:
     void changed();
     void statsChanged();
+    void performanceChanged();
     void listenPortChanged();
     void previewFrameChanged();
     void hasPreviewFrameChanged();

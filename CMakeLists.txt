@@ -96,9 +96,16 @@ add_library(remote-session STATIC
     src/rtc/VideoCodec.h
     src/rtc/VideoPeer.h
     src/rtc/VideoMetrics.h
+    src/session/PerformanceTest.cpp
+    src/session/PerformanceTest.h
+    src/session/PerformanceReport.cpp
     src/session/Session.cpp
     src/session/Session.h
 )
+if(WIN32)
+    target_sources(remote-session PRIVATE platform/windows/PerformanceProbe.cpp)
+    target_link_libraries(remote-session PRIVATE dxgi pdh)
+endif()
 target_include_directories(remote-session PUBLIC src third_party platform)
 target_link_libraries(remote-session PUBLIC remote-core Qt6::Gui Qt6::WebSockets)
 if(APPLE AND MINIREMOTE_BUILD_QT_APPS)

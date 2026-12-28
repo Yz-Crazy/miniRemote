@@ -139,7 +139,9 @@ ApplicationWindow {
                 Layout.minimumWidth: 0
                 color: Theme.text
                 elide: Text.ElideRight
-                text: remoteWindow.presentation.status
+                text: !remoteWindow.presentation.performance.active && remoteWindow.presentation.performance.status
+                      && remoteWindow.info.videoReady && !remoteWindow.info.qualityRejected
+                      ? remoteWindow.presentation.performance.status : remoteWindow.presentation.status
             }
             Label {
                 visible: remoteWindow.presentation.hasPreviewFrame
@@ -189,7 +191,11 @@ ApplicationWindow {
             Button {
                 objectName: "sessionInfoButton"
                 focusPolicy: Qt.TabFocus
-                text: preview.nativeVideo && remoteWindow.compact ? qsTr("信息") : qsTr("会话信息")
+                text: remoteWindow.presentation.performance.active
+                      ? remoteWindow.presentation.performance.time
+                      : preview.nativeVideo && remoteWindow.compact ? qsTr("信息") : qsTr("会话信息")
+                highlighted: remoteWindow.presentation.performance.active
+                Accessible.name: qsTr("会话信息与性能测试")
                 onClicked: sessionInfo.visible ? sessionInfo.close() : sessionInfo.open()
             }
             Button {

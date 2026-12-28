@@ -74,7 +74,7 @@ QByteArray qualityPurpose(const QString &type, int sequence, int index)
 } // namespace
 
 Session::Session(Role role, const QString &directory, QObject *parent, int refreshHourMs)
-    : QObject(parent), role_(role),
+    : QObject(parent), role_(role), performance_(role == Host, directory),
       lock_(QDir(directory).filePath("instance.lock")),
       listenPortPath_(QDir(directory).filePath("listen-port")),
       verificationPath_(QDir(directory).filePath("verification.json")), refreshHourMs_(refreshHourMs)
@@ -155,6 +155,8 @@ Session::Session(Role role, const QString &directory, QObject *parent, int refre
             return;
         }
         auto message = transcript_.message("heartbeat");
+        if (performance_.active())
+            message.insert("performance_v1", performance_.heartbeat());
         if (role_ == Host && videoReady_ && videoKbps_ >= 0)
             message.insert("video_kbps", videoKbps_);
         if (role_ == Host && videoReady_ && !hostTiming_.isEmpty())
@@ -192,6 +194,7 @@ Session::~Session()
         QObject::disconnect(socket_, nullptr, this, nullptr);
         socket_->abort();
     }
+    performance_.finish("disconnected");
 }
 
 bool Session::loadSiteDirectory(const QString &path)
@@ -830,6 +833,8 @@ void Session::receive(const QString &text)
         finish(tr("两端没有共同可用的视频编解码器。"));
     } else if (state() == Connected && type == "heartbeat" && !heartbeatDeadline_.hasExpired()) {
         refreshHeartbeat();
+        if (usesVideo())
+            performance_.receive(message.value("performance_v1").toObject(), videoReady_ && !recoveringVideo());
         if (role_ == Viewer && videoReady_) {
             videoKbps_ = message.value("video_kbps").toInt(-1);
             hostTiming_ = message.value("video_timing_v1").toObject();
@@ -968,17 +973,37 @@ void Session::traceVideo(const char *event, QJsonObject fields) const
     qInfo("video_trace=%s", QJsonDocument(fields).toJson(QJsonDocument::Compact).constData());
 }
 
-void Session::tracePresentation(double fps, double swapMs, bool gpuTexture, bool dxgi) const
+bool Session::startPerformance(int seconds, bool game)
 {
-    if (!videoTrace_ || role_ != Viewer || !videoReady_ || !liveStats_.hasValues())
+    if (role_ != Viewer || !performanceSupported_ || state() != Connected || !videoReady_ ||
+        recoveringVideo() || !socket_ || heartbeatDeadline_.hasExpired())
+        return false;
+    const auto peer = socket_->peerAddress();
+    return performance_.start(seconds, game, encode(transcript_.session), encode(transcript_.attempt),
+                              peer.isLoopback() || QNetworkInterface::allAddresses().contains(peer));
+}
+
+void Session::tracePresentation(double fps, double swapMs, bool gpuTexture, bool dxgi)
+{
+    if (role_ != Viewer || !videoReady_ || !liveStats_.hasValues())
         return;
-    // Keep addresses, device identifiers and other session metadata out of diagnostics.
-    const auto size = previewFrame_.size();
-    QJsonObject fields{{"width", size.width()}, {"height", size.height()}, {"gpu_texture", gpuTexture}};
+    performance_.presentation(fps, swapMs, gpuTexture, dxgi);
+    if (!videoTrace_)
+        return;
+    auto fields = viewerFields();
     if (fps >= 0)
         fields.insert(dxgi ? "dxgi_present_fps" : "qt_fps", fps);
     if (swapMs >= 0)
         fields.insert(dxgi ? "dxgi_present_ms" : "swap_ms", swapMs);
+    fields.insert("gpu_texture", gpuTexture);
+    traceVideo("video_sample", fields);
+}
+
+QJsonObject Session::viewerFields() const
+{
+    // Keep addresses, device identifiers and other session metadata out of diagnostics.
+    const auto size = previewFrame_.size();
+    QJsonObject fields{{"width", size.width()}, {"height", size.height()}};
     const auto add = [&](const char *name, const std::optional<double> &value) {
         if (value)
             fields.insert(name, *value);
@@ -997,7 +1022,7 @@ void Session::tracePresentation(double fps, double swapMs, bool gpuTexture, bool
         fields.insert("route", "direct_udp");
     else if (liveStats_.route == SessionRoute::Relay)
         fields.insert("route", "relay");
-    traceVideo("video_sample", fields);
+    return fields;
 }
 
 void Session::traceFirstSwap(qint64 clickToFirstSwapMs, bool gpuTexture, bool dxgi) const
@@ -1050,6 +1075,7 @@ void Session::sampleStats()
             add("submit_us", captureStats_.submit);
             if (captureStats_.queue.samples)
                 hostTiming_.insert("replaced", captureStats_.replaced);
+            const auto captureFps = 1000.0 * captureStats_.submit.samples / elapsed;
             captureStats_ = {};
             if (metrics.encoderWaitMs)
                 hostTiming_.insert("encoder_wait_us", qRound64(*metrics.encoderWaitMs * 1000));
@@ -1057,6 +1083,12 @@ void Session::sampleStats()
                 hostTiming_.insert("encode_us", qRound(*metrics.encodeMs * 1000));
             if (metrics.sendDelayMs)
                 hostTiming_.insert("send_delay_us", qRound(*metrics.sendDelayMs * 1000));
+            if (performance_.active()) {
+                auto fields = hostTiming_;
+                fields.insert("capture_fps", captureFps);
+                performance_.sample(fields, videoProfile_.codec, recovery_.plan.path(videoProfile_.codec, true),
+                                    qualityState_.currentTier(), recovery_.round);
+            }
             if (videoTrace_)
                 traceVideo("video_sample", hostTiming_);
             return;
@@ -1092,6 +1124,9 @@ void Session::sampleStats()
     if (previewAvailable_)
         metrics.fps = 1000.0 * std::exchange(receivedFrames_, 0) / elapsed;
     liveStats_ = metrics;
+    if (performance_.active() && videoReady_)
+        performance_.sample(viewerFields(), videoProfile_.codec, recovery_.plan.path(videoProfile_.codec, false),
+                            qualityState_.currentTier(), recovery_.round);
     emit statsChanged();
 }
 
@@ -1486,6 +1521,7 @@ bool Session::receiveRecovery(QJsonObject message)
 
 void Session::framePresented()
 {
+    performance_.presented();
     if (role_ != Viewer || recovery_.phase != Recovery::Restarting || !videoReady_ || !hasPreviewFrame())
         return;
     recovery_.phase = Recovery::AwaitResume;
@@ -2008,6 +2044,7 @@ void Session::approveRequest(VideoCodecs decoders, bool fallback, VideoOffer nat
         authorization.insert("preview", PreviewVersion);
     }
     QJsonObject info{{"system", QSysInfo::prettyProductName().left(96)},
+                     {"performance_version", previewEnabled_ && usesVideo() ? 1 : 0},
                      {"quality_version", previewEnabled_ && usesVideo() && !softwareH264(videoProfile_.codec) ? 1 : 0},
                      {"version", QCoreApplication::applicationVersion().left(32)},
                      {"capture", previewEnabled_ ? captureMethod_ : QString{}}};
@@ -2079,6 +2116,7 @@ void Session::receiveAuthorization(const QJsonObject &message)
     const auto infoSignature = field(message, "host_info_signature", 1, MaxSignatureBytes);
     if (!info.isEmpty() && !infoSignature.isEmpty() &&
         Identity::verify(transcript_.hostKey, hostInfoBytes(transcript_, info), infoSignature)) {
+        performanceSupported_ = rtc && info.value("performance_version").toInt() == 1;
         hostDetails_.hostSystem = info.value("system").toString().left(96).toStdString();
         hostDetails_.hostVersion = info.value("version").toString().left(32).toStdString();
         hostDetails_.captureMethod = info.value("capture").toString().left(16).toStdString();
@@ -2196,6 +2234,7 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     const bool hadPreviewInFlight = previewInFlight_;
     previewInFlight_ = false;
     previewAvailable_ = false;
+    performanceSupported_ = false;
     hostDetails_ = {};
     authorizationMonotonicUs_ = -1;
     resetMedia();
@@ -2216,6 +2255,7 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
             socket->deleteLater();
         }
     }
+    performance_.finish("disconnected");
     transcript_ = {};
     expectedHostId_.clear();
     // Only the local choice survives. Each connection authenticates and

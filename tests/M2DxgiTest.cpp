@@ -14,6 +14,7 @@
 #include "windows/media/IntelVideo.h"
 #endif
 #include "M1H264Sample.h"
+#include <QJsonDocument>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -177,6 +178,57 @@ private slots:
         QCOMPARE(viewer.state(), Session::Idle);
         QCOMPARE(captures, 0);
         QVERIFY(!viewer.hasPreviewFrame());
+    }
+
+    void nativePerformanceReport()
+    {
+        if (!nativeVideoFactory.canRecover() ||
+            !nativeVideoFactory.capabilities(true).testFlag(VideoCodec::H264Hardware) ||
+            !nativeVideoFactory.capabilities(false).testFlag(VideoCodec::H264Hardware))
+            QSKIP("requires routed hardware video");
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        SessionPresentation presentation(viewer);
+        host.setVideoFactory(nativeVideoFactory);
+        viewer.setVideoFactory(nativeVideoFactory, Session::ViewerVideo::NativeOnly);
+        int frame = 0;
+        PreviewSource source(host, [&] {
+            QImage picture(640, 360, QImage::Format_RGB32);
+            picture.fill(QColor::fromHsv(frame++ % 360, 170, 200));
+            return picture;
+        });
+        QVERIFY(host.startListening(0));
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{"presentation", QVariant::fromValue(&presentation)}, {"deviceId", host.deviceId()}});
+        engine.load(QUrl("qrc:/viewer/SessionWindow.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *preview = engine.rootObjects().first()->findChild<PreviewItem *>();
+        QVERIFY(preview);
+        preview->beginAttempt();
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY_WITH_TIMEOUT(preview->dxgiActive(), 10000);
+        QVERIFY(viewer.startPerformance(6, false));
+        QTRY_VERIFY_WITH_TIMEOUT(!viewer.performance().active(), 8000);
+        const QString path = viewer.performance().latest();
+        QFile json(path.chopped(5) + ".json");
+        QVERIFY(json.open(QIODevice::ReadOnly));
+        const auto result = QJsonDocument::fromJson(json.readAll()).object();
+        QVERIFY(result.value("complete").toBool());
+        const auto summary = result.value("summary").toObject();
+        for (const auto key : {"viewer_dxgi_present_fps", "host_capture_fps", "viewer_receive_fps",
+                               "host_encode_us", "viewer_decode_ms", "host_cpu_percent", "viewer_cpu_percent"})
+            QVERIFY2(summary.contains(key), key);
+        const auto output = qEnvironmentVariable("MINIREMOTE_TEST_REPORT_DIR");
+        if (!output.isEmpty()) {
+            QDir dest(output);
+            QVERIFY(dest.mkpath("."));
+            for (const auto &file : {path, json.fileName()})
+                QVERIFY(QFile::copy(file, dest.filePath(QFileInfo(file).fileName())));
+        }
+        viewer.disconnectPeer();
+        QTRY_COMPARE(host.state(), Session::Idle);
     }
 
     void nativeSessionWindow_data()

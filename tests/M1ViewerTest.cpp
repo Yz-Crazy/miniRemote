@@ -247,6 +247,121 @@ private slots:
         QVERIFY(host.listening() && !host.controlAllowed() && !host.keyboardAllowed());
     }
 
+    void performanceReportFromSessionPanel()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        SessionPresentation presentation(viewer);
+        host.setVideoFactory(test::TestPeer::factory);
+        viewer.setVideoFactory(test::TestPeer::factory);
+        PreviewSource source(host, [] {
+            QImage frame(320, 180, QImage::Format_RGB32);
+            frame.fill(Qt::blue);
+            return frame;
+        });
+        QVERIFY(!viewer.startPerformance(30, true));
+        QVERIFY(host.startListening(0));
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{"presentation", QVariant::fromValue(&presentation)},
+                                     {"monospaceFamily", "Monospace"}});
+        engine.load(QUrl("qrc:/viewer/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = engine.rootObjects().first()->findChild<QQuickWindow *>("sessionWindow");
+        QVERIFY(window);
+        auto *info = window->findChild<QQuickItem *>("sessionInfoButton");
+        auto *panel = window->findChild<QObject *>("sessionInfoPanel");
+        QVERIFY(info && panel);
+        auto *button = panel->findChild<QQuickItem *>("performanceButton");
+        QVERIFY(button);
+        const auto code = host.temporaryPassword();
+        viewer.connectTo(host.deviceId(), code);
+        QTRY_VERIFY(viewer.hasPreviewFrame());
+        QVERIFY(viewer.performanceSupported());
+        QVERIFY(!host.startPerformance(600, true));
+        QVERIFY(!viewer.startPerformance(601, true));
+        QVERIFY(QMetaObject::invokeMethod(info, "click"));
+        QTRY_VERIFY(button->isVisible() && button->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(button, "click"));
+        QVERIFY(viewer.performance().active());
+        QVERIFY(!viewer.startPerformance(30, false));
+        QTRY_VERIFY(!panel->property("visible").toBool());
+        QTRY_VERIFY(host.performance().active());
+        QTRY_VERIFY(viewer.performance().remaining() <= 596);
+        QVERIFY(QMetaObject::invokeMethod(info, "click"));
+        QTRY_VERIFY(button->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(button, "click"));
+        QVERIFY(!viewer.performance().active());
+        const auto read = [](QString file) {
+            QFile input(file);
+            return input.open(QIODevice::ReadOnly) ? input.readAll() : QByteArray{};
+        };
+        const auto latest = [&] {
+            auto path = viewer.performance().latest();
+            return QJsonDocument::fromJson(read(path.chopped(5) + ".json")).object();
+        };
+        auto first = latest();
+        QCOMPARE(first.value("reason").toString(), "stopped");
+        QCOMPARE(first.value("requested_seconds").toInt(), 600);
+        QVERIFY(!first.value("complete").toBool());
+        QVERIFY(first.value("summary").toObject().contains("host_capture_fps"));
+        QVERIFY(first.value("summary").toObject().contains("viewer_qt_fps"));
+        QVERIFY(first.value("submission_interval_ms").toObject().contains("p95"));
+        QCOMPARE(first.value("A3").toString(), "NOT_RUN");
+        const auto output = read(viewer.performance().latest()) + QJsonDocument(first).toJson();
+        QVERIFY(output.contains("<svg") && !output.contains("127.0.0.1"));
+        QVERIFY(!output.contains(code.toUtf8()) && !output.contains(host.deviceId().toUtf8()));
+        QVERIFY(viewer.startPerformance(5, false));
+        QTRY_VERIFY_WITH_TIMEOUT(!viewer.performance().active(), 7000);
+        const auto timed = latest();
+        QCOMPARE(timed.value("reason").toString(), "completed");
+        QVERIFY(timed.value("complete").toBool());
+        QCOMPARE(timed.value("scene").toString(), "desktop");
+        QVERIFY(first.value("run_id") != timed.value("run_id"));
+        QCOMPARE(first.value("session_id"), timed.value("session_id"));
+        QTRY_VERIFY(!host.performance().active());
+        QVERIFY(viewer.startPerformance(30, true));
+        QTRY_VERIFY(host.performance().active());
+        host.disconnectPeer();
+        QTRY_COMPARE(viewer.state(), Session::Idle);
+        QVERIFY(!viewer.performance().active());
+        QVERIFY(!viewer.performanceSupported());
+        QCOMPARE(latest().value("reason").toString(), "disconnected");
+        QCOMPARE(QDir(viewer.performance().directory()).entryList({"*.json"}, QDir::Files).size(), 3);
+    }
+
+    void performanceReportFiltersAndEscapesPeerFields()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        PerformanceTest test(false, data.path());
+        QVERIFY(test.start(30, false, "session", "attempt", true));
+        const QJsonObject sample{{"elapsed_ms", 1}, {"capture_fps", 30}, {"password", "private"},
+                                 {"backend", "private"}};
+        QJsonObject message{{"run_id", "wrong"}, {"sample", sample},
+                            {"machine", QJsonObject{{"gpu", "<script>alert(1)</script>"}, {"id", "private"}}}};
+        test.receive(message, true);
+        message.insert("run_id", test.heartbeat().value("run_id"));
+        test.receive(message, true);
+        test.receive(message, true);
+        test.finish("stopped");
+        QFile html(test.latest());
+        QVERIFY(html.open(QIODevice::ReadOnly));
+        const auto bytes = html.readAll();
+        QVERIFY(!bytes.contains("<script>") && bytes.contains("&lt;script&gt;"));
+        QFile json(test.latest().chopped(5) + ".json");
+        QVERIFY(json.open(QIODevice::ReadOnly));
+        const auto raw = json.readAll();
+        QVERIFY(!raw.contains("private"));
+        QCOMPARE(QJsonDocument::fromJson(raw).object().value("host_samples").toArray().size(), 1);
+        QFile blocked(data.filePath("blocked"));
+        QVERIFY(blocked.open(QIODevice::WriteOnly));
+        PerformanceTest unwritable(false, blocked.fileName());
+        QVERIFY(!unwritable.start(30, false, "session", "attempt", true));
+        QVERIFY(!unwritable.active() && !unwritable.status().isEmpty());
+    }
+
     void videoTraceIncludesBothLocalSamplesWithoutOpeningInfo()
     {
         QTemporaryDir data;
