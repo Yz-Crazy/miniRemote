@@ -1,17 +1,17 @@
 # Windows 多显卡编解码与自动降级
 
-**状态**　Windows 已接入 H.264 多适配器选择、AMD AMF 编解码、Intel QSV 编码、oneVPL 与 DXVA 硬解。适用于 Windows 被控端发送桌面视频、主控端接收并呈现视频。沿用 [MVP 设计与验收](自建低延迟远程控制_MVP设计与验收.md) 的单路视频、SDR、授权、画质和实测基线。
+**状态**　Windows 已接入 H.265 Main 4.1 和 H.264 多适配器选择、AMD AMF 编解码、Intel QSV 编码、oneVPL 与 DXVA 硬解。适用于 Windows 被控端发送桌面视频、主控端接收并呈现视频。沿用 [MVP 设计与验收](自建低延迟远程控制_MVP设计与验收.md) 的单路视频、SDR、授权、画质和实测基线。
 
 | 当前进度 | 适用范围 |
 | --- | --- |
 | 已接入 Windows 客户端 | High 4.2 的系统内存输入按主屏优先逐卡尝试 NVENC、AMF 和 QSV。Intel 使用 oneVPL 的兼容会话接口，绑定 DXGI 枚举索引和对应的 D3D11 设备，试编并核对 High 4.2 参数集。D3D11 直接编码沿用采集纹理所属设备。主控使用首帧实际可用的设备创建交换链，CUDA 交接前校验 LUID。 |
 | 已接入 Windows 主控 | v1 High 4.2 按主显示器优先逐卡选择。NVIDIA 先试 NVDEC，AMD 先试 AMF，Intel 先试 oneVPL，失败后试本卡 DXVA。其他显卡直接试 DXVA。oneVPL 使用 D3D11 NV12 纹理数组，与 DXVA 共用五帧显示池和视频处理器转换逻辑。DXVA 用系统 Media Foundation 的 H.264 解码器、D3D11 设备管理器和视频处理器，在同一设备上完成 NV12 到 RGBA 的转换与呈现。会话信息显示实际解码器。 |
 | 可选的 Windows 软件回退 | OpenH264 2.6.0 与 FFmpeg 8.1.1 分方向探测。支持硬编 → FFmpeg、OpenH264 → 硬解、OpenH264 → FFmpeg。软件参与时只启用 720p30。 |
-| 已有单元测试 | `src/rtc/VideoRoute.h` 根据两端提供的候选计算尝试顺序。软件回退扩展交换方向能力，尚未交换逐卡候选。 |
+| 已有单元测试 | `src/rtc/VideoRoute.h` 根据两端提供的候选计算尝试顺序。原生协商 v3 交换各固定格式的首个可用卡序号。 |
 | 仅探测 | `m1-h264-tests.exe --probe-dxva` 逐卡检查 D3D11 对 H.264、H.265 Main 的 NV12 输出支持和解码器创建结果。该命令不解码码流，不参与协议声明。 |
-| 待接入 | AMF 与 QSV 采集纹理直传、H.265 收发、逐卡候选协商及运行中跨格式恢复。 |
+| 待接入 | AMF 与 QSV 采集纹理直传、逐档候选协商及运行中跨格式恢复。 |
 
-当前 v1 仍优先协商 High 5.1，双方均支持时即使显示器接在核显上也沿用 NVDEC。DXVA 暂限 High 4.2 的三个基础档。启动 AMF、oneVPL 或 DXVA 硬解前验证 H.264 解码器创建、合成 IDR 解码和 GPU 输出，拒绝软件表面及设备不匹配的输出，清空测试帧后再解码对端视频。缺少系统媒体组件或初始化失败时继续尝试其他适配器。运行中设备丢失仍按现有视频故障路径处理。
+当前 v1 仍优先协商 High 5.1，双方均支持时即使显示器接在核显上也沿用 NVDEC。DXVA 的 HEVC 路径需要可用的同步 Media Foundation 解码器。启动 AMF、oneVPL 或 DXVA 硬解前验证 H.264 解码器创建、合成 IDR 解码和 GPU 输出，拒绝软件表面及设备不匹配的输出，清空测试帧后再解码对端视频。缺少系统媒体组件或初始化失败时继续尝试其他适配器。运行中设备丢失仍按现有视频故障路径处理。
 
 AMF 只接受绑定所选 D3D11 设备、报告固定功能硬件加速且实际试编或试解成功的组件。编码使用系统内存 NV12 输入，上传后按低延迟 CBR 编码。试编、首个业务帧、调速和关键帧请求均要求 IDR，检查 High 4.2 SPS、PPS 和切片。解码仅接收同设备单张 D3D11 NV12 解码纹理，复用五槽显示池。驱动报告分辨率变化时校验尺寸、重设解码器并重交一次未消费的帧。AMD 真机编解码、切档及延迟仍为 `NOT_RUN`。
 
@@ -59,9 +59,17 @@ QSV 使用系统内存 NV12 输入，解码使用显存 NV12。码率或帧率�
 
 ## 3. 码流协商和兼容性
 
-### 已实现的 H.264 回退扩展
+### Windows 原生协商 v3
 
-两端均启用软件后端且主控为 Windows 原生模式时，使用独立的 H.264 回退协商。被控端保留 `codec_version=1`，另声明 `h264_fallback_version=2`。主控发送 `h264_decoders_v2`，被控端批准携带 `h264_encoders_v2`。两个字段分别使用方向掩码，2 表示 High 4.2 硬件，4 依赖 2 表示 High 5.1 硬件，8 表示该方向的软件实现。仅在本端相应硬件路径不可用时试用软件。旧版字段与新字段不得混用，旧端沿用 v1 校验和签名，不接受软件位。两端分别选路，批准的模式必须匹配主控计算结果。请求和批准使用 `h264-v2` 签名用途，绑定方向掩码。软件配置名携带 `-openh264` 和/或 `-ffmpeg`，以 `-v2` 结尾，参与批准和 SDP 签名。
+V6 是 RTC 创建接口版本。High 5.1 表示 H.264 High Profile、Level 5.1，在这里用于支持 1080p120 的 NVIDIA 会话。可选的 `remoteVideoCreateHevcV1` 支持 HEVC Main、Main tier、Level 4.1，最高 1080p60。三个入口共用帧回调布局。
+
+被控端在 hello 声明 `native_video_version=3`。主控在请求中发送 `native_decoders_v3`，批准返回 `native_encoders_v3`。数组为 `[avc, hevc, game, software]`。前两项是按主屏优先排列的首个可用卡序号（0 至 15，-1 表示不可用），后两项为 High 5.1 和本方向 H.264 软件能力的布尔值。双方按第 1 节的组合顺序计算结果。当前在连接时同步探测，正式创建时按同一顺序重新打开设备，未锁定探测时的资源。
+
+请求和批准使用独立的 `native-v3` 签名用途，批准绑定两组能力和选中配置。H.265 配置名以 `rtc-h265-main41` 开头，以 `-v3` 结尾。H.264 沿用既有配置名。不同版本的能力字段不得混用。任一端缺少扩展时沿用可用的 v2 或 v1。游戏档仅在已协商 High 5.1 时可用。
+
+### 兼容 H.264 回退扩展 v2
+
+未走 v3 且两端均启用软件后端、主控为 Windows 原生模式时，使用独立的 H.264 回退协商。被控端保留 `codec_version=1`，另声明 `h264_fallback_version=2`。主控发送 `h264_decoders_v2`，被控端批准携带 `h264_encoders_v2`。两个字段分别使用方向掩码，2 表示 High 4.2 硬件，4 依赖 2 表示 High 5.1 硬件，8 表示该方向的软件实现。仅在本端相应硬件路径不可用时试用软件。旧版字段与新字段不得混用，旧端沿用 v1 校验和签名，不接受软件位。两端分别选路，批准的模式必须匹配主控计算结果。请求和批准使用 `h264-v2` 签名用途，绑定方向掩码。软件配置名携带 `-openh264` 和/或 `-ffmpeg`，以 `-v2` 结尾，参与批准和 SDP 签名。
 
 RTC 复用 V6 的 High 4.2 接收能力和单路 Annex B 输入。OpenH264 显式设置 High、CABAC，实测 SPS 为 `64 0c 2a`（Constrained High 4.2），逐个 IDR 校验 SPS、PPS 和切片，保留原始约束位。FFmpeg 使用 CPU 解码和色彩转换，上传 RGBA 到五槽 D3D11 显示池。软件会话拒绝切换至高档，不接受 VP8、JPEG。无可用 D3D11 呈现设备仍会失败。当前没有解决动态换卡和运行时跨格式恢复。
 
@@ -91,7 +99,7 @@ RTC 复用 V6 的 High 4.2 接收能力和单路 Annex B 输入。OpenH264 显�
 
 1. **先解耦选择与设备。** 以现有 NVIDIA H.264 回归为基线，扩展 `src/media/HardwareVideo.h` 和 `src/rtc/VideoPeer.cpp` 的探测。将 `DxgiDesktop.cpp` 的非 NVIDIA 纹理回退和 `DxgiPreview.cpp` 的 NVIDIA 过滤改为按选中设备和实际纹理能力判断。用测试替身覆盖第 1 节的顺序。
 2. **打通 H.264。** 在 `apps/qt/main.cpp`、会话和 RTC 桥接中替换 Windows full 的 `HardwareH264Only` 限制，接入 v2、DXVA、OpenH264、FFmpeg，再逐一接入 AMF 和 Intel QSV/oneVPL。扩展 DLL 使用带版本的新入口，保留 `RemoteH264` 原布局。锁定新依赖版本、构建选项和分发清单，检查许可、专利及再分发条件。缺某家驱动或可选运行库时应用仍应启动。
-3. **验证 H.265 后启用优先级。** 锁定的 libwebrtc 提交 `67c03390d234d0b6cdff0fdb88ce0d5cc8b31425` 在 `webrtc.gni`、`BUILD.gn` 中通过 `rtc_use_h265` 和 `RTC_ENABLE_H265` 控制 H.265 支持。源码有 SDP 匹配、RTP 分包和解包分支。仓库 `third_party/webrtc-m0/args.gn` 未显式启用该选项，`VideoBridge.cpp` 目前只匹配 H.264 或 VP8。需核对实际 GN 产物，扩展编解码工厂和 SDP 校验，验证参数集、关键帧、分片重组、丢包恢复及双向角色互换。未通过前不发布 H.265 能力。
+3. **验证 H.265 后启用优先级。** 锁定的 libwebrtc 提交 `67c03390d234d0b6cdff0fdb88ce0d5cc8b31425` 在 `webrtc.gni`、`BUILD.gn` 中通过 `rtc_use_h265` 和 `RTC_ENABLE_H265` 控制 H.265 支持。仓库 `third_party/webrtc-m0/args.gn` 已启用该选项。Windows 桥接校验 `profile-id=1`、`tier-flag=0`、`level-id=123` 和 `tx-mode=SRST`。仍需双机验证丢包恢复及角色互换。
 
 会话信息分别展示实际码流、编码器、解码器、软硬件模式、目标和实际画质。例如“H.264 · NVENC 硬编 → FFmpeg 软解 · 1080p30”。远端实现由已认证的会话状态提供，未知时标为未知。日志按 `run_id`、`session_id`、`attempt_id` 关联，补充 `codec`、`profile`、`level`、`direction`、`adapter_index`、`backend`、`hardware`、`copy_path`、`fallback_reason`、`stage`、`elapsed_ms` 和原始错误码。保存每次尝试和最终生效结果。
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "api/VideoQuality.h"
+#include "VideoCodec.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -53,6 +54,22 @@ struct VideoRoute {
     bool operator==(const VideoRoute &) const = default;
 };
 
+inline auto adapterPriority(int sender, int receiver, bool hevc)
+{
+    return std::tuple{std::int64_t(sender) + receiver, sender, !hevc};
+}
+
+inline VideoCodec selectNativeCodec(const VideoOffer &encoders, const VideoOffer &decoders)
+{
+    if (!encoders.valid() || !decoders.valid())
+        return VideoCodec::None;
+    if (encoders.hevc >= 0 && decoders.hevc >= 0 &&
+        (encoders.avc < 0 || decoders.avc < 0 ||
+         adapterPriority(encoders.hevc, decoders.hevc, true) < adapterPriority(encoders.avc, decoders.avc, false)))
+        return VideoCodec::H265Main41;
+    return selectVideoCodec(encoders.codecs(), decoders.codecs());
+}
+
 // Fixed 8-bit SDR, HEVC Main tier or AVC packetization mode 1. Encoders
 // specify their output level, decoders specify the maximum accepted level.
 inline std::vector<VideoRoute> videoRoutes(std::span<const VideoOption> encoders,
@@ -79,8 +96,8 @@ inline std::vector<VideoRoute> videoRoutes(std::span<const VideoOption> encoders
         const auto &[encoder, decoder, tier] = route;
         const int mode = 2 * int(encoder.software()) + int(decoder.software());
         return std::tuple{mode, requestGame && tier != GameTier,
-                          std::int64_t(encoder.adapter) + decoder.adapter, encoder.adapter,
-                          encoder.profile != StreamProfile::HevcMain, -tier, decoder.backend == VideoBackend::Dxva,
+                          adapterPriority(encoder.adapter, decoder.adapter, encoder.profile == StreamProfile::HevcMain),
+                          -tier, decoder.backend == VideoBackend::Dxva,
                           encoder.profile, encoder.level, decoder.level, encoder.backend, decoder.backend,
                           encoder.tiers, decoder.tiers};
     };

@@ -7,6 +7,8 @@
 
 #ifdef MINIREMOTE_WEBRTC_VIDEO
 #include "M1H264Sample.h"
+#include "media/HevcProbeFrame.h"
+#include "media/HevcUnit.h"
 #include "webrtc-m0/HardwareH264.h"
 #include "webrtc-m0/VideoBridge.h"
 #endif
@@ -743,6 +745,32 @@ private slots:
     void nativeH264BridgeLoopback()
     {
         QFETCH(bool, game);
+        bridgeLoopback<false>(game);
+    }
+
+#ifdef Q_OS_WIN
+    void nativeHevcBridgeLoopback()
+    {
+        if (!QLibrary::resolve("miniremote_m0_rtc", "remoteVideoCreateHevcV1"))
+            QSKIP("RTC DLL has no optional HEVC factory");
+        bridgeLoopback<true>(false);
+    }
+#endif
+
+private:
+    template<bool Hevc>
+    static QByteArray bridgeKey()
+    {
+        if constexpr (!Hevc)
+            return test::redIdr320x180();
+        // A filler-data NAL larger than the MTU forces RTP fragmentation.
+        QByteArray key(reinterpret_cast<const char *>(HevcRedIdr), sizeof(HevcRedIdr));
+        return key + QByteArray::fromHex("000000014c01") + QByteArray(4096, char(0xff)) + char(0x80);
+    }
+
+    template<bool Hevc>
+    void bridgeLoopback(bool game)
+    {
         struct Probe {
             std::atomic_int encoded{0};
             std::atomic_int fps{0};
@@ -762,16 +790,21 @@ private slots:
                 auto *uv = luma + 320 * 180;
                 if (!fill(context, luma, 320, uv, 320) || luma[0] < 70 || luma[0] > 95 || uv[0] > 120 || uv[1] < 200)
                     return false;
-                const auto key = test::redIdr320x180();
+                const auto key = bridgeKey<Hevc>();
                 return write(context, reinterpret_cast<const uint8_t *>(key.constData()), size_t(key.size()), true);
             },
             []() -> void * { return new Pixels{}; },
             close,
             [](void *, const uint8_t *data, size_t size, RemoteSurface *surface) {
                 const QByteArrayView bytes(reinterpret_cast<const char *>(data), qsizetype(size));
-                const auto key = test::redIdr320x180();
-                if (!bytes.contains(key.sliced(key.indexOf(QByteArray::fromHex("00000165")))))
+                const auto key = bridgeKey<Hevc>();
+                if constexpr (Hevc) {
+                    if (!validHevcUnit(data, size, true) ||
+                        !bytes.contains(key.sliced(key.indexOf(QByteArray::fromHex("00000126")))))
+                        return false;
+                } else if (!bytes.contains(key.sliced(key.indexOf(QByteArray::fromHex("00000165"))))) {
                     return false;
+                }
                 auto &pixels = *new Pixels{};
                 pixels.fill(81);
                 for (size_t index = 320 * 180; index < pixels.size(); index += 2) {
@@ -792,14 +825,15 @@ private slots:
                 static_cast<Probe *>(texture)->fps = fps;
                 if (static_cast<Probe *>(texture)->reject)
                     return false;
-                const auto key = test::redIdr320x180();
+                const auto key = bridgeKey<Hevc>();
                 return write(context, reinterpret_cast<const uint8_t *>(key.constData()), size_t(key.size()), true);
             }
         };
         using Peer = std::unique_ptr<RemoteVideo, decltype(&remoteVideoDestroy)>;
         const auto loopback = QHostAddress(QHostAddress::LocalHost).toIPv4Address();
-        const auto create = game ? reinterpret_cast<decltype(&remoteVideoCreateHigh51)>(
-            QLibrary::resolve("miniremote_m0_rtc", "remoteVideoCreateHigh51")) : &remoteVideoCreateV6;
+        const auto create = (Hevc || game) ? reinterpret_cast<decltype(&remoteVideoCreateV6)>(
+            QLibrary::resolve("miniremote_m0_rtc", Hevc ? "remoteVideoCreateHevcV1" : "remoteVideoCreateHigh51"))
+            : &remoteVideoCreateV6;
         QVERIFY(create);
         Peer host(create(true, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
         Peer viewer(create(false, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
@@ -819,8 +853,8 @@ private slots:
         QImage input(321, 181, QImage::Format_RGB32);
         input.fill(Qt::red);
         QImage output;
-        const QByteArray level = game ? "profile-level-id=640033" : "profile-level-id=64002a";
-        const QByteArray wrongLevel = game ? "profile-level-id=64002a" : "profile-level-id=640033";
+        const QByteArray level = Hevc ? "level-id=123" : game ? "profile-level-id=640033" : "profile-level-id=64002a";
+        const QByteArray wrongLevel = Hevc ? "level-id=120" : game ? "profile-level-id=64002a" : "profile-level-id=640033";
         bool configured = false;
         QElapsedTimer timer;
         timer.start();
@@ -835,6 +869,14 @@ private slots:
                 QVERIFY(altered.contains(level));
                 altered.replace(level, wrongLevel);
                 QVERIFY(!remoteVideoDescribe(viewer.get(), altered.constData()));
+                if constexpr (Hevc) {
+                    for (const auto *parameter : {"profile-id=1", "tier-flag=0", "tx-mode=SRST"}) {
+                        altered = offer;
+                        QVERIFY(altered.contains(parameter));
+                        altered.replace(parameter, QByteArray(parameter).chopped(1) + '2');
+                        QVERIFY(!remoteVideoDescribe(viewer.get(), altered.constData()));
+                    }
+                }
                 QVERIFY(remoteVideoDescribe(viewer.get(), offer));
             }
             if (answer) {
@@ -924,6 +966,7 @@ private slots:
     }
 #endif
 
+private slots:
     void authenticatedVideoAndStop()
     {
         QTemporaryDir data;

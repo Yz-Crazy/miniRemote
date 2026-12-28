@@ -15,6 +15,46 @@ class CoreProtocolTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void nativeNegotiationPrefersCurrentPairThenHevc()
+    {
+        const VideoOffer both{0, 0, true, false};
+        const VideoOffer avc{0, -1};
+        const VideoOffer laterHevc{0, 1};
+        const VideoOffer laterAvc{1, 0};
+        const VideoOffer software{-1, -1, false, true};
+        QCOMPARE(selectNativeCodec(both, both), VideoCodec::H265Main41);
+        QCOMPARE(selectNativeCodec(both, avc), VideoCodec::H264Hardware);
+        QCOMPARE(selectNativeCodec(avc, both), VideoCodec::H264Hardware);
+        QCOMPARE(selectNativeCodec(both, laterHevc), VideoCodec::H264Hardware);
+        QCOMPARE(selectNativeCodec(laterAvc, laterHevc), VideoCodec::H265Main41);
+        QCOMPARE(selectNativeCodec(laterHevc, laterAvc), VideoCodec::H264Hardware);
+        QCOMPARE(selectNativeCodec(VideoOffer{0, -1, true}, both), VideoCodec::H264High51);
+        QCOMPARE(selectNativeCodec(software, both), VideoCodec::H264SoftwareEncode);
+        QCOMPARE(selectNativeCodec(both, software), VideoCodec::H264SoftwareDecode);
+        QCOMPARE(selectNativeCodec(software, software), VideoCodec::H264Software);
+        QCOMPARE(selectNativeCodec(VideoOffer{-1, 0}, software), VideoCodec::None);
+    }
+
+    void nativeNegotiationValidatesRanksAndBindsBothOffers()
+    {
+        const VideoOffer both{0, 0};
+        const VideoOffer other{1, 0};
+        QCOMPARE(readNativeOffer(nativeOfferFields(other)).avc, 1);
+        for (const auto &bad : {QJsonArray{}, QJsonArray{0, 16, false, false}, QJsonArray{-1, 1, true, false},
+                                QJsonArray{1.5, 0, false, true}, QJsonArray{1, 1, 0, 0},
+                                QJsonArray{0, 0, false, false, 1}, QJsonArray{-1, -1, false, false}})
+            QVERIFY(!readNativeOffer(bad).valid());
+        const VideoProfile profile{VideoCodec::H265Main41, true, true, true};
+        QCOMPARE(profile.name(), QByteArray("rtc-h265-main41-opus-keyboard-mouse-v3"));
+        QCOMPARE(VideoProfile::parse(QString::fromLatin1(profile.name()), VideoCodec::H264Hardware).codec, VideoCodec::None);
+        QVERIFY(!readVideoCodecs(int(profile.codec), true));
+        QVERIFY(!readVideoCodecs(int(profile.codec), false));
+        QVERIFY(nativeRequestPurpose(both) != nativeRequestPurpose(other));
+        QVERIFY(nativeRequestPurpose(both) != requestPurpose(both.codecs(), true));
+        QVERIFY(nativeApprovalPurpose(profile, both, other) != nativeApprovalPurpose(profile, other, both));
+        QVERIFY(nativeApprovalPurpose(profile, both, other) != nativeApprovalPurpose(profile, both, both));
+    }
+
     void currentAdaptersBeforeOtherHevcDevices()
     {
         using B = VideoBackend;

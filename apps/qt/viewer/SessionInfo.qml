@@ -198,7 +198,8 @@ Popup {
                 Detail {
                     name: qsTr("编码模式")
                     value: panel.info.openH264Encoder ? qsTr("软件编码 · OpenH264")
-                           : panel.info.videoReady ? (panel.info.videoCodec === "H.264" ? qsTr("硬件编码") : qsTr("软件编码 · libvpx"))
+                           : panel.info.videoReady && panel.info.videoCodec === "VP8" ? qsTr("软件编码 · libvpx")
+                           : panel.info.videoReady ? qsTr("硬件编码")
                            : !panel.rtc && panel.presentation.previewAvailable ? qsTr("软件编码 · Qt") : "—"
                 }
                 Detail {

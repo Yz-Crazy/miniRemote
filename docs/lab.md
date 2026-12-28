@@ -78,7 +78,7 @@ ctest --test-dir $b -R '^(m1-core|m1-software-h264|m2-dxgi-preview(-scale-150)?)
 
 1. 在构建目录运行 `ctest -R '^m1-intel-h264$' -V --no-tests=error`，或设置 `$env:QT_FORCE_STDERR_LOGGING='1'` 后运行 `./m1-h264-tests.exe --intel`。未打开任何 Intel 硬解时返回 77。只记录实际执行的适配器和方向。
 2. 检查两档合成红色画面的 QSV → oneVPL 回环、High 4.2 SPS、首帧、P 帧、请求 IDR、码率与帧率变化、NV12/RGBA 读回、设备 LUID、分辨率变化及五帧池的释放与恢复。若本卡 DXVA 可用，还应有 `also DXVA true`。有 NVENC 时另测 NVENC → oneVPL。帧率配置通过不代表持续吞吐达标。
-3. 运行上述原生会话窗口回归。检查 `dxgiPreview(onevpl)` 和 `nativeSessionWindow(high42)` 的实际输出。主屏连接 Intel 且 oneVPL 可用时，后者应显示 oneVPL。支持 High 5.1 的双方在默认会话中仍使用 NVDEC。旧 RTC DLL 内部统计名称固定为 NVENC/NVDEC，不能作为实际后端的证据。
+3. 运行上述原生会话窗口回归。检查 `dxgiPreview(onevpl)` 和 `nativeSessionWindow(high42)` 的实际输出。主屏连接 Intel 且 oneVPL 可用时，后者应显示 oneVPL。协商到 High 5.1 时仍使用 NVDEC。旧 RTC DLL 内部统计名称固定为 NVENC/NVDEC，不能作为实际后端的证据。
 4. 在未启用 Intel 头文件的构建中重复 High 4.2 回环，检查主屏 Intel 的 DXVA 和可用的 NVENC。单独验证无 Intel 运行库的目标机、仅核显的双机互通以及真实桌面性能。
 
 本机 HD 630 和 GTX 1050 Ti 的合成源记录见 `artifacts/d8dc42c-local/intel-001/`。QSV 接收系统内存 NV12，oneVPL 解码输出留在 D3D11 设备上。每次同步等待上限为 500 毫秒。
@@ -299,7 +299,12 @@ Select-String -Path .\capture-cpu.log,.\capture-auto.log -Pattern "capture_path=
 
 ## M1 视频编解码协商
 
-协议 v3 复用 WSS 握手。RTC 被控端在 `hello` 提示 `codec_version=1`。主控在 `request` 提交 `video_decoders`，被控端在 `approve` 返回 `video_encoders` 和选定的 `video`。能力位 1 代表 libvpx VP8，2 代表硬件 H.264，4 代表可选的 High 5.1 扩展且必须同时有位 2。拒绝未知位、非法值或协商中途缺失的字段。Windows `full` 主控只请求 H.264，缺少硬解或无共同硬件格式时终止连接。
+新版 Windows full 两端均支持原生协商 v3 时，检查 DLL 导出 `remoteVideoCreateHevcV1`。设置 `MINIREMOTE_VIDEO_TRACE=1` 核对两端 `video_start.hardware_h265` 和主控 `video_first_present.gpu_texture`。
+
+- 运行 `bin/m1-h264-tests.exe --hevc`，记录各适配器的 DXVA HEVC 样本结果及通过的收发组合。检查 720p、1080p 的 NV12 与 RGBA 红色画面、丢帧后 IDR 恢复、调速和 NVIDIA 纹理输入。无可用组合返回 77。
+- `m1-video` 中的 `nativeHevcBridgeLoopback` 使用固定 IDR 和 4096 字节填充数据验证 RTP 分片重组及 SDP 校验。`m2-dxgi-preview` 中检查默认窗口、禁用 HEVC 编码后回到 H.264 及软件回退。使用旧 DLL 复测默认和 High 4.2 窗口。合成图回环与双机性能分开验收。
+
+兼容协商 v1 复用 WSS 握手。RTC 被控端在 `hello` 提示 `codec_version=1`。主控在 `request` 提交 `video_decoders`，被控端在 `approve` 返回 `video_encoders` 和选定的 `video`。能力位 1 代表 libvpx VP8，2 代表硬件 H.264，4 代表可选的 High 5.1 扩展且必须同时有位 2。拒绝未知位、非法值或协商中途缺失的字段。在 v1 下 Windows `full` 主控只请求 H.264，缺少硬解或无共同硬件格式时终止连接。
 
 `hello.h264_high51=true` 只提示被控端能识别扩展位。没有该提示时主控不发送位 4，主控未请求时被控端也不返回位 4。Windows 两端须使用导出 `remoteVideoCreateHigh51` 的 RTC 库，被控端额外试建 1080p120 编码器。双方能力交集包含位 2 和 4 时使用 `rtc-h264-high51` 前缀，SDP 的 `profile-level-id` 为 `640033`。普通硬件 H.264 保持 `64002a`。offer 和 answer 必须匹配签名配置，使用 `packetization-mode=1` 和 `level-asymmetry-allowed=1`。用 `MINIREMOTE_VIDEO_TRACE=1` 核对两端 `video_start.h264_high51`。
 
@@ -309,7 +314,7 @@ Windows `full` 使用已锁定的 `MINIREMOTE_NV_HEADERS` 编译，运行时从�
 
 1. 重新构建原生库（含 `remoteVideoCreateV6`、`remoteVideoSendTexture`、`remoteVideoTakeFrame`、`remoteVideoSetWakeup`、`remoteVideoCanSubmit` 和 `remoteVideoStatsV3`），运行 `m1-video` 和 `pairing`，核对双端能力匹配、回退、无交集、签名绑定、旧版请求及重连清理。原生构建的 `nativeH264BridgeLoopback` 用固定 IDR 和编解码替身检查真实 PeerConnection、发送端可提交状态、错误 profile 拒绝、纹理引用释放、纹理失败后恢复 CPU 输入、奇数裁边、NV12 转换和编码失败上报，不能代替硬件验收。
 2. 源码构建可运行 `ctest --preset windows-release -R m1-h264-hardware -V`（Mac 换成 `macos-rtc`）。检查红色 IDR/P 帧和 320×180 → 640×360 → 320×180 切换。无硬解时跳过，记 `NOT_RUN`；仅在同时可用 NVENC 时额外检查编解码回环和码率切换。Windows `full` 包的 `bin` 目录包含该硬件测试程序。
-3. 使用同提交 Windows `full` 被控端和 Windows `full` 或 macOS `macos-rtc` 主控端，先用测试图，再用实际主屏。Windows `full` 主控仅有集显时检查 oneVPL 或 DXVA，所有硬解均不可用时验证 FFmpeg 回退，缺少兼容软件解码器时确认拒绝连接。换用能运行 NVENC 的被控端搭配 NVDEC 或 VideoToolbox 主控端，确认「会话信息」为 H.264 硬件编解码，同时核对系统 GPU 视频引擎活动。记录两端版本、显卡、驱动、所选模式及出画情况。
+3. 使用同提交 Windows `full` 被控端和 Windows `full` 或 macOS `macos-rtc` 主控端，先用测试图，再用实际主屏。Windows `full` 主控仅有集显时检查 oneVPL 或 DXVA，所有硬解均不可用时验证 FFmpeg 回退，缺少兼容软件解码器时确认拒绝连接。换用能运行 NVENC 的被控端搭配 NVDEC 或 VideoToolbox 主控端，按协商结果确认「会话信息」为 H.265 或 H.264 硬件编解码，同时核对系统 GPU 视频引擎活动。记录两端版本、显卡、驱动、所选模式及出画情况。
 4. 两种模式都按下节切档、开启声音验证 Opus、断开重连，核对画面更新、控制授权和清屏。Windows `full` 主控只呈现原生 H.264，检查「GPU · DXGI 独立交换链」。故意提交没有原生纹理的 H.264 帧，确认窗口显示错误、清除视频并停用键鼠转发；重连确认恢复呈现。无桌面硬件条件的 CTest 不计入 A3。Mac 主控使用硬解和 Qt Metal 后端时核对「GPU · Metal 纹理」，切到软件后端或 VP8 后应显示「CPU · 图像转换」。以上不计为 A2 性能通过。
 
 在有图形会话和硬解的 Mac 上运行 `ctest --preset macos-dev -R m1-metal-preview -V`，确认 `metalPreview` 实际执行。用固定红色 IDR 验证 VideoToolbox 解码、Metal 颜色转换、Qt 窗口画面和清屏。测试在 CPU 回读时返回蓝色，检查 GPU 模式下回读次数为零，并验证无原生纹理时回退到蓝色。窗口抓图仅用于测试，不能替代双机 WebRTC 联测。

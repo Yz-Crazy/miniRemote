@@ -8,10 +8,10 @@
 namespace remote {
 
 // Opened handles are owned by the corresponding sender/receiver API below.
-// High 4.2 uses the preferred adapter first. High 5.1 stays on NVIDIA.
-void *openWindowsEncoder(std::span<const VideoAdapter> adapters, int w, int h, int fps, uint32_t rate);
-void *openWindowsDecoder(std::span<const VideoAdapter> adapters);
-const RemoteH264 &windowsH264Sender();
-const RemoteH264 &windowsH264Receiver();
+// AVC High 4.2 and HEVC Main 4.1 use the preferred adapter first. High 5.1 stays on NVIDIA.
+void *openWindowsEncoder(std::span<const VideoAdapter> adapters, int w, int h, int fps, uint32_t rate, bool hevc = false);
+void *openWindowsDecoder(std::span<const VideoAdapter> adapters, bool hevc = false);
+const RemoteH264 &windowsH264Sender(bool hevc = false);
+const RemoteH264 &windowsH264Receiver(bool hevc = false);
 
 } // namespace remote

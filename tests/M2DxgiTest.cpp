@@ -1,5 +1,6 @@
 #include "PreviewItem.h"
 #include "TestPeer.h"
+#include "rtc/VideoRoute.h"
 #include "media/PreviewSource.h"
 #include "media/HardwareVideo.h"
 #include "windows/media/DxvaVideo.h"
@@ -131,7 +132,7 @@ private slots:
             hostFactory.h264Fallback = [](bool) { return false; };
         viewerFactory.h264Fallback = decoderAvailable ? +[](bool) { return true; } : +[](bool) { return false; };
         host.setVideoFactory(hostFactory);
-        viewer.setVideoFactory(viewerFactory, Session::ViewerVideo::NativeH264Only);
+        viewer.setVideoFactory(viewerFactory, Session::ViewerVideo::NativeOnly);
         int captures = 0;
         PreviewSource source(host, [&] {
             ++captures;
@@ -150,13 +151,18 @@ private slots:
     void nativeSessionWindow_data()
     {
         QTest::addColumn<bool>("baseOnly");
-        QTest::newRow("default") << false;
-        QTest::newRow("high42") << true;
+        QTest::addColumn<bool>("disableHevc");
+        QTest::newRow("default") << false << false;
+        QTest::newRow("high42") << true << false;
+        QTest::newRow("no-hevc-encoder") << false << true;
     }
 
     void nativeSessionWindow()
     {
         QFETCH(bool, baseOnly);
+        QFETCH(bool, disableHevc);
+        if (disableHevc && !nativeVideoFactory.nativeOffer)
+            QSKIP("requires native video negotiation v3");
         if (!nativeVideoFactory.capabilities(true).testFlag(VideoCodec::H264Hardware) ||
             !nativeVideoFactory.capabilities(false).testFlag(VideoCodec::H264Hardware))
             QSKIP("requires hardware H.264 encoding and decoding");
@@ -168,12 +174,23 @@ private slots:
         SessionPresentation presentation(viewer);
         auto factory = nativeVideoFactory;
         if (baseOnly) {
+            factory.nativeOffer = nullptr;
             factory.capabilities = [](bool sending) {
                 return nativeVideoFactory.capabilities(sending) & VideoCodec::H264Hardware;
             };
         }
+        if (disableHevc) {
+            factory.nativeOffer = [](bool sending) {
+                auto offer = nativeVideoFactory.nativeOffer(sending);
+                offer.hevc = -1;
+                return offer;
+            };
+        }
+        const auto expectedCodec = factory.nativeOffer
+            ? selectNativeCodec(factory.nativeOffer(true), nativeVideoFactory.nativeOffer(false))
+            : VideoCodec::H264Hardware;
         host.setVideoFactory(factory);
-        viewer.setVideoFactory(nativeVideoFactory, Session::ViewerVideo::NativeH264Only);
+        viewer.setVideoFactory(nativeVideoFactory, Session::ViewerVideo::NativeOnly);
         QImage picture(320, 180, QImage::Format_RGB32);
         picture.fill(Qt::red);
         PreviewSource source(host, [&] { return picture; });
@@ -204,7 +221,12 @@ private slots:
         QVERIFY(viewer.details().hardwareVideo && preview->gpuTexture());
         if (baseOnly)
             QVERIFY(!viewer.details().gameSupported);
-        qInfo() << "session decoder" << preview->decoderName();
+        const bool hevc = expectedCodec == VideoCodec::H265Main41;
+        QCOMPARE(viewer.details().videoCodec, std::string(hevc ? "H.265" : "H.264"));
+        if (hevc)
+            QVERIFY(!viewer.details().gameSupported && !viewer.requestQuality(3));
+        qInfo() << "session codec" << QString::fromStdString(viewer.details().videoCodec)
+                << "session decoder" << preview->decoderName();
         QVERIFY(!preview->decoderName().isEmpty());
         auto *panelInfo = window->findChild<QObject *>("sessionInfoPanel");
         QVERIFY(panelInfo);
@@ -293,15 +315,19 @@ private slots:
     {
         QTest::addColumn<bool>("softEncode");
         QTest::addColumn<bool>("softDecode");
-        QTest::newRow("openh264-ffmpeg") << true << true;
-        QTest::newRow("openh264-hardware") << true << false;
-        QTest::newRow("hardware-ffmpeg") << false << true;
+        QTest::addColumn<bool>("native");
+        QTest::newRow("openh264-ffmpeg") << true << true << false;
+        QTest::newRow("openh264-hardware") << true << false << false;
+        QTest::newRow("hardware-ffmpeg") << false << true << false;
+        if (nativeVideoFactory.nativeOffer)
+            QTest::newRow("native-openh264-ffmpeg") << true << true << true;
     }
 
     void softwareSession()
     {
         QFETCH(bool, softEncode);
         QFETCH(bool, softDecode);
+        QFETCH(bool, native);
         if ((softEncode && !supportsSoftwareH264(true)) || (softDecode && !supportsSoftwareH264(false)))
             QSKIP("requires optional software runtime");
         if ((!softEncode && !nativeVideoFactory.capabilities(true).testFlag(VideoCodec::H264Hardware)) ||
@@ -314,9 +340,12 @@ private slots:
         auto software = nativeVideoFactory;
         // Remove only hardware availability. Exercise the production runtime
         // probe, signed negotiation, RTC factories and presentation unchanged.
+        software.nativeOffer = native ? +[](bool sending) {
+            return VideoOffer{-1, -1, false, supportsSoftwareH264(sending)};
+        } : nullptr;
         software.capabilities = [](bool) { return VideoCodecs(VideoCodec::Vp8Libvpx); };
         host.setVideoFactory(softEncode ? software : nativeVideoFactory);
-        viewer.setVideoFactory(softDecode ? software : nativeVideoFactory, Session::ViewerVideo::NativeH264Only);
+        viewer.setVideoFactory(softDecode ? software : nativeVideoFactory, Session::ViewerVideo::NativeOnly);
         SessionPresentation presentation(viewer);
         PreviewSource source(host, [] {
             QImage image(320, 180, QImage::Format_RGB32);

@@ -4,6 +4,8 @@
 #include "D3D11Nv12.h"
 #include "Nv12Rgba.h"
 #include "VideoAdapters.h"
+#include "HevcVideo.h"
+#include "media/HevcUnit.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #define FFNV_LOAD_FUNC(path) LoadLibraryExA(path, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)
@@ -87,9 +89,9 @@ public:
         nvenc_free_functions(&library_);
     }
 
-    bool open(int width, int height, int fps, uint32_t bitrate, void *texture, const VideoAdapter *adapter)
+    bool open(int width, int height, int fps, uint32_t bitrate, void *texture, const VideoAdapter *adapter, bool hevc)
     {
-        if (!validH264Size(width, height) || fps < 1 || fps > 120 || !bitrate ||
+        if (!validH264Size(width, height) || fps < 1 || fps > (hevc ? 60 : 120) || !bitrate ||
             nvenc_load_functions(&library_, nullptr))
             return false;
         api_.version = NV_ENCODE_API_FUNCTION_LIST_VER;
@@ -114,7 +116,8 @@ public:
             api_.nvEncOpenEncodeSessionEx(&open, &session_) != NV_ENC_SUCCESS)
             return false;
         params_.version = NV_ENC_INITIALIZE_PARAMS_VER;
-        params_.encodeGUID = NV_ENC_CODEC_H264_GUID;
+        hevc_ = hevc;
+        params_.encodeGUID = hevc ? NV_ENC_CODEC_HEVC_GUID : NV_ENC_CODEC_H264_GUID;
 #ifdef MINIREMOTE_NV81
         params_.presetGUID = NV_ENC_PRESET_LOW_LATENCY_DEFAULT_GUID;
 #else
@@ -138,15 +141,25 @@ public:
             return false;
         config_ = preset.presetCfg;
         config_.version = NV_ENC_CONFIG_VER;
-        config_.profileGUID = NV_ENC_H264_PROFILE_HIGH_GUID;
+        config_.profileGUID = hevc ? NV_ENC_HEVC_PROFILE_MAIN_GUID : NV_ENC_H264_PROFILE_HIGH_GUID;
         config_.gopLength = NVENC_INFINITE_GOPLENGTH;
         config_.frameIntervalP = 1;
-        auto &h264 = config_.encodeCodecConfig.h264Config;
-        h264.level = fps > 60 ? NV_ENC_LEVEL_H264_51 : NV_ENC_LEVEL_H264_42;
-        h264.chromaFormatIDC = 1;
-        h264.idrPeriod = NVENC_INFINITE_GOPLENGTH;
-        h264.repeatSPSPPS = 1;
-        h264.disableSPSPPS = 0;
+        if (hevc) {
+            auto &main = config_.encodeCodecConfig.hevcConfig;
+            main.level = NV_ENC_LEVEL_HEVC_41;
+            main.tier = NV_ENC_TIER_HEVC_MAIN;
+            main.chromaFormatIDC = 1;
+            main.idrPeriod = NVENC_INFINITE_GOPLENGTH;
+            main.repeatSPSPPS = 1;
+            main.disableSPSPPS = 0;
+        } else {
+            auto &h264 = config_.encodeCodecConfig.h264Config;
+            h264.level = fps > 60 ? NV_ENC_LEVEL_H264_51 : NV_ENC_LEVEL_H264_42;
+            h264.chromaFormatIDC = 1;
+            h264.idrPeriod = NVENC_INFINITE_GOPLENGTH;
+            h264.repeatSPSPPS = 1;
+            h264.disableSPSPPS = 0;
+        }
         config_.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
         config_.rcParams.enableLookahead = 0;
         config_.rcParams.lookaheadDepth = 0;
@@ -257,6 +270,8 @@ private:
             return false;
         const bool copied = packet.bitstreamBufferPtr && packet.bitstreamSizeInBytes &&
             packet.bitstreamSizeInBytes <= MaxH264FrameBytes && packet.pictureType != NV_ENC_PIC_TYPE_B &&
+            (!hevc_ || validHevcUnit(static_cast<const uint8_t *>(packet.bitstreamBufferPtr),
+                                    packet.bitstreamSizeInBytes, packet.pictureType == NV_ENC_PIC_TYPE_IDR)) &&
             write(context, static_cast<const uint8_t *>(packet.bitstreamBufferPtr), packet.bitstreamSizeInBytes,
                   packet.pictureType == NV_ENC_PIC_TYPE_IDR);
         return api_.nvEncUnlockBitstream(session_, output_) == NV_ENC_SUCCESS && copied;
@@ -271,6 +286,7 @@ private:
     NV_ENCODE_API_FUNCTION_LIST api_{};
     NV_ENC_INITIALIZE_PARAMS params_{};
     NV_ENC_CONFIG config_{};
+    bool hevc_ = false;
     void *session_ = nullptr;
     NV_ENC_INPUT_PTR input_ = nullptr;
     NV_ENC_OUTPUT_PTR output_ = nullptr;
@@ -429,13 +445,14 @@ public:
         cuvid_free_functions(&api_);
     }
 
-    bool open(const VideoAdapter &adapter)
+    bool open(const VideoAdapter &adapter, bool hevc)
     {
+        codec_ = hevc ? cudaVideoCodec_HEVC : cudaVideoCodec_H264;
         if (!cuda_->open(adapter) || cuvid_load_functions(&api_, nullptr) || !api_->cuvidGetDecoderCaps)
             return false;
         CurrentContext current(*cuda_);
         CUVIDDECODECAPS caps{};
-        caps.eCodecType = cudaVideoCodec_H264;
+        caps.eCodecType = codec_;
         caps.eChromaFormat = cudaVideoChromaFormat_420;
         if (!current.active || api_->cuvidGetDecoderCaps(&caps) != CUDA_SUCCESS || !caps.bIsSupported ||
 #ifndef MINIREMOTE_NV81
@@ -444,7 +461,7 @@ public:
             caps.nMaxWidth < 1920 || caps.nMaxHeight < 1088 || caps.nMaxMBCount < 120 * 68)
             return false;
         CUVIDPARSERPARAMS params{};
-        params.CodecType = cudaVideoCodec_H264;
+        params.CodecType = codec_;
 #ifdef MINIREMOTE_NV81
         params.ulMaxNumDecodeSurfaces = DecodeSurfaces;
 #else
@@ -510,6 +527,14 @@ public:
     }
 
 private:
+    bool validExtent(unsigned visible, unsigned coded) const
+    {
+        // HEVC permits an 8-pixel coding block and a cropped conformance window.
+        if (codec_ == cudaVideoCodec_HEVC)
+            return coded >= visible && coded <= ((visible + 63) & ~63u) && coded % 8 == 0;
+        return coded == ((visible + 15) & ~15u);
+    }
+
     static int CUDAAPI configure(void *context, CUVIDEOFORMAT *format)
     {
         auto &self = *static_cast<Decoder *>(context);
@@ -519,11 +544,10 @@ private:
 #else
         const auto surfaces = format->min_num_decode_surfaces;
 #endif
-        if (format->codec != cudaVideoCodec_H264 || !format->progressive_sequence ||
+        if (format->codec != self.codec_ || !format->progressive_sequence ||
             format->chroma_format != cudaVideoChromaFormat_420 || format->bit_depth_luma_minus8 ||
             format->bit_depth_chroma_minus8 || area.left || area.top || !validH264Size(area.right, area.bottom) ||
-            format->coded_width != unsigned((area.right + 15) / 16 * 16) ||
-            format->coded_height != unsigned((area.bottom + 15) / 16 * 16) ||
+            !self.validExtent(area.right, format->coded_width) || !self.validExtent(area.bottom, format->coded_height) ||
             !surfaces || surfaces > 32)
             return 0;
         if (self.decoder_) {
@@ -559,6 +583,7 @@ private:
 
     std::shared_ptr<Cuda> cuda_ = std::make_shared<Cuda>();
     CuvidFunctions *api_ = nullptr;
+    cudaVideoCodec codec_ = cudaVideoCodec_H264;
     CUvideoparser parser_ = nullptr;
     CUvideodecoder decoder_ = nullptr;
     int index_ = -1;
@@ -567,22 +592,25 @@ private:
     std::array<std::shared_ptr<Surface>, 5> surfaces_;
 };
 
-void *createNvenc(const VideoAdapter &adapter, int w, int h, int fps, uint32_t rate)
+void *createNvenc(const VideoAdapter &adapter, int w, int h, int fps, uint32_t rate, bool hevc = false)
 {
     auto encoder = std::make_unique<Encoder>();
-    return encoder->open(w, h, fps, rate, nullptr, &adapter) ? encoder.release() : nullptr;
+    return encoder->open(w, h, fps, rate, nullptr, &adapter, hevc) ? encoder.release() : nullptr;
 }
 
-void *createNvdec(const VideoAdapter &adapter)
+void *createNvdec(const VideoAdapter &adapter, bool hevc = false)
 {
     auto decoder = std::make_unique<Decoder>();
-    return decoder->open(adapter) ? decoder.release() : nullptr;
+    return decoder->open(adapter, hevc) ? decoder.release() : nullptr;
 }
 
 }
 
 #ifdef MINIREMOTE_HAS_NV81
 const RemoteH264 &hardwareVideo81();
+const RemoteH264 &nvidiaHevc81();
+void *openNvencHevc81(const VideoAdapter &, int, int, int, uint32_t);
+void *openNvdecHevc81(const VideoAdapter &);
 void *openNvdec81(const VideoAdapter &adapter);
 void *openNvenc81(const VideoAdapter &, int, int, int, uint32_t);
 
@@ -632,24 +660,15 @@ void *openNvdec(const VideoAdapter &adapter)
     return createNvdec(adapter);
 }
 
-#ifdef MINIREMOTE_NV81
-const RemoteH264 &hardwareVideo81()
-#else
-const RemoteH264 &hardwareVideo()
-#endif
+template<bool Hevc>
+static const RemoteH264 &nvidiaApi()
 {
-#ifdef MINIREMOTE_HAS_NV81
-    // Only the SDK choice is process-wide. Session opens still probe the hardware.
-    static const bool legacy = useLegacyBackend();
-    if (legacy)
-        return hardwareVideo81();
-#endif
     static const RemoteH264 api{
         [](int width, int height, int fps, uint32_t bitrate) -> void * {
             for (const auto &adapter : videoAdapters()) {
                 if (adapter.desc.VendorId != 0x10de)
                     continue;
-                if (auto *encoder = createNvenc(adapter, width, height, fps, bitrate))
+                if (auto *encoder = createNvenc(adapter, width, height, fps, bitrate, Hevc))
                     return encoder;
             }
             return nullptr;
@@ -662,7 +681,7 @@ const RemoteH264 &hardwareVideo()
             for (const auto &adapter : videoAdapters()) {
                 if (adapter.desc.VendorId != 0x10de)
                     continue;
-                if (auto *decoder = createNvdec(adapter))
+                if (auto *decoder = createNvdec(adapter, Hevc))
                     return decoder;
             }
             return nullptr;
@@ -674,7 +693,7 @@ const RemoteH264 &hardwareVideo()
 #ifdef _WIN32
         [](void *texture, int width, int height, int fps, uint32_t bitrate) -> void * {
             auto encoder = std::make_unique<Encoder>();
-            return texture && encoder->open(width, height, fps, bitrate, texture, nullptr) ? encoder.release() : nullptr;
+            return texture && encoder->open(width, height, fps, bitrate, texture, nullptr, Hevc) ? encoder.release() : nullptr;
         },
         [](void *encoder, void *texture, int fps, uint32_t bitrate, bool key, void *context, WriteH264 write) {
             return encoder && texture &&
@@ -685,4 +704,54 @@ const RemoteH264 &hardwareVideo()
     return api;
 }
 
+#ifdef MINIREMOTE_NV81
+const RemoteH264 &hardwareVideo81() { return nvidiaApi<false>(); }
+const RemoteH264 &nvidiaHevc81() { return nvidiaApi<true>(); }
+#else
+const RemoteH264 &hardwareVideo()
+{
+#ifdef MINIREMOTE_HAS_NV81
+    static const bool legacy = useLegacyBackend();
+    if (legacy)
+        return hardwareVideo81();
+#endif
+    return nvidiaApi<false>();
 }
+
+const RemoteH264 &nvidiaHevc()
+{
+#ifdef MINIREMOTE_HAS_NV81
+    if (&hardwareVideo() == &hardwareVideo81())
+        return nvidiaHevc81();
+#endif
+    return nvidiaApi<true>();
+}
+#endif
+
+#ifdef MINIREMOTE_NV81
+void *openNvencHevc81(const VideoAdapter &adapter, int w, int h, int fps, uint32_t rate)
+#else
+void *openNvencHevc(const VideoAdapter &adapter, int w, int h, int fps, uint32_t rate)
+#endif
+{
+#ifdef MINIREMOTE_HAS_NV81
+    if (&hardwareVideo() == &hardwareVideo81())
+        return openNvencHevc81(adapter, w, h, fps, rate);
+#endif
+    return createNvenc(adapter, w, h, fps, rate, true);
+}
+
+#ifdef MINIREMOTE_NV81
+void *openNvdecHevc81(const VideoAdapter &adapter)
+#else
+void *openNvdecHevc(const VideoAdapter &adapter)
+#endif
+{
+#ifdef MINIREMOTE_HAS_NV81
+    if (&hardwareVideo() == &hardwareVideo81())
+        return openNvdecHevc81(adapter);
+#endif
+    return createNvdec(adapter, true);
+}
+
+} // namespace remote

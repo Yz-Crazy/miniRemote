@@ -95,8 +95,9 @@ bool allowed(const webrtc::SessionDescriptionInterface &description, const webrt
     for (const auto &codec : video->codecs()) {
         if (!codec.IsMediaCodec())
             continue;
-        if (codec.clockrate != 90000 || codec.name != (hardware ? "H264" : "VP8") ||
-            (hardware && !miniremote::matchesH264(codec.params, hardware->high51)))
+        const char *expected = !hardware ? "VP8" : hardware->hevc ? "H265" : "H264";
+        if (codec.clockrate != 90000 || codec.name != expected ||
+            (hardware && !miniremote::matchesHardwareFormat(codec.params, hardware->high51, hardware->hevc)))
             return false;
         hasVideo = true;
     }
@@ -282,9 +283,9 @@ struct RemoteVideo {
         dependencies.audio_decoder_factory = webrtc::CreateOpusAudioDecoderFactory();
         if (hardware) {
             dependencies.video_encoder_factory = std::make_unique<miniremote::H264EncoderFactory>(
-                sending ? hardware : nullptr, hardware->high51);
+                sending ? hardware : nullptr, hardware->high51, hardware->hevc);
             dependencies.video_decoder_factory = std::make_unique<miniremote::H264DecoderFactory>(
-                sending ? nullptr : hardware, hardware->high51);
+                sending ? nullptr : hardware, hardware->high51, hardware->hevc);
         } else {
             dependencies.video_encoder_factory = std::make_unique<EncoderFactory>();
             dependencies.video_decoder_factory = std::make_unique<DecoderFactory>();
@@ -467,7 +468,7 @@ bool remoteVideoSupportsVp8(bool sending)
 }
 
 static RemoteVideo *createVideo(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
-                                const RemoteH264 *hardware, bool high51)
+                                const RemoteH264 *hardware, bool high51, bool hevc = false)
 {
     auto video = std::make_unique<RemoteVideo>(sending, localIp, peerIp, audio, input);
     if (hardware) {
@@ -477,6 +478,7 @@ static RemoteVideo *createVideo(bool sending, uint32_t localIp, uint32_t peerIp,
         video->hardware = std::make_shared<miniremote::H264Backend>();
         video->hardware->api = *hardware;
         video->hardware->high51 = high51;
+        video->hardware->hevc = hevc;
     }
 #ifdef WEBRTC_WIN
     if (video->winsock.error())
@@ -502,6 +504,14 @@ RemoteVideo *remoteVideoCreateHigh51(bool sending, uint32_t localIp, uint32_t pe
 {
     return hardware ? createVideo(sending, localIp, peerIp, audio, input, hardware, true) : nullptr;
 }
+
+#if defined(WEBRTC_WIN) && defined(RTC_ENABLE_H265)
+RemoteVideo *remoteVideoCreateHevcV1(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
+                                     const RemoteH264 *hardware)
+{
+    return hardware ? createVideo(sending, localIp, peerIp, audio, input, hardware, false, true) : nullptr;
+}
+#endif
 
 void remoteVideoSetWakeup(RemoteVideo *video, RemoteVideoWakeup wakeup, void *context)
 {

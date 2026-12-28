@@ -71,7 +71,7 @@ public:
     bool canSendPreview() const;
     bool canTakeCapture();
     void sendPreview(const QByteArray &jpeg);
-    enum class ViewerVideo { Negotiated, HardwareH264Only, NativeH264Only };
+    enum class ViewerVideo { Negotiated, HardwareH264Only, NativeOnly };
     void setVideoFactory(VideoPeer::Factory factory, ViewerVideo policy = ViewerVideo::Negotiated);
     using InputReceiver = std::function<void(const InputEvent &)>;
     bool setInputReceiver(InputReceiver receiver);
@@ -96,7 +96,7 @@ public:
     bool vp8Video() const { return videoReady_ && videoProfile_.codec == VideoCodec::Vp8Libvpx; }
     bool hardwareEncoding() const
     {
-        return role_ == Host && (isHardwareH264(videoProfile_.codec) ||
+        return role_ == Host && (isHardwareH264(videoProfile_.codec) || videoProfile_.codec == VideoCodec::H265Main41 ||
                                  videoProfile_.codec == VideoCodec::H264SoftwareDecode);
     }
     void submitVideo(const CaptureFrame &image, const CaptureTiming &timing);
@@ -218,6 +218,7 @@ private:
     ViewerVideo viewerVideo_ = ViewerVideo::Negotiated;
     VideoCodecs requestedDecoders_;
     bool h264Fallback_ = false;
+    VideoOffer nativeDecoders_;
     VideoProfile videoProfile_;
     std::unique_ptr<VideoPeer> video_;
     InputReceiver inputReceiver_;

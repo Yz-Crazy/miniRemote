@@ -1,4 +1,6 @@
 #include "DxvaVideo.h"
+#include "HevcVideo.h"
+#include "media/HevcProbeFrame.h"
 #include "D3D11DecodedFrames.h"
 #include "DxvaProbe.h"
 #include "media/H264ProbeFrame.h"
@@ -33,6 +35,7 @@ struct MediaFoundation {
     decltype(&MFCreateMediaType) type = load<decltype(type)>("MFCreateMediaType");
     decltype(&MFCreateSample) sample = load<decltype(sample)>("MFCreateSample");
     decltype(&MFCreateMemoryBuffer) buffer = load<decltype(buffer)>("MFCreateMemoryBuffer");
+    decltype(&MFTEnumEx) enumerate = load<decltype(enumerate)>("MFTEnumEx");
     CO_MTA_USAGE_COOKIE cookie{};
     bool started = false;
 
@@ -110,8 +113,36 @@ class Decoder {
         return frames_.deliver(texture.Get(), index, width_, height_, out);
     }
 
+    bool createTransform(bool hevc)
+    {
+        if (!hevc)
+            return SUCCEEDED(CoCreateInstance(CLSID_CMSH264DecoderMFT, nullptr, CLSCTX_INPROC_SERVER,
+                                              IID_PPV_ARGS(&transform_)));
+        // The optional HEVC extension registers a synchronous DXVA-capable
+        // transform. A software-only output cannot pass the GPU sample check.
+        MFT_REGISTER_TYPE_INFO input{MFMediaType_Video, MFVideoFormat_HEVC};
+        IMFActivate **items = nullptr;
+        UINT32 count = 0;
+        if (!mf_.enumerate || FAILED(mf_.enumerate(MFT_CATEGORY_VIDEO_DECODER,
+                MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER, &input, nullptr, &items, &count)))
+            return false;
+        for (UINT32 i = 0; i < count; ++i) {
+            if (!transform_) {
+                ComPtr<IMFTransform> candidate;
+                ComPtr<IMFAttributes> attributes;
+                if (SUCCEEDED(items[i]->ActivateObject(IID_PPV_ARGS(&candidate))) &&
+                    SUCCEEDED(candidate->GetAttributes(&attributes)) &&
+                    MFGetAttributeUINT32(attributes.Get(), MF_SA_D3D11_AWARE, 0))
+                    transform_ = candidate;
+            }
+            items[i]->Release();
+        }
+        CoTaskMemFree(items);
+        return bool(transform_);
+    }
+
 public:
-    bool open(const VideoAdapter &adapter)
+    bool open(const VideoAdapter &adapter, bool hevc = false)
     {
         UINT token = 0;
         ComPtr<ID3D11VideoDevice> video;
@@ -123,16 +154,17 @@ public:
                                      D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
                                      &device_, nullptr, nullptr)) ||
             FAILED(device_.As(&video)) || !frames_.open(device_.Get()) || FAILED(device_.As(&threads)) ||
-            FAILED(probeDxvaDecoder(*video.Get(), D3D11_DECODER_PROFILE_H264_VLD_NOFGT, VideoQualities[2].limit)))
+            FAILED(probeDxvaDecoder(*video.Get(), hevc ? D3D11_DECODER_PROFILE_HEVC_VLD_MAIN
+                                                      : D3D11_DECODER_PROFILE_H264_VLD_NOFGT, VideoQualities[2].limit)))
             return false;
         threads->SetMultithreadProtected(TRUE);
         if (FAILED(mf_.manager(&token, &manager_)) || FAILED(manager_->ResetDevice(device_.Get(), token)) ||
-            FAILED(CoCreateInstance(CLSID_CMSH264DecoderMFT, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&transform_))) ||
+            !createTransform(hevc) ||
             FAILED(transform_->GetAttributes(&attributes)) || !MFGetAttributeUINT32(attributes.Get(), MF_SA_D3D11_AWARE, 0) ||
             FAILED(attributes->SetUINT32(MF_LOW_LATENCY, TRUE)) ||
             FAILED(transform_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(manager_.Get()))) ||
             FAILED(mf_.type(&input)) || FAILED(input->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) ||
-            FAILED(input->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264)) ||
+            FAILED(input->SetGUID(MF_MT_SUBTYPE, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264)) ||
             FAILED(input->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive)) ||
             FAILED(MFSetAttributeSize(input.Get(), MF_MT_FRAME_SIZE, 1920, 1080)) ||
             FAILED(MFSetAttributeRatio(input.Get(), MF_MT_FRAME_RATE, 60, 1)) ||
@@ -142,10 +174,11 @@ public:
                SUCCEEDED(transform_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
     }
 
-    bool verify()
+    bool verify(bool hevc = false)
     {
         RemoteSurface frame{};
-        if (!decode(RedIdr320x180, sizeof(RedIdr320x180), &frame) || !frame.handle)
+        const auto *sample = hevc ? HevcRedIdr : RedIdr320x180;
+        if (!decode(sample, hevc ? sizeof(HevcRedIdr) : sizeof(RedIdr320x180), &frame) || !frame.handle)
             return false;
         const bool ok = frame.width == 320 && frame.height == 180 && frame.texture(frame.handle, nullptr);
         frame.release(frame.handle);
@@ -190,6 +223,12 @@ public:
 };
 
 } // namespace
+
+void *openDxvaHevcDecoder(const VideoAdapter &adapter)
+{
+    auto decoder = std::make_unique<Decoder>();
+    return decoder->open(adapter, true) && decoder->verify(true) ? decoder.release() : nullptr;
+}
 
 void *openDxvaDecoder(const VideoAdapter &adapter, bool verify)
 {

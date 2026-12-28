@@ -38,9 +38,26 @@ inline bool matchesH264(const webrtc::CodecParameterMap &parameters, bool high51
     return true;
 }
 
+inline webrtc::CodecParameterMap hevcParameters()
+{
+    return {{"profile-id", "1"}, {"tier-flag", "0"}, {"level-id", "123"}, {"tx-mode", "SRST"}};
+}
+
+inline bool matchesHardwareFormat(const webrtc::CodecParameterMap &parameters, bool high51, bool hevc)
+{
+    return hevc ? parameters == hevcParameters() : matchesH264(parameters, high51);
+}
+
+// V6 and HEVC use the same frame callbacks, but distinct codec factories and SDP.
 struct H264Backend {
     RemoteH264 api;
     bool high51 = false;
+    bool hevc = false;
+    webrtc::VideoCodecType codecType() const
+    {
+        return hevc ? webrtc::kVideoCodecH265 : webrtc::kVideoCodecH264;
+    }
+
     std::atomic_bool gameTier{false};
     EncoderAvailability availability;
     std::atomic_bool failed{false};
@@ -73,7 +90,7 @@ public:
     int InitEncode(const webrtc::VideoCodec *codec, const Settings &) override
     {
         Release();
-        if (!codec || codec->codecType != webrtc::kVideoCodecH264 || !validH264Size(codec->width, codec->height))
+        if (!codec || codec->codecType != backend_->codecType() || !validH264Size(codec->width, codec->height))
             return fail();
         fps_ = std::clamp<int>(codec->maxFramerate, 1, 60);
         bitrate_ = std::clamp<uint32_t>(codec->startBitrate, 1, backend_->high51 ? 16000 : 8000) * 1000;
@@ -199,8 +216,9 @@ public:
         if (needKey_ && !key)
             return fail();
         webrtc::CodecSpecificInfo codec;
-        codec.codecType = webrtc::kVideoCodecH264;
-        codec.codecSpecific.H264 = {webrtc::H264PacketizationMode::NonInterleaved, webrtc::kNoTemporalIdx, false, key};
+        codec.codecType = backend_->codecType();
+        if (!backend_->hevc)
+            codec.codecSpecific.H264 = {webrtc::H264PacketizationMode::NonInterleaved, webrtc::kNoTemporalIdx, false, key};
         needKey_ = callback_->OnEncodedImage(image, &codec).error != webrtc::EncodedImageCallback::Result::OK;
         return needKey_ ? WEBRTC_VIDEO_CODEC_ERROR : WEBRTC_VIDEO_CODEC_OK;
     }
@@ -268,7 +286,7 @@ public:
     bool Configure(const Settings &settings) override
     {
         Release();
-        if (settings.codec_type() != webrtc::kVideoCodecH264)
+        if (settings.codec_type() != backend_->codecType())
             return false;
         decoder_ = backend_->api.openDecoder();
         if (!decoder_)
@@ -330,17 +348,20 @@ private:
 template <class Factory, class Interface, class Implementation>
 class H264Factory final : public Factory {
 public:
-    H264Factory(std::shared_ptr<H264Backend> backend, bool high51)
-        : backend_(std::move(backend)), high51_(high51) {}
+    H264Factory(std::shared_ptr<H264Backend> backend, bool high51, bool hevc)
+        : backend_(std::move(backend)), high51_(high51), hevc_(hevc) {}
 
     std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override
     {
+        if (hevc_)
+            return {{"H265", hevcParameters()}};
         return {{"H264", h264Parameters(high51_)}};
     }
 
     std::unique_ptr<Interface> Create(const webrtc::Environment &, const webrtc::SdpVideoFormat &format) override
     {
-        if (!backend_ || format.name != "H264" || !matchesH264(format.parameters, high51_))
+        if (!backend_ || format.name != (hevc_ ? "H265" : "H264") ||
+            !matchesHardwareFormat(format.parameters, high51_, hevc_))
             return {};
         return std::make_unique<Implementation>(backend_);
     }
@@ -348,6 +369,7 @@ public:
 private:
     std::shared_ptr<H264Backend> backend_;
     const bool high51_;
+    const bool hevc_;
 };
 
 using H264EncoderFactory = H264Factory<webrtc::VideoEncoderFactory, webrtc::VideoEncoder, H264Encoder>;

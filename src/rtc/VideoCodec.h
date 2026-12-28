@@ -7,10 +7,39 @@ namespace remote {
 enum class VideoCodec {
     None = 0, Vp8Libvpx = 1, H264Hardware = 2, H264High51 = 4, H264Software = 8,
     // Mixed directions are selection results, never capability bits.
-    H264SoftwareEncode = 16, H264SoftwareDecode = 32
+    H264SoftwareEncode = 16, H264SoftwareDecode = 32, H265Main41 = 64
 };
 Q_DECLARE_FLAGS(VideoCodecs, VideoCodec)
 Q_DECLARE_OPERATORS_FOR_FLAGS(VideoCodecs)
+
+// V3 offers advertise only the first working adapter per fixed profile.
+// No other adapter can improve the rank of that profile for either peer.
+struct VideoOffer {
+    int avc = -1;
+    int hevc = -1;
+    bool game = false;
+    bool software = false;
+
+    constexpr bool valid() const
+    {
+        return avc >= -1 && avc < 16 && hevc >= -1 && hevc < 16 &&
+               (!game || avc >= 0) && (avc >= 0 || hevc >= 0 || software);
+    }
+
+    constexpr VideoCodecs codecs() const
+    {
+        VideoCodecs result;
+        if (avc >= 0)
+            result |= VideoCodec::H264Hardware;
+        if (game)
+            result |= VideoCodec::H264High51;
+        if (hevc >= 0)
+            result |= VideoCodec::H265Main41;
+        if (software)
+            result |= VideoCodec::H264Software;
+        return result;
+    }
+};
 
 constexpr auto HardwareCodecs = VideoCodec::H264Hardware | VideoCodec::H264High51;
 

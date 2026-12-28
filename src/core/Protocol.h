@@ -5,6 +5,7 @@
 #include <QByteArray>
 #include <QHostAddress>
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QString>
 
 namespace remote {
@@ -21,6 +22,11 @@ struct VideoProfile {
     QByteArray name() const;
     static VideoProfile parse(const QString &name, VideoCodec codec);
 };
+
+QJsonArray nativeOfferFields(const VideoOffer &offer);
+VideoOffer readNativeOffer(const QJsonValue &value);
+QByteArray nativeRequestPurpose(const VideoOffer &decoders);
+QByteArray nativeApprovalPurpose(const VideoProfile &profile, const VideoOffer &decoders, const VideoOffer &encoders);
 
 VideoCodecs readVideoCodecs(const QJsonValue &value, bool fallback = false);
 QByteArray requestPurpose(VideoCodecs decoders, bool fallback = false);

@@ -144,6 +144,70 @@ auto high51Factory() -> decltype(&remoteVideoCreateHigh51)
 #endif
 }
 
+auto hevcFactory() -> decltype(&remoteVideoCreateHevcV1)
+{
+#if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
+    static const auto create = reinterpret_cast<decltype(&remoteVideoCreateHevcV1)>(
+        GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCreateHevcV1"));
+    return create;
+#else
+    return nullptr;
+#endif
+}
+
+#if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
+VideoOffer nativeOffer(bool sending)
+{
+    VideoOffer offer;
+    const auto devices = videoAdapters();
+    const auto &q = VideoQualities[2];
+    for (int i = 0; i < 16 && i < int(devices.size()); ++i) {
+        const std::span single(&devices[i], 1);
+        const auto available = [&](bool hevc) {
+            if (!sending) {
+                auto *decoder = openWindowsDecoder(single, hevc);
+                if (!decoder)
+                    return false;
+                windowsH264Receiver(hevc).closeDecoder(decoder);
+                return true;
+            }
+            auto *encoder = openWindowsEncoder(single, q.limit.width, q.limit.height, q.fps, q.maxBitrate, hevc);
+            if (!encoder)
+                return false;
+            const auto &api = windowsH264Sender(hevc);
+            // NVIDIA opens without a sample. Verify an actual IDR before advertising.
+            const auto fill = [](void *, uint8_t *y, int pitch, uint8_t *uv, int uvPitch) {
+                const auto size = VideoQualities[2].limit;
+                for (int row = 0; row < size.height; ++row)
+                    std::memset(y + row * pitch, 16, size.width);
+                for (int row = 0; row < size.height / 2; ++row)
+                    std::memset(uv + row * uvPitch, 128, size.width);
+                return true;
+            };
+            const bool ok = devices[i].desc.VendorId != 0x10de ||
+                api.encode(encoder, q.fps, q.maxBitrate, true, nullptr, fill,
+                           [](void *, const uint8_t *, size_t size, bool idr) { return size && idr; });
+            api.closeEncoder(encoder);
+            return ok;
+        };
+        if (offer.hevc < 0 && available(true))
+            offer.hevc = i;
+        if (offer.avc < 0 && available(false)) {
+            offer.avc = i;
+            offer.game = devices[i].desc.VendorId == 0x10de && high51Factory() &&
+                         (sending ? supportsHardwareVideo(true, VideoQualities[GameTier]) : supportsHardwareVideo(false));
+        }
+        if (offer.hevc >= 0 && offer.avc >= 0)
+            break;
+    }
+#ifdef MINIREMOTE_SOFTWARE_H264
+    if (offer.avc < 0)
+        offer.software = supportsSoftwareH264(sending);
+#endif
+    return offer;
+}
+#endif
+
 VideoCodecs videoCapabilities(bool sending)
 {
     VideoCodecs codecs;
@@ -197,6 +261,8 @@ std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &loc
     if (isHardwareH264(codec))
         backend = &hardwareVideo();
 #ifdef Q_OS_WIN
+    if (codec == VideoCodec::H265Main41)
+        backend = sending ? &windowsH264Sender(true) : &windowsH264Receiver(true);
     if (codec == VideoCodec::H264Hardware || softwareH264(codec)) {
         if (sending ? softwareEncoder(codec) : softwareDecoder(codec)) {
 #ifdef MINIREMOTE_SOFTWARE_H264
@@ -212,7 +278,8 @@ std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &loc
 #endif
     if (!backend && codec != VideoCodec::Vp8Libvpx)
         return {};
-    const auto create = codec == VideoCodec::H264High51 ? high51Factory() : &remoteVideoCreateV6;
+    const auto create = codec == VideoCodec::H265Main41 ? hevcFactory()
+                      : codec == VideoCodec::H264High51 ? high51Factory() : &remoteVideoCreateV6;
     if (!create)
         return {};
     auto *peer = create(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, backend);
@@ -226,7 +293,12 @@ std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &loc
 const VideoPeer::Factory nativeVideoFactory{
     videoCapabilities, createVideoPeer,
 #ifdef MINIREMOTE_SOFTWARE_H264
-    supportsSoftwareH264
+    supportsSoftwareH264,
+#else
+    nullptr,
+#endif
+#if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
+    hevcFactory() ? nativeOffer : nullptr
 #endif
 };
 

@@ -1,4 +1,7 @@
 #include "IntelVideo.h"
+#include "HevcVideo.h"
+#include "media/HevcProbeFrame.h"
+#include "media/HevcUnit.h"
 #include "D3D11DecodedFrames.h"
 #include "media/H264ProbeFrame.h"
 #include "media/HardwareVideo.h"
@@ -54,6 +57,7 @@ bool accepted(mfxStatus status, const char *stage)
 
 struct HardwareSession {
     Dispatcher api;
+    bool hevc = false;
     ComPtr<ID3D11Device> device;
     mfxSession session{};
 
@@ -123,8 +127,8 @@ class Encoder : private HardwareSession {
         const unsigned kbps = multiplier * actual.TargetKbps;
         std::fprintf(stderr, "oneVPL stage=%s status=%d requested_kbps=%u actual_kbps=%u\n",
                      stage, int(status), unsigned(wanted.TargetKbps), kbps);
-        return actual.CodecId == MFX_CODEC_AVC && actual.CodecProfile == MFX_PROFILE_AVC_HIGH &&
-               actual.CodecLevel == MFX_LEVEL_AVC_42 && actual.GopRefDist == 1 && active.AsyncDepth == 1 &&
+        return actual.CodecId == wanted.CodecId && actual.CodecProfile == wanted.CodecProfile &&
+               actual.CodecLevel == wanted.CodecLevel && actual.GopRefDist == 1 && active.AsyncDepth == 1 &&
                actual.RateControlMethod == MFX_RATECONTROL_CBR && kbps && kbps <= limit &&
                multiplier * actual.MaxKbps <= limit && frame.FourCC == MFX_FOURCC_NV12 &&
                frame.PicStruct == MFX_PICSTRUCT_PROGRESSIVE && frame.CropW == wanted.FrameInfo.CropW &&
@@ -134,6 +138,8 @@ class Encoder : private HardwareSession {
     }
 
 public:
+    explicit Encoder(bool main = false) { hevc = main; }
+
     ~Encoder()
     {
         if (ready_)
@@ -149,9 +155,9 @@ public:
         params_.AsyncDepth = 1;
         params_.IOPattern = MFX_IOPATTERN_IN_SYSTEM_MEMORY;
         auto &codec = params_.mfx;
-        codec.CodecId = MFX_CODEC_AVC;
-        codec.CodecProfile = MFX_PROFILE_AVC_HIGH;
-        codec.CodecLevel = MFX_LEVEL_AVC_42;
+        codec.CodecId = hevc ? MFX_CODEC_HEVC : MFX_CODEC_AVC;
+        codec.CodecProfile = hevc ? MFX_PROFILE_HEVC_MAIN : MFX_PROFILE_AVC_HIGH;
+        codec.CodecLevel = hevc ? MFX_LEVEL_HEVC_41 : MFX_LEVEL_AVC_42;
         codec.TargetUsage = MFX_TARGETUSAGE_BALANCED;
         codec.RateControlMethod = MFX_RATECONTROL_CBR;
         codec.TargetKbps = mfxU16((bitrate + 999) / 1000);
@@ -228,7 +234,10 @@ public:
         const bool idr = output.FrameType & MFX_FRAMETYPE_IDR;
         if (key && !idr)
             return false;
-        if (idr) {
+        if (hevc) {
+            if (!validHevcUnit(data, output.DataLength, idr))
+                return false;
+        } else if (idr) {
             bool high42 = false;
             for (size_t i = 3; i + 3 < output.DataLength; ++i) {
                 if (!data[i - 3] && !data[i - 2] && data[i - 1] == 1 && (data[i] & 31) == 7) {
@@ -271,16 +280,23 @@ class Decoder : private HardwareSession {
     bool configure(mfxBitstream input)
     {
         mfxVideoParam params{};
-        params.mfx.CodecId = MFX_CODEC_AVC;
+        params.mfx.CodecId = hevc ? MFX_CODEC_HEVC : MFX_CODEC_AVC;
         if (!accepted(api.header(session, &input, &params), "header"))
             return false;
         const auto &info = params.mfx.FrameInfo;
+        // oneVPL can report different coding block alignment for the same
+        // visible HEVC frame (e.g. QSV 720 rows, NVENC 736 rows).
+        const auto aligned = [this](int coded, int visible) {
+            return coded == ((visible + 15) & ~15) ||
+                   (hevc && (coded == ((visible + 31) & ~31) || coded == ((visible + 63) & ~63)));
+        };
         if (!validH264Size(info.CropW, info.CropH) || info.CropX || info.CropY ||
-            info.Width != ((info.CropW + 15) & ~15) || info.Height != ((info.CropH + 15) & ~15) ||
+            !aligned(info.Width, info.CropW) || !aligned(info.Height, info.CropH) ||
             info.FourCC != MFX_FOURCC_NV12 || info.ChromaFormat != MFX_CHROMAFORMAT_YUV420 ||
             info.PicStruct != MFX_PICSTRUCT_PROGRESSIVE)
             return false;
-        if (ready_ && surfaces_[0].Info.CropW == info.CropW && surfaces_[0].Info.CropH == info.CropH)
+        if (ready_ && surfaces_[0].Info.CropW == info.CropW && surfaces_[0].Info.CropH == info.CropH &&
+            surfaces_[0].Info.Width == info.Width && surfaces_[0].Info.Height == info.Height)
             return true;
         clear();
         params.AsyncDepth = 1;
@@ -316,6 +332,8 @@ class Decoder : private HardwareSession {
     }
 
 public:
+    explicit Decoder(bool main = false) { hevc = main; }
+
     ~Decoder()
     {
         clear();
@@ -350,7 +368,8 @@ public:
         if (!accepted(api.setAllocator(session, &allocator_), "allocator"))
             return false;
         RemoteSurface frame{};
-        if (!decode(RedIdr320x180, sizeof(RedIdr320x180), &frame) || !frame.handle)
+        const auto *sample = hevc ? HevcRedIdr : RedIdr320x180;
+        if (!decode(sample, hevc ? sizeof(HevcRedIdr) : sizeof(RedIdr320x180), &frame) || !frame.handle)
             return false;
         const bool valid = frame.width == 320 && frame.height == 180 && frame.texture(frame.handle, nullptr);
         frame.release(frame.handle);
@@ -370,6 +389,14 @@ public:
         for (size_t i = 3; i < size; ++i) {
             if (data[i - 3] || data[i - 2] || data[i - 1] != 1)
                 continue;
+            if (hevc) {
+                const int type = (data[i] >> 1) & 63;
+                if ((type == 32 || type == 33) && !configure(input))
+                    return false;
+                if (type <= 33)
+                    break;
+                continue;
+            }
             const int type = data[i] & 31;
             if (type == 7 && !configure(input))
                 return false;
@@ -401,6 +428,18 @@ public:
 };
 
 } // namespace
+
+void *openIntelHevcDecoder(const VideoAdapter &adapter)
+{
+    auto decoder = std::make_unique<Decoder>(true);
+    return decoder->open(adapter) ? decoder.release() : nullptr;
+}
+
+void *openIntelHevcEncoder(const VideoAdapter &adapter, int width, int height, int fps, uint32_t bitrate)
+{
+    auto encoder = std::make_unique<Encoder>(true);
+    return encoder->open(adapter, width, height, fps, bitrate) ? encoder.release() : nullptr;
+}
 
 void *openIntelDecoder(const VideoAdapter &adapter)
 {

@@ -7,9 +7,12 @@
 #include "windows/media/D3D11DesktopPool.h"
 #include "windows/media/DxvaProbe.h"
 #include "windows/media/DxvaVideo.h"
+#include "windows/media/HevcVideo.h"
+#include "windows/media/WindowsH264.h"
+#include "media/HevcProbeFrame.h"
+#include "media/HevcUnit.h"
 #ifdef MINIREMOTE_HAS_AMF
 #include "windows/media/AmdVideo.h"
-#include "windows/media/WindowsH264.h"
 #endif
 #ifdef MINIREMOTE_SOFTWARE_H264
 #include "windows/media/SoftwareVideo.h"
@@ -129,14 +132,18 @@ bool checkTextureEncoder(const RemoteH264 &api, Decode decode, bool game = false
            decode(packet);
 }
 
-bool checkD3D11(const RemoteSurface &surface, const LUID *dxvaAdapter = nullptr)
+bool checkD3D11(const RemoteSurface &surface, const LUID *dxvaAdapter = nullptr,
+                ID3D11Device *renderDevice = nullptr)
 {
     using Microsoft::WRL::ComPtr;
     ComPtr<ID3D11Device> device;
     if (!surface.texture)
         return false;
     ID3D11Texture2D *texture = nullptr;
-    if (dxvaAdapter) {
+    if (renderDevice) {
+        device = renderDevice;
+        texture = static_cast<ID3D11Texture2D *>(surface.texture(surface.handle, device.Get()));
+    } else if (dxvaAdapter) {
         texture = static_cast<ID3D11Texture2D *>(surface.texture(surface.handle, nullptr));
         if (!texture)
             return false;
@@ -318,6 +325,102 @@ int amfChecks()
     return 0;
 }
 #endif
+
+int hevcLoopback()
+{
+    using namespace remote;
+    using Handle = std::unique_ptr<void, void (*)(void *)>;
+    const auto &tx = windowsH264Sender(true);
+    const auto &rx = windowsH264Receiver(true);
+    auto sample = QByteArray(reinterpret_cast<const char *>(HevcRedIdr), sizeof(HevcRedIdr));
+    const auto valid = [](const QByteArray &unit, bool key) {
+        return validHevcUnit(reinterpret_cast<const uint8_t *>(unit.constData()), size_t(unit.size()), key);
+    };
+    if (!valid(sample, true) || valid(sample, false) || valid(sample.first(40), true) ||
+        valid(test::redIdr320x180(), true) || valid(sample.sliced(sample.indexOf(QByteArray::fromHex("00000126"))), true))
+        return 1;
+    sample.replace(QByteArray::fromHex("42010101"), QByteArray::fromHex("42010102"));
+    if (valid(sample, true))
+        return 1;
+    const auto devices = videoAdapters();
+    for (const auto &item : devices) {
+        Handle dxva(openDxvaHevcDecoder(item), dxvaVideo().closeDecoder);
+        qInfo() << "DXVA HEVC sample" << item.dxgiIndex << QString::fromWCharArray(item.desc.Description) << bool(dxva);
+    }
+    int pairs = 0;
+    for (const auto &sender : devices) {
+        const std::span single(&sender, 1);
+        Handle probe(openWindowsEncoder(single, 1920, 1080, 60, 8'000'000, true), tx.closeEncoder);
+        if (!probe) {
+            qInfo() << "HEVC encoder unavailable" << sender.dxgiIndex;
+            continue;
+        }
+        probe.reset();
+        for (const auto &receiver : devices) {
+            Handle decoder(openWindowsDecoder(std::span(&receiver, 1), true), rx.closeDecoder);
+            if (!decoder) {
+                qInfo() << "HEVC decoder unavailable" << receiver.dxgiIndex;
+                continue;
+            }
+            // NVDEC reuses registered textures bound to the viewer's D3D11 device.
+            Microsoft::WRL::ComPtr<ID3D11Device> renderDevice;
+            const auto decode = [&](const QByteArray &bytes, QSize expected = QSize(320, 180)) {
+                RemoteSurface frame{};
+                if (!rx.decode(decoder.get(), reinterpret_cast<const uint8_t *>(bytes.constData()), bytes.size(), &frame) ||
+                    !frame.handle) {
+                    qWarning() << "HEVC decode failed" << expected << bytes.size();
+                    return false;
+                }
+                Handle lease(frame.handle, frame.release);
+                const bool d3d = frame.texture && frame.texture(frame.handle, nullptr);
+                if (!d3d && !renderDevice &&
+                    FAILED(D3D11CreateDevice(receiver.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+                                             D3D11_SDK_VERSION, &renderDevice, nullptr, nullptr)))
+                    return false;
+                const bool pixelsOk = frame.read(frame.handle, &expected, checkRed);
+                const bool textureOk = checkD3D11(frame, &receiver.desc.AdapterLuid, renderDevice.Get());
+                if (!pixelsOk || !textureOk)
+                    qWarning() << "HEVC output" << frame.width << frame.height << "NV12" << pixelsOk << "RGBA" << textureOk;
+                return pixelsOk && textureOk;
+            };
+            qInfo() << "HEVC" << sender.dxgiIndex << "->" << receiver.dxgiIndex;
+            for (const auto &quality : {VideoQualities[0], VideoQualities[2]}) {
+                const auto [w, h] = quality.limit;
+                Handle encoder(openWindowsEncoder(single, w, h, 30, 2'000'000, true), tx.closeEncoder);
+                if (!encoder)
+                    return 1;
+                struct Job { QSize size; QByteArray bytes; bool key; } job{{w, h}, {}, false};
+                const auto fill = [](void *p, uint8_t *y, int pitch, uint8_t *uv, int stride) {
+                    return fillSize(static_cast<Job *>(p)->size, y, pitch, uv, stride);
+                };
+                const auto write = [](void *p, const uint8_t *data, size_t size, bool key) {
+                    auto &job = *static_cast<Job *>(p);
+                    job.key = key;
+                    job.bytes = QByteArray(reinterpret_cast<const char *>(data), qsizetype(size));
+                    return true;
+                };
+                if (tx.encode(encoder.get(), 120, 16'000'000, true, &job, fill, write))
+                    return 1;
+                // Drop a delta, then recover with a requested IDR and new rate.
+                for (int i = 0; i < 5; ++i) {
+                    job.bytes.clear();
+                    const bool key = i == 0 || i == 3;
+                    if (!tx.encode(encoder.get(), i < 3 ? 30 : quality.fps, i < 3 ? 2'000'000 : quality.maxBitrate,
+                                   key, &job, fill, write) || job.key != key || !valid(job.bytes, key) ||
+                        (i != 2 && !decode(job.bytes, job.size))) {
+                        qWarning() << "HEVC failure" << w << h << i << job.key << job.bytes.size();
+                        return 1;
+                    }
+                }
+            }
+            if (sender.desc.VendorId == 0x10de && !checkTextureEncoder(tx, decode))
+                return 1;
+            ++pairs;
+            qInfo() << "PASS HEVC Main 4.1" << sender.dxgiIndex << "->" << receiver.dxgiIndex;
+        }
+    }
+    return pairs ? 0 : 77;
+}
 
 using OpenEncoder = void *(*)(const remote::VideoAdapter &, int, int, int, uint32_t);
 using OpenDecoder = void *(*)(const remote::VideoAdapter &);
@@ -568,6 +671,8 @@ int main(int argc, char **argv)
         return softwareLoopback();
     }
 #endif
+    if (argc == 2 && std::strcmp(argv[1], "--hevc") == 0)
+        return hevcLoopback();
     if (argc == 2 && std::strcmp(argv[1], "--decode-dxva") == 0)
         return decodeAdapters(0, "DXVA", remote::dxvaVideo(),
                               [](const remote::VideoAdapter &item) { return remote::openDxvaDecoder(item); });
@@ -599,6 +704,7 @@ int main(int argc, char **argv)
 #ifdef MINIREMOTE_HAS_AMF
         qInfo("Use --amf for AMD hardware loopback or --amf-checks for packet and fallback checks.");
 #endif
+        qInfo("Use --hevc for HEVC Main 4.1 adapter and texture loopbacks.");
         qInfo("Use --probe-dxva to check H.265/H.264 decoder creation on each Windows adapter.");
         qInfo("Use --decode-dxva to test H.264 decoding, resizing and texture leases on each adapter.");
 #endif

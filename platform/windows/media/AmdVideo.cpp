@@ -1,4 +1,8 @@
 #include "AmdVideo.h"
+#include "HevcVideo.h"
+#include "media/HevcProbeFrame.h"
+#include "media/HevcUnit.h"
+#include <components/VideoEncoderHEVC.h>
 #include "D3D11DecodedFrames.h"
 #include "media/H264ProbeFrame.h"
 #include "media/HardwareVideo.h"
@@ -22,6 +26,7 @@ using Clock = std::chrono::steady_clock;
 static_assert(AMF_FULL_VERSION == AMF_MAKE_FULL_VERSION(1, 4, 36, 0));
 
 struct Session {
+    bool hevc = false;
     HMODULE library{};
     ComPtr<ID3D11Device> device;
     AMFContextPtr context;
@@ -74,7 +79,8 @@ struct Session {
             return false;
         threads->SetMultithreadProtected(TRUE);
         AMFCapsPtr caps;
-        const auto *id = sending ? AMFVideoEncoderVCE_AVC : AMFVideoDecoderUVD_H264_AVC;
+        const auto *id = hevc ? (sending ? AMFVideoEncoder_HEVC : AMFVideoDecoderHW_H265_HEVC)
+                              : (sending ? AMFVideoEncoderVCE_AVC : AMFVideoDecoderUVD_H264_AVC);
         return check(factory->CreateContext(&context), "context") && context &&
                check(context->InitDX11(device.Get()), "bind") && context->GetDX11Device() == device.Get() &&
                check(factory->CreateComponent(context, id, &codec), "component") && codec &&
@@ -146,8 +152,9 @@ class Encoder : private Session {
 
     bool setRate(int fps, uint32_t rate)
     {
-        if (!set(AMF_VIDEO_ENCODER_FRAMERATE, AMFConstructRate(fps, 1)) ||
-            !set(AMF_VIDEO_ENCODER_TARGET_BITRATE, amf_int64(rate)))
+        if (!set(hevc ? AMF_VIDEO_ENCODER_HEVC_FRAMERATE : AMF_VIDEO_ENCODER_FRAMERATE,
+                 AMFConstructRate(fps, 1)) ||
+            !set(hevc ? AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE : AMF_VIDEO_ENCODER_TARGET_BITRATE, amf_int64(rate)))
             return false;
         fps_ = fps;
         rate_ = rate;
@@ -155,26 +162,41 @@ class Encoder : private Session {
     }
 
 public:
+    explicit Encoder(bool main = false) { hevc = main; }
+
     bool open(const VideoAdapter &adapter, int width, int height, int fps, uint32_t rate)
     {
         if (!validH264Size(width, height) || !validRate(fps, rate) || !create(adapter, true))
             return false;
         width_ = width;
         height_ = height;
-        if (!set(AMF_VIDEO_ENCODER_USAGE, AMF_VIDEO_ENCODER_USAGE_ULTRA_LOW_LATENCY) ||
+        if (hevc) {
+            if (!set(AMF_VIDEO_ENCODER_HEVC_USAGE, AMF_VIDEO_ENCODER_HEVC_USAGE_ULTRA_LOW_LATENCY) ||
+                !set(AMF_VIDEO_ENCODER_HEVC_FRAMESIZE, AMFConstructSize(width, height)) ||
+                !set(AMF_VIDEO_ENCODER_HEVC_PROFILE, AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN) ||
+                !set(AMF_VIDEO_ENCODER_HEVC_TIER, AMF_VIDEO_ENCODER_HEVC_TIER_MAIN) ||
+                !set(AMF_VIDEO_ENCODER_HEVC_PROFILE_LEVEL, AMF_LEVEL_4_1) ||
+                !set(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD, AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CBR) ||
+                !set(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_SKIP_FRAME_ENABLE, false) ||
+                !set(AMF_VIDEO_ENCODER_HEVC_LOWLATENCY_MODE, true) ||
+                !set(AMF_VIDEO_ENCODER_HEVC_HEADER_INSERTION_MODE, AMF_VIDEO_ENCODER_HEVC_HEADER_INSERTION_MODE_IDR_ALIGNED))
+                return false;
+        } else if (!set(AMF_VIDEO_ENCODER_USAGE, AMF_VIDEO_ENCODER_USAGE_ULTRA_LOW_LATENCY) ||
             !set(AMF_VIDEO_ENCODER_FRAMESIZE, AMFConstructSize(width, height)) ||
             !set(AMF_VIDEO_ENCODER_PROFILE, AMF_VIDEO_ENCODER_PROFILE_HIGH) ||
             !set(AMF_VIDEO_ENCODER_PROFILE_LEVEL, AMF_H264_LEVEL__4_2) ||
             !set(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD, AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CBR) ||
             !set(AMF_VIDEO_ENCODER_RATE_CONTROL_SKIP_FRAME_ENABLE, false) ||
             !set(AMF_VIDEO_ENCODER_LOWLATENCY_MODE, true) ||
-            !set(AMF_VIDEO_ENCODER_IDR_PERIOD, 0) || !setRate(fps, rate) ||
-            !check(codec->Init(AMF_SURFACE_NV12, width, height), "encoder_init"))
+            !set(AMF_VIDEO_ENCODER_IDR_PERIOD, 0)) {
+            return false;
+        }
+        if (!setRate(fps, rate) || !check(codec->Init(AMF_SURFACE_NV12, width, height), "encoder_init"))
             return false;
         // Ultra-low latency uses POC type 2. Drivers without B-picture
         // support may not expose the optional pattern property at all.
         amf_int64 bFrames = 0;
-        if (codec->GetProperty(AMF_VIDEO_ENCODER_B_PIC_PATTERN, &bFrames) == AMF_OK && bFrames != 0)
+        if (!hevc && codec->GetProperty(AMF_VIDEO_ENCODER_B_PIC_PATTERN, &bFrames) == AMF_OK && bFrames != 0)
             return false;
 
         const auto fill = [](void *p, uint8_t *y, int pitch, uint8_t *uv, int uvPitch) {
@@ -214,7 +236,12 @@ public:
             !check(input->Convert(AMF_MEMORY_DX11), "upload"))
             return false;
         key |= first_;
-        if (key && (!check(input->SetProperty(AMF_VIDEO_ENCODER_FORCE_PICTURE_TYPE,
+        if (key && hevc) {
+            if (!check(input->SetProperty(AMF_VIDEO_ENCODER_HEVC_FORCE_PICTURE_TYPE,
+                                          AMF_VIDEO_ENCODER_HEVC_PICTURE_TYPE_IDR), "force_idr") ||
+                !check(input->SetProperty(AMF_VIDEO_ENCODER_HEVC_INSERT_HEADER, true), "parameter_sets"))
+                return false;
+        } else if (key && (!check(input->SetProperty(AMF_VIDEO_ENCODER_FORCE_PICTURE_TYPE,
                                               AMF_VIDEO_ENCODER_PICTURE_TYPE_IDR), "force_idr") ||
                     !check(input->SetProperty(AMF_VIDEO_ENCODER_INSERT_SPS, true), "sps") ||
                     !check(input->SetProperty(AMF_VIDEO_ENCODER_INSERT_PPS, true), "pps")))
@@ -224,14 +251,19 @@ public:
             return false;
         AMFBufferPtr packet(output);
         amf_int64 type = -1;
-        if (!packet || !check(packet->GetProperty(AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE, &type), "picture_type") ||
+        static_assert(int(AMF_VIDEO_ENCODER_HEVC_OUTPUT_DATA_TYPE_IDR) == int(AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE_IDR));
+        static_assert(int(AMF_VIDEO_ENCODER_HEVC_OUTPUT_DATA_TYPE_I) == int(AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE_I));
+        static_assert(int(AMF_VIDEO_ENCODER_HEVC_OUTPUT_DATA_TYPE_P) == int(AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE_P));
+        const auto *property = hevc ? AMF_VIDEO_ENCODER_HEVC_OUTPUT_DATA_TYPE : AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE;
+        if (!packet || !check(packet->GetProperty(property, &type), "picture_type") ||
             (type != AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE_IDR && type != AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE_I &&
              type != AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE_P))
             return false;
         const auto *data = static_cast<const uint8_t *>(packet->GetNative());
         const auto size = packet->GetSize();
         const bool idr = type == AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE_IDR;
-        if ((key && !idr) || !validAmfPacket(data, size, idr) || !write(opaque, data, size, idr))
+        const auto validate = hevc ? validHevcUnit : validAmfPacket;
+        if ((key && !idr) || !validate(data, size, idr) || !write(opaque, data, size, idr))
             return false;
         first_ = false;
         return true;
@@ -242,6 +274,8 @@ class Decoder : private Session {
     D3D11DecodedFrames frames_;
 
 public:
+    explicit Decoder(bool main = false) { hevc = main; }
+
     bool open(const VideoAdapter &adapter)
     {
         if (!create(adapter, false) || !frames_.open(device.Get(), &AmfTextureId) ||
@@ -250,7 +284,8 @@ public:
             !check(codec->Init(AMF_SURFACE_NV12, 320, 180), "decoder_init"))
             return false;
         RemoteSurface probe{};
-        if (!decode(RedIdr320x180, sizeof(RedIdr320x180), &probe) || !probe.handle)
+        const auto *sample = hevc ? HevcRedIdr : RedIdr320x180;
+        if (!decode(sample, hevc ? sizeof(HevcRedIdr) : sizeof(RedIdr320x180), &probe) || !probe.handle)
             return false;
         const bool valid = probe.width == 320 && probe.height == 180 && probe.texture(probe.handle, device.Get());
         probe.release(probe.handle);
@@ -311,6 +346,18 @@ bool validAmfPacket(const uint8_t *data, size_t size, bool key)
         }
     }
     return slice;
+}
+
+void *openAmdHevcEncoder(const VideoAdapter &adapter, int width, int height, int fps, uint32_t bitrate)
+{
+    auto encoder = std::make_unique<Encoder>(true);
+    return encoder->open(adapter, width, height, fps, bitrate) ? encoder.release() : nullptr;
+}
+
+void *openAmdHevcDecoder(const VideoAdapter &adapter)
+{
+    auto decoder = std::make_unique<Decoder>(true);
+    return decoder->open(adapter) ? decoder.release() : nullptr;
 }
 
 void *openAmdEncoder(const VideoAdapter &adapter, int width, int height, int fps, uint32_t bitrate)

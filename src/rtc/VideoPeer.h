@@ -25,6 +25,8 @@ public:
                                              bool audio, bool input, VideoCodec codec) = nullptr;
         // Optional direction-specific probe for the signed 720p30 fallback.
         bool (*h264Fallback)(bool sending) = nullptr;
+        // Available only with the optional HEVC factory. Older DLLs keep v1/v2.
+        VideoOffer (*nativeOffer)(bool sending) = nullptr;
     };
 
     virtual ~VideoPeer() = default;
