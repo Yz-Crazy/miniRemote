@@ -134,6 +134,7 @@ bool DxgiPreview::prepare(const VideoFrame &frame)
                 return SUCCEEDED(texture->GetPrivateData(id, &bytes, &value)) && value;
             };
             decoder_ = marked(FFmpegTextureId) ? QStringLiteral("FFmpeg")
+                       : marked(AmfTextureId) ? QStringLiteral("AMF")
                        : marked(OneVplTextureId) ? QStringLiteral("oneVPL") : QStringLiteral("DXVA");
         }
     }

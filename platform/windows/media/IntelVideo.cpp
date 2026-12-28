@@ -325,7 +325,7 @@ public:
     bool open(const VideoAdapter &adapter)
     {
         if (!api.setAllocator || !api.header || !api.queryFrames || !api.decodeInit || !api.decode ||
-            !api.decodeClose || !HardwareSession::open(adapter) || !frames_.open(device.Get(), true))
+            !api.decodeClose || !HardwareSession::open(adapter) || !frames_.open(device.Get(), &OneVplTextureId))
             return false;
         allocator_.pthis = this;
         allocator_.Alloc = [](mfxHDL self, mfxFrameAllocRequest *request, mfxFrameAllocResponse *response) {
@@ -400,12 +400,6 @@ public:
     }
 };
 
-struct Sender {
-    const RemoteH264 &api;
-    void *encoder;
-    ~Sender() { api.closeEncoder(encoder); }
-};
-
 } // namespace
 
 void *openIntelDecoder(const VideoAdapter &adapter)
@@ -448,42 +442,6 @@ const RemoteH264 &intelVideo()
         [](void *p) { delete static_cast<Decoder *>(p); },
         [](void *p, const uint8_t *data, size_t size, RemoteSurface *out) {
             return p && static_cast<Decoder *>(p)->decode(data, size, out);
-        }};
-    return api;
-}
-
-void *openNvenc(const VideoAdapter &, int, int, int, uint32_t);
-
-const RemoteH264 &windowsH264Sender()
-{
-    static const RemoteH264 api{
-        [](int w, int h, int fps, uint32_t rate) -> void * {
-            for (const auto &adapter : videoAdapters()) {
-                if (adapter.desc.VendorId == 0x8086) {
-                    if (auto *p = openIntelEncoder(adapter, w, h, fps, rate))
-                        return new Sender{intelVideo(), p};
-                } else if (adapter.desc.VendorId == 0x10de) {
-                    if (auto *p = openNvenc(adapter, w, h, fps, rate))
-                        return new Sender{hardwareVideo(), p};
-                }
-            }
-            return nullptr;
-        },
-        [](void *p) { delete static_cast<Sender *>(p); },
-        [](void *p, int fps, uint32_t rate, bool key, void *context, FillNv12 fill, WriteH264 write) {
-            auto *sender = static_cast<Sender *>(p);
-            return sender && sender->api.encode(sender->encoder, fps, rate, key, context, fill, write);
-        },
-        nullptr, nullptr, nullptr,
-        [](void *texture, int w, int h, int fps, uint32_t rate) -> void * {
-            const auto &nv = hardwareVideo();
-            auto *p = nv.openTextureEncoder(texture, w, h, fps, rate);
-            return p ? new Sender{nv, p} : nullptr;
-        },
-        [](void *p, void *texture, int fps, uint32_t rate, bool key, void *context, WriteH264 write) {
-            auto *sender = static_cast<Sender *>(p);
-            return sender && sender->api.encodeTexture &&
-                   sender->api.encodeTexture(sender->encoder, texture, fps, rate, key, context, write);
         }};
     return api;
 }

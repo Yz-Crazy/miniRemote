@@ -7,6 +7,10 @@
 #include "windows/media/D3D11DesktopPool.h"
 #include "windows/media/DxvaProbe.h"
 #include "windows/media/DxvaVideo.h"
+#ifdef MINIREMOTE_HAS_AMF
+#include "windows/media/AmdVideo.h"
+#include "windows/media/WindowsH264.h"
+#endif
 #ifdef MINIREMOTE_SOFTWARE_H264
 #include "windows/media/SoftwareVideo.h"
 #endif
@@ -238,18 +242,97 @@ bool saveKey(void *context, const uint8_t *data, size_t size, bool key)
 }
 
 #ifdef _WIN32
-#ifdef MINIREMOTE_HAS_VPL
-bool checkIntelEncoder(const remote::VideoAdapter &item, void *decoder)
+#ifdef MINIREMOTE_HAS_AMF
+int amfChecks()
+{
+    using namespace remote;
+    using Handle = std::unique_ptr<void, void (*)(void *)>;
+    const auto idr = test::redIdr320x180();
+    const auto valid = [](const QByteArray &bytes, bool key) {
+        return validAmfPacket(reinterpret_cast<const uint8_t *>(bytes.constData()), bytes.size(), key);
+    };
+    auto wrongLevel = idr;
+    wrongLevel.replace(QByteArray::fromHex("6764002a"), QByteArray::fromHex("67640033"));
+    auto noPps = idr;
+    noPps.replace(QByteArray::fromHex("00000168"), QByteArray::fromHex("00000106"));
+    if (!valid(idr, true) || !valid(deltaFrame(), false) || valid(wrongLevel, true) ||
+        valid(noPps, true) || valid(idr, false) || valid(deltaFrame(), true) || valid(idr.left(13), true) ||
+        validAmfPacket(nullptr, 10, false) || validAmfPacket(RedIdr320x180, MaxH264FrameBytes + 1, true))
+        return 1;
+    qInfo("PASS AMF High 4.2 packet checks");
+    const auto adapters = videoAdapters();
+    const auto &amd = amdVideo();
+    for (const auto &item : adapters) {
+        if (item.desc.VendorId == 0x1002)
+            continue;
+        Handle encoder(openAmdEncoder(item, 1280, 720, 30, 3'000'000), amd.closeEncoder);
+        Handle decoder(openAmdDecoder(item), amd.closeDecoder);
+        if (encoder || decoder)
+            return 1;
+    }
+
+    // Exercise a missing driver with a synthetic vendor ID, retaining real
+    // D3D devices for DXVA and a second, unmodified encoder candidate.
+    wchar_t system[MAX_PATH]{};
+    const auto length = GetSystemDirectoryW(system, MAX_PATH);
+    if (!length || length >= MAX_PATH)
+        return 1;
+    const auto dll = QString::fromWCharArray(system) + QStringLiteral("/amfrt64.dll");
+    if (GetFileAttributesW(reinterpret_cast<LPCWSTR>(dll.utf16())) != INVALID_FILE_ATTRIBUTES)
+        return 0;
+    const auto &receiver = windowsH264Receiver();
+    const auto &sender = windowsH264Sender();
+    for (auto item : adapters) {
+        Handle dxva(openDxvaDecoder(item, true), dxvaVideo().closeDecoder);
+        if (!dxva)
+            continue;
+        dxva.reset();
+        item.desc.VendorId = 0x1002;
+        const std::array single{item};
+        Handle decoder(openWindowsDecoder(single), receiver.closeDecoder);
+        RemoteSurface surface{};
+        if (!decoder || !receiver.decode(decoder.get(), reinterpret_cast<const uint8_t *>(idr.constData()),
+                                         idr.size(), &surface) || !surface.handle)
+            return 1;
+        Handle lease(surface.handle, surface.release);
+        QSize expected(320, 180);
+        if (!surface.read(surface.handle, &expected, checkRed) || !checkD3D11(surface, &item.desc.AdapterLuid))
+            return 1;
+        qInfo() << "PASS missing AMF -> same adapter DXVA" << item.dxgiIndex;
+        Handle exhausted(openWindowsEncoder(single, 1280, 720, 30, 3'000'000), sender.closeEncoder);
+        if (exhausted)
+            return 1;
+        for (const auto &other : adapters) {
+            if (sameAdapter(item.desc.AdapterLuid, other.desc.AdapterLuid))
+                continue;
+            Handle available(openWindowsEncoder(std::array{other}, 1280, 720, 30, 3'000'000), sender.closeEncoder);
+            if (!available)
+                continue;
+            available.reset();
+            Handle encoder(openWindowsEncoder(std::array{item, other}, 1280, 720, 30, 3'000'000), sender.closeEncoder);
+            if (!encoder)
+                return 1;
+            qInfo() << "PASS missing AMF -> next encoder" << other.dxgiIndex;
+        }
+    }
+    return 0;
+}
+#endif
+
+using OpenEncoder = void *(*)(const remote::VideoAdapter &, int, int, int, uint32_t);
+using OpenDecoder = void *(*)(const remote::VideoAdapter &);
+
+bool checkVendorEncoder(const remote::VideoAdapter &item, const RemoteH264 &api, OpenEncoder openEncoder,
+                        const char *name, void *decoder)
 {
     using Handle = std::unique_ptr<void, void (*)(void *)>;
-    const auto &api = remote::intelVideo();
     const auto &dxva = remote::dxvaVideo();
     Handle other(remote::openDxvaDecoder(item), dxva.closeDecoder);
     for (const auto &quality : {remote::VideoQualities[0], remote::VideoQualities[2]}) {
         const auto [w, h] = quality.limit;
-        Handle encoder(remote::openIntelEncoder(item, w, h, 30, 1'500'000), api.closeEncoder);
+        Handle encoder(openEncoder(item, w, h, 30, 1'500'000), api.closeEncoder);
         if (!encoder) {
-            qWarning() << "QSV open failed" << w << h;
+            qWarning() << name << "open failed" << w << h;
             return false;
         }
         struct Frame { QSize size; QByteArray bytes; bool key; } job{{w, h}, {}, false};
@@ -276,7 +359,7 @@ bool checkIntelEncoder(const remote::VideoAdapter &item, void *decoder)
                 (job.key && !job.bytes.contains(QByteArray::fromHex("0000012764002a")) &&
                  !job.bytes.contains(QByteArray::fromHex("0000014764002a")) &&
                  !job.bytes.contains(QByteArray::fromHex("0000016764002a")))) {
-                qWarning() << "QSV frame failed" << i;
+                qWarning() << name << "frame failed" << i;
                 return false;
             }
             const auto verify = [&](const RemoteH264 &backend, void *handle) {
@@ -288,15 +371,14 @@ bool checkIntelEncoder(const remote::VideoAdapter &item, void *decoder)
                 return output.read(output.handle, &job.size, checkRed) && checkD3D11(output, &item.desc.AdapterLuid);
             };
             if (!verify(api, decoder) || (other && !verify(dxva, other.get()))) {
-                qWarning() << "QSV decode failed" << i;
+                qWarning() << name << "decode failed" << i;
                 return false;
             }
         }
-        qInfo() << "PASS QSV -> oneVPL" << job.size << quality.fps << "also DXVA" << bool(other);
+        qInfo() << "PASS" << name << job.size << quality.fps << "also DXVA" << bool(other);
     }
     return true;
 }
-#endif
 
 #ifdef MINIREMOTE_SOFTWARE_H264
 int softwareLoopback()
@@ -379,14 +461,10 @@ int softwareLoopback()
 }
 #endif
 
-int decodeAdapters(bool intel)
+int decodeAdapters(UINT vendor, const char *name, const RemoteH264 &api, OpenDecoder openDecoder,
+                   OpenEncoder openEncoder = nullptr)
 {
     using Handle = std::unique_ptr<void, void (*)(void *)>;
-    const auto &api =
-#ifdef MINIREMOTE_HAS_VPL
-        intel ? remote::intelVideo() :
-#endif
-        remote::dxvaVideo();
     const auto &nv = remote::hardwareVideo();
     std::vector<std::pair<QSize, QByteArray>> encoded;
     if (remote::supportsHardwareVideo(true)) {
@@ -407,23 +485,19 @@ int decodeAdapters(bool intel)
     }
     int tested = 0, failures = 0;
     for (const auto &item : remote::videoAdapters()) {
-        if (intel && item.desc.VendorId != 0x8086)
+        if (vendor && item.desc.VendorId != vendor)
             continue;
-        qInfo() << (intel ? "oneVPL" : "DXVA") << item.dxgiIndex << QString::fromWCharArray(item.desc.Description);
-        Handle decoder(
-#ifdef MINIREMOTE_HAS_VPL
-            intel ? remote::openIntelDecoder(item) :
-#endif
-            remote::openDxvaDecoder(item), api.closeDecoder);
+        qInfo() << name << item.dxgiIndex << QString::fromWCharArray(item.desc.Description);
+        Handle decoder(openDecoder(item), api.closeDecoder);
         if (!decoder) {
             qInfo() << "No H.264 decoder opened";
+            if (vendor == 0x1002)
+                ++failures;
             continue;
         }
         ++tested;
-#ifdef MINIREMOTE_HAS_VPL
-        if (intel && !checkIntelEncoder(item, decoder.get()))
+        if (openEncoder && !checkVendorEncoder(item, api, openEncoder, name, decoder.get()))
             ++failures;
-#endif
         const auto check = [&](const QByteArray &bytes, QSize expected) {
             RemoteSurface frame{};
             if (!api.decode(decoder.get(), reinterpret_cast<const uint8_t *>(bytes.constData()),
@@ -495,10 +569,19 @@ int main(int argc, char **argv)
     }
 #endif
     if (argc == 2 && std::strcmp(argv[1], "--decode-dxva") == 0)
-        return decodeAdapters(false);
+        return decodeAdapters(0, "DXVA", remote::dxvaVideo(),
+                              [](const remote::VideoAdapter &item) { return remote::openDxvaDecoder(item); });
 #ifdef MINIREMOTE_HAS_VPL
     if (argc == 2 && std::strcmp(argv[1], "--intel") == 0)
-        return decodeAdapters(true);
+        return decodeAdapters(0x8086, "QSV -> oneVPL", remote::intelVideo(), remote::openIntelDecoder,
+                              remote::openIntelEncoder);
+#endif
+#ifdef MINIREMOTE_HAS_AMF
+    if (argc == 2 && std::strcmp(argv[1], "--amf") == 0)
+        return decodeAdapters(0x1002, "AMF -> AMF", remote::amdVideo(), remote::openAmdDecoder,
+                              remote::openAmdEncoder);
+    if (argc == 2 && std::strcmp(argv[1], "--amf-checks") == 0)
+        return amfChecks();
 #endif
     if (argc == 2 && std::strcmp(argv[1], "--probe-dxva") == 0)
         return probeVideoAdapters();
@@ -512,6 +595,9 @@ int main(int argc, char **argv)
 #endif
 #ifdef MINIREMOTE_SOFTWARE_H264
         qInfo("Use --software for OpenH264 and FFmpeg loopback.");
+#endif
+#ifdef MINIREMOTE_HAS_AMF
+        qInfo("Use --amf for AMD hardware loopback or --amf-checks for packet and fallback checks.");
 #endif
         qInfo("Use --probe-dxva to check H.265/H.264 decoder creation on each Windows adapter.");
         qInfo("Use --decode-dxva to test H.264 decoding, resizing and texture leases on each adapter.");

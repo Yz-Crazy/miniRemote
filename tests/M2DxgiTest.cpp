@@ -3,6 +3,9 @@
 #include "media/PreviewSource.h"
 #include "media/HardwareVideo.h"
 #include "windows/media/DxvaVideo.h"
+#ifdef MINIREMOTE_HAS_AMF
+#include "windows/media/AmdVideo.h"
+#endif
 #ifdef MINIREMOTE_SOFTWARE_H264
 #include "windows/media/SoftwareVideo.h"
 #endif
@@ -353,6 +356,9 @@ private slots:
         QTest::addColumn<QString>("backend");
         QTest::newRow("nvdec") << QStringLiteral("NVDEC");
         QTest::newRow("dxva") << QStringLiteral("DXVA");
+#ifdef MINIREMOTE_HAS_AMF
+        QTest::newRow("amf") << QStringLiteral("AMF");
+#endif
 #ifdef MINIREMOTE_HAS_VPL
         QTest::newRow("onevpl") << QStringLiteral("oneVPL");
 #endif
@@ -366,6 +372,9 @@ private slots:
         const auto &api =
 #ifdef MINIREMOTE_HAS_VPL
             backend == "oneVPL" ? intelVideo() :
+#endif
+#ifdef MINIREMOTE_HAS_AMF
+            backend == "AMF" ? amdVideo() :
 #endif
             backend == "DXVA" ? dxvaVideo() : hardwareVideo();
         std::unique_ptr<void, void (*)(void *)> decoder(api.openDecoder(), api.closeDecoder);

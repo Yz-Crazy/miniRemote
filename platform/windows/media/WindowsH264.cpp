@@ -1,0 +1,120 @@
+#include "WindowsH264.h"
+#include "DxvaVideo.h"
+#include "media/HardwareVideo.h"
+#ifdef MINIREMOTE_HAS_AMF
+#include "AmdVideo.h"
+#endif
+#ifdef MINIREMOTE_HAS_VPL
+#include "IntelVideo.h"
+#endif
+
+namespace remote {
+namespace {
+
+struct Sender {
+    const RemoteH264 &api;
+    void *encoder;
+    ~Sender() { api.closeEncoder(encoder); }
+};
+
+struct Receiver {
+    const RemoteH264 &api;
+    void *decoder;
+    ~Receiver() { api.closeDecoder(decoder); }
+};
+
+} // namespace
+
+void *openNvenc(const VideoAdapter &, int, int, int, uint32_t);
+
+void *openWindowsEncoder(std::span<const VideoAdapter> adapters, int w, int h, int fps, uint32_t rate)
+{
+    for (const auto &adapter : adapters) {
+#ifdef MINIREMOTE_HAS_AMF
+        if (adapter.desc.VendorId == 0x1002) {
+            if (auto *p = openAmdEncoder(adapter, w, h, fps, rate))
+                return new Sender{amdVideo(), p};
+        }
+#endif
+#ifdef MINIREMOTE_HAS_VPL
+        if (adapter.desc.VendorId == 0x8086) {
+            if (auto *p = openIntelEncoder(adapter, w, h, fps, rate))
+                return new Sender{intelVideo(), p};
+        }
+#endif
+        if (adapter.desc.VendorId == 0x10de) {
+            if (auto *p = openNvenc(adapter, w, h, fps, rate))
+                return new Sender{hardwareVideo(), p};
+        }
+    }
+    return nullptr;
+}
+
+const RemoteH264 &windowsH264Sender()
+{
+    static const RemoteH264 api{
+        [](int w, int h, int fps, uint32_t rate) -> void * {
+            return openWindowsEncoder(videoAdapters(), w, h, fps, rate);
+        },
+        [](void *p) { delete static_cast<Sender *>(p); },
+        [](void *p, int fps, uint32_t rate, bool key, void *context, FillNv12 fill, WriteH264 write) {
+            auto *sender = static_cast<Sender *>(p);
+            return sender && sender->api.encode(sender->encoder, fps, rate, key, context, fill, write);
+        },
+        nullptr, nullptr, nullptr,
+        [](void *texture, int w, int h, int fps, uint32_t rate) -> void * {
+            const auto &nv = hardwareVideo();
+            auto *p = nv.openTextureEncoder(texture, w, h, fps, rate);
+            return p ? new Sender{nv, p} : nullptr;
+        },
+        [](void *p, void *texture, int fps, uint32_t rate, bool key, void *context, WriteH264 write) {
+            auto *sender = static_cast<Sender *>(p);
+            return sender && sender->api.encodeTexture &&
+                   sender->api.encodeTexture(sender->encoder, texture, fps, rate, key, context, write);
+        }};
+    return api;
+}
+
+void *openNvdec(const VideoAdapter &adapter);
+
+void *openWindowsDecoder(std::span<const VideoAdapter> adapters)
+{
+    for (const auto &adapter : adapters) {
+        if (adapter.desc.VendorId == 0x10de) {
+            if (auto *decoder = openNvdec(adapter))
+                return new Receiver{hardwareVideo(), decoder};
+        }
+#ifdef MINIREMOTE_HAS_VPL
+        if (adapter.desc.VendorId == 0x8086) {
+            if (auto *decoder = openIntelDecoder(adapter))
+                return new Receiver{intelVideo(), decoder};
+        }
+#endif
+#ifdef MINIREMOTE_HAS_AMF
+        if (adapter.desc.VendorId == 0x1002) {
+            if (auto *decoder = openAmdDecoder(adapter))
+                return new Receiver{amdVideo(), decoder};
+        }
+#endif
+        if (auto *decoder = openDxvaDecoder(adapter, true))
+            return new Receiver{dxvaVideo(), decoder};
+    }
+    return nullptr;
+}
+
+const RemoteH264 &windowsH264Receiver()
+{
+    static const RemoteH264 api{
+        nullptr, nullptr, nullptr,
+        []() -> void * {
+            return openWindowsDecoder(videoAdapters());
+        },
+        [](void *p) { delete static_cast<Receiver *>(p); },
+        [](void *p, const uint8_t *data, size_t size, RemoteSurface *out) {
+            const auto *receiver = static_cast<Receiver *>(p);
+            return receiver && receiver->api.decode(receiver->decoder, data, size, out);
+        }};
+    return api;
+}
+
+} // namespace remote

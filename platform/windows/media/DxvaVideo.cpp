@@ -1,9 +1,6 @@
 #include "DxvaVideo.h"
 #include "D3D11DecodedFrames.h"
 #include "DxvaProbe.h"
-#ifdef MINIREMOTE_HAS_VPL
-#include "IntelVideo.h"
-#endif
 #include "media/H264ProbeFrame.h"
 #include "media/HardwareVideo.h"
 
@@ -192,19 +189,12 @@ public:
     }
 };
 
-struct Receiver {
-    const RemoteH264 &api;
-    void *decoder;
-
-    ~Receiver() { api.closeDecoder(decoder); }
-};
-
 } // namespace
 
-void *openDxvaDecoder(const VideoAdapter &adapter)
+void *openDxvaDecoder(const VideoAdapter &adapter, bool verify)
 {
     auto decoder = std::make_unique<Decoder>();
-    return decoder->open(adapter) ? decoder.release() : nullptr;
+    return decoder->open(adapter) && (!verify || decoder->verify()) ? decoder.release() : nullptr;
 }
 
 const RemoteH264 &dxvaVideo()
@@ -220,38 +210,6 @@ const RemoteH264 &dxvaVideo()
         [](void *p) { delete static_cast<Decoder *>(p); },
         [](void *p, const uint8_t *data, size_t size, RemoteSurface *out) {
             return p && static_cast<Decoder *>(p)->decode(data, size, out);
-        }};
-    return api;
-}
-
-void *openNvdec(const VideoAdapter &adapter);
-
-const RemoteH264 &windowsH264Receiver()
-{
-    static const RemoteH264 api{
-        nullptr, nullptr, nullptr,
-        []() -> void * {
-            for (const auto &adapter : videoAdapters()) {
-                if (adapter.desc.VendorId == 0x10de) {
-                    if (auto *decoder = openNvdec(adapter))
-                        return new Receiver{hardwareVideo(), decoder};
-                }
-#ifdef MINIREMOTE_HAS_VPL
-                if (adapter.desc.VendorId == 0x8086) {
-                    if (auto *decoder = openIntelDecoder(adapter))
-                        return new Receiver{intelVideo(), decoder};
-                }
-#endif
-                auto decoder = std::make_unique<Decoder>();
-                if (decoder->open(adapter) && decoder->verify())
-                    return new Receiver{dxvaVideo(), decoder.release()};
-            }
-            return nullptr;
-        },
-        [](void *p) { delete static_cast<Receiver *>(p); },
-        [](void *p, const uint8_t *data, size_t size, RemoteSurface *out) {
-            const auto *receiver = static_cast<Receiver *>(p);
-            return receiver && receiver->api.decode(receiver->decoder, data, size, out);
         }};
     return api;
 }

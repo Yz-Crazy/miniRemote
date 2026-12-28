@@ -56,7 +56,7 @@ class D3D11DecodedFrames {
     ComPtr<ID3D11VideoProcessor> processor_;
     std::array<Lease, 5> pool_;
     UINT width_ = 0, height_ = 0, frame_ = 0;
-    bool intel_ = false;
+    const GUID *marker_ = nullptr;
 
     bool prepareProcessor()
     {
@@ -104,15 +104,16 @@ class D3D11DecodedFrames {
         if (FAILED(device_->CreateTexture2D(&desc, nullptr, &slot->rgba)) ||
             FAILED(video_->CreateVideoProcessorOutputView(slot->rgba.Get(), formats_.Get(), &output, &slot->output)))
             return {};
-        if (intel_ && FAILED(slot->rgba->SetPrivateData(OneVplTextureId, sizeof(intel_), &intel_)))
+        const bool marked = true;
+        if (marker_ && FAILED(slot->rgba->SetPrivateData(*marker_, sizeof(marked), &marked)))
             return {};
         return slot;
     }
 
 public:
-    bool open(ID3D11Device *device, bool intel = false)
+    bool open(ID3D11Device *device, const GUID *marker = nullptr)
     {
-        intel_ = intel;
+        marker_ = marker;
         device_ = device;
         device_->GetImmediateContext(&immediate_);
         return SUCCEEDED(device_.As(&video_)) && SUCCEEDED(immediate_.As(&context_));

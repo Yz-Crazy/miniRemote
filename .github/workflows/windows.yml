@@ -114,6 +114,16 @@ jobs:
           sparse-checkout: include/ffnvcodec
           persist-credentials: false
 
+      - name: Check out AMD AMF interface headers
+        if: matrix.variant == 'full'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: GPUOpen-LibrariesAndSDKs/AMF
+          ref: 16f7d73e0b45c473e903e46981ed0b91efc4c091 # v1.4.36
+          path: out/amf
+          sparse-checkout: amf/public/include
+          persist-credentials: false
+
       - name: Check out Intel oneVPL interface headers
         if: matrix.variant == 'full'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -139,6 +149,7 @@ jobs:
           if ('${{ matrix.variant }}' -eq 'full') {
             Get-Item out/rtc/remote-m0-h264-peer-probe.exe
             $options += "-DMINIREMOTE_M0_RTC_DIR=$env:GITHUB_WORKSPACE\out\rtc"
+            $options += "-DMINIREMOTE_AMF_HEADERS=$env:GITHUB_WORKSPACE\out\amf\amf\public\include"
             $options += "-DMINIREMOTE_VPL_HEADERS=$env:GITHUB_WORKSPACE\out\libvpl\api"
             $options += "-DMINIREMOTE_NV_HEADERS=$env:GITHUB_WORKSPACE\out\nv-codec-headers\include"
             $options += "-DMINIREMOTE_NV81_HEADERS=$env:GITHUB_WORKSPACE\out\nv-codec-headers-81\include"

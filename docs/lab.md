@@ -62,6 +62,16 @@ ctest --test-dir $b -R '^(m1-core|m1-software-h264|m2-dxgi-preview(-scale-150)?)
 
 本轮本机合成源记录见 `artifacts/667f2f2-local/soft-001/`。
 
+### Windows AMD AMF H.264 编解码
+
+在 Windows x64 `full` 构建中指定 `-DMINIREMOTE_AMF_HEADERS=<AMF>/amf/public/include`，版本见 `third_party/versions.lock`。只使用头文件，不随包复制驱动 DLL。发布前核对 AMF 的 MIT 声明及标准相关许可说明。
+
+1. 运行 `m1-h264-tests.exe --amf-checks`，检查 High 4.2 参数集、IDR/P 帧及非法输出拒绝。系统缺少 `amfrt64.dll` 时，测试夹具更改适配器副本的厂商 ID。核对每个可用 DXVA 设备的 `PASS missing AMF -> same adapter DXVA`、实际颜色和 LUID。有其他硬编时还需看到 `PASS missing AMF -> next encoder`。缺对应条件的分项记 `NOT_RUN`。
+2. 在具备 H.264 硬编硬解的 AMD 设备上运行 `m1-h264-tests.exe --amf`。每卡应有两条 `PASS AMF -> AMF`，覆盖 720p30、1080p60、首个 IDR、P 帧、请求 IDR、调速、尺寸切换、颜色与纹理租约。有本卡 DXVA 时检查 `also DXVA true`，有 NVENC 时另测 NVENC → AMF。无 AMD 适配器返回 77，存在 AMD 但无法完成该硬件用例返回 1。仅单方向可用的设备另用正常入口按方向验证。
+3. 按原生窗口步骤运行默认和 150% 缩放，检查 `dxgiPreview(amf)`、`nativeSessionWindow(high42)`、设备和解码器标识。AMD 主屏使用 High 4.2 时核对被控端的 GPU 编码引擎、主控端的 AMF 或 DXVA 标识和画面。High 5.1 仍走 NVIDIA。双机吞吐、弱网切档、首帧与稳定性按 A2、A3、A7、A9 单独验收。
+
+本机记录见 `artifacts/fa36c56-local/amf-001/`。缺驱动回退使用模拟厂商 ID 和实际 Intel、NVIDIA 设备。AMD 真机验收为 `NOT_RUN`。
+
 ### Windows Intel H.264 编解码
 
 在 Windows x64 `full` 配置中增加 `-DMINIREMOTE_VPL_HEADERS=<libvpl>/api`。使用 `third_party/versions.lock` 固定的 Intel libvpl 头文件。系统目录需有驱动提供的 `libvpl.dll` 和可用的 Intel 硬件运行时。测试保留原 DXGI 索引，名称相同的适配器按 LUID 区分。
@@ -295,7 +305,7 @@ Select-String -Path .\capture-cpu.log,.\capture-auto.log -Pattern "capture_path=
 
 请求签名绑定解码能力，授权签名绑定双方能力和选定的媒体配置，SDP 签名沿用同一配置及当前会话和尝试。允许 VP8 的客户端与未声明版本的旧端通信时沿用原 VP8 配置与签名。协商不一致或无交集时结束会话，不能启动采集。重连重新检测。JPEG 不参与协商。
 
-Windows `full` 使用已锁定的 `MINIREMOTE_NV_HEADERS` 编译，运行时从系统目录加载驱动。D3D11 纹理编码使用主屏所在设备。发送端试建 1080p60 NVENC，缺少 NVENC 时在启用了 oneVPL 的构建中试编 QSV。接收端检查 NVDEC H.264 8 位 4:2:0 能力及解析器，缺少 NVDEC 时检查 oneVPL 或 DXVA。Mac 接收端试建强制硬解的 VideoToolbox 会话。探测不等于实际吞吐。硬编不使用 B 帧，按 RTC 分配调整码率，关键帧带 SPS/PPS。奇数尺寸裁掉最右一列或最下一行。会话内保持已签名的编解码格式。纹理编码失败后改用 CPU 回读并以关键帧恢复硬编，CPU 路径编码也失败或连续三次关键帧解码失败时关闭会话。
+Windows `full` 使用已锁定的 `MINIREMOTE_NV_HEADERS` 编译，运行时从系统目录加载驱动。D3D11 纹理编码使用主屏所在设备。发送端试建 1080p60 NVENC，缺少 NVENC 时按适配器顺序尝试已启用的 AMF 或 QSV。接收端检查 NVDEC H.264 8 位 4:2:0 能力及解析器，缺少 NVDEC 时检查 AMF、oneVPL 或 DXVA。Mac 接收端试建强制硬解的 VideoToolbox 会话。探测不等于实际吞吐。硬编不使用 B 帧，按 RTC 分配调整码率，关键帧带 SPS/PPS。奇数尺寸裁掉最右一列或最下一行。会话内保持已签名的编解码格式。纹理编码失败后改用 CPU 回读并以关键帧恢复硬编，CPU 路径编码也失败或连续三次关键帧解码失败时关闭会话。
 
 1. 重新构建原生库（含 `remoteVideoCreateV6`、`remoteVideoSendTexture`、`remoteVideoTakeFrame`、`remoteVideoSetWakeup`、`remoteVideoCanSubmit` 和 `remoteVideoStatsV3`），运行 `m1-video` 和 `pairing`，核对双端能力匹配、回退、无交集、签名绑定、旧版请求及重连清理。原生构建的 `nativeH264BridgeLoopback` 用固定 IDR 和编解码替身检查真实 PeerConnection、发送端可提交状态、错误 profile 拒绝、纹理引用释放、纹理失败后恢复 CPU 输入、奇数裁边、NV12 转换和编码失败上报，不能代替硬件验收。
 2. 源码构建可运行 `ctest --preset windows-release -R m1-h264-hardware -V`（Mac 换成 `macos-rtc`）。检查红色 IDR/P 帧和 320×180 → 640×360 → 320×180 切换。无硬解时跳过，记 `NOT_RUN`；仅在同时可用 NVENC 时额外检查编解码回环和码率切换。Windows `full` 包的 `bin` 目录包含该硬件测试程序。
