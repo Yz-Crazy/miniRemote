@@ -187,7 +187,8 @@ private slots:
         QFETCH(QString, scenario);
         const bool legacy = scenario.startsWith("legacy");
         const bool avc = scenario == "avc";
-        const auto codecs = VideoCodec::H265Main41 | VideoCodec::H265Main51 | VideoCodec::H264High51;
+        const auto codecs = VideoCodec::H265Main41 | VideoCodec::H265Main51 | VideoCodec::H265Main61 |
+                            VideoCodec::H264High51 | VideoCodec::H264High52;
         QScopedValueRollback<VideoCodecs> encoders(TestPeer::encoders, codecs);
         QScopedValueRollback<VideoCodecs> decoders(TestPeer::decoders, codecs);
         QScopedValueRollback<int> failures(TestPeer::encoderFailures, 0);

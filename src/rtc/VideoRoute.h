@@ -93,17 +93,26 @@ inline VideoCodec selectNativeCodec(const VideoOffer &encoders, const VideoOffer
         return VideoCodec::None;
     if (encoders.hevc >= 0 && decoders.hevc >= 0 &&
         (encoders.avc < 0 || decoders.avc < 0 ||
-         adapterPriority(encoders.hevc, decoders.hevc, true) < adapterPriority(encoders.avc, decoders.avc, false)))
-        return (encoders.hevcTiers & decoders.hevcTiers) ? VideoCodec::H265Main51 : VideoCodec::H265Main41;
-    return selectVideoCodec(encoders.codecs(), decoders.codecs());
+         adapterPriority(encoders.hevc, decoders.hevc, true) < adapterPriority(encoders.avc, decoders.avc, false))) {
+        const int tiers = encoders.hevcTiers & decoders.hevcTiers;
+        if (tiers & (1 << Uhd144Tier))
+            return VideoCodec::H265Main61;
+        if (tiers & ((1 << Uhd90Tier) | (1 << Uhd120Tier)))
+            return VideoCodec::H265Main52;
+        return tiers ? VideoCodec::H265Main51 : VideoCodec::H265Main41;
+    }
+    const auto selected = selectVideoCodec(encoders.codecs(), decoders.codecs());
+    if (selected == VideoCodec::H264High51 && (encoders.avcTiers & decoders.avcTiers & (1 << Hd144Tier)))
+        return VideoCodec::H264High52;
+    return selected;
 }
 
 inline int commonExtraTiers(VideoCodec codec, const VideoOffer &local, const VideoOffer &remote)
 {
-    if (codec == VideoCodec::H265Main51)
+    if (isHevc(codec) && codec != VideoCodec::H265Main41)
         return local.hevcTiers & remote.hevcTiers;
     const int avc = local.avcTiers & remote.avcTiers;
-    if (codec == VideoCodec::H264High51)
+    if (highRateAvc(codec))
         return avc | (1 << GameTier);
     return codec == VideoCodec::H264Hardware ? avc & (1 << Saver60Tier) : 0;
 }

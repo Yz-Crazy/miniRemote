@@ -57,6 +57,11 @@ MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateRoutedV1(bool sending, uint32
 // Same route ABI, explicitly opt into HEVC Main 5.1 on both peers.
 MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateHevc51V1(bool sending, uint32_t localIp, uint32_t peerIp,
                                                            bool audio, bool input, const RemoteVideoRoute *route);
+// Optional Windows route for 90/144 fps and higher negotiated SDP levels.
+// levelIdc is AVC 51/52 or HEVC 153/156/183. Route ABI remains unchanged.
+MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateHighRateV1(bool sending, uint32_t localIp, uint32_t peerIp,
+                                                            bool audio, bool input, const RemoteVideoRoute *route,
+                                                            int levelIdc);
 MINIREMOTE_VIDEO_API bool remoteVideoCodecFailed(const RemoteVideo *video);
 MINIREMOTE_VIDEO_API bool remoteInputSend(RemoteVideo *video, const RemoteInputPacket *packet);
 MINIREMOTE_VIDEO_API bool remoteInputRead(RemoteVideo *video, RemoteInputPacket *packet);

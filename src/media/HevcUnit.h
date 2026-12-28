@@ -5,15 +5,18 @@
 
 namespace remote {
 
-inline constexpr bool needsHevc51(int width, int height, int fps)
+// Match the bridge's SDR tiers even if the source is smaller than the preset.
+inline constexpr int hevcLevelIdc(int width, int height, int fps)
 {
-    return width > 1920 || height > 1080 || fps > 60;
+    if ((width > 2560 || height > 1440) && fps > 60)
+        return fps > 120 ? 183 : 156;
+    return width > 1920 || height > 1080 || fps > 60 ? 153 : 123;
 }
 
 inline constexpr bool validHevcRate(int width, int height, int fps, uint32_t bitrate)
 {
-    const bool uhd = width > 2560 || height > 1440;
-    return fps >= 1 && fps <= (uhd ? 60 : 120) && bitrate &&
+    return width > 0 && width <= 3840 && height > 0 && height <= 2160 &&
+           fps >= 1 && fps <= 144 && bitrate &&
            bitrate <= (fps > 60 ? 30'000'000u : 40'000'000u);
 }
 
@@ -46,9 +49,9 @@ inline bool validHevcUnit(const uint8_t *data, size_t size, bool key, int level 
                 zeros = data[j] ? 0 : zeros + 1;
                 header[count++] = data[j];
             }
-            // Main profile, Main tier, level 4.1 or 5.1. No temporal sublayers.
-            if (count != sizeof(header) || (header[0] & 14) || header[1] != 1 || (level != 123 && level != 153) ||
-                header[12] != level)
+            // Main profile, Main tier, negotiated level. No temporal sublayers.
+            if (count != sizeof(header) || (header[0] & 14) || header[1] != 1 || (level != 123 && level != 153 &&
+                level != 156 && level != 183) || header[12] != level)
                 return false;
             sps = true;
         } else if (type == 34) {

@@ -31,6 +31,12 @@ QJsonObject machine()
 
 QString format(VideoCodec codec)
 {
+    if (codec == VideoCodec::H265Main61)
+        return "H.265 Main 6.1";
+    if (codec == VideoCodec::H265Main52)
+        return "H.265 Main 5.2";
+    if (codec == VideoCodec::H264High52)
+        return "H.264 High 5.2";
     if (codec == VideoCodec::H265Main51)
         return "H.265 Main 5.1";
     if (codec == VideoCodec::H265Main41)
@@ -150,7 +156,8 @@ void PerformanceTest::receive(const QJsonObject &data, bool ready)
             clean.insert(key, value);
     }
     const auto codec = row.value("codec").toString();
-    if (QStringList{"H.265 Main 4.1", "H.265 Main 5.1", "H.264 High 5.1", "H.264", "VP8"}.contains(codec))
+    if (QStringList{"H.265 Main 4.1", "H.265 Main 5.1", "H.265 Main 5.2", "H.265 Main 6.1",
+                    "H.264 High 5.1", "H.264 High 5.2", "H.264", "VP8"}.contains(codec))
         clean.insert("codec", codec);
     const auto backend = row.value("backend").toString();
     if (QStringList{"NVENC", "QSV", "AMF", "OpenH264", "libvpx"}.contains(backend))

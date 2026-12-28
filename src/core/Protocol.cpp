@@ -14,8 +14,12 @@ QByteArray VideoProfile::name() const
     if (codec == VideoCodec::None || (keyboard && !input))
         return {};
     QByteArray result = codec == VideoCodec::Vp8Libvpx ? "rtc-vp8"
+                      : codec == VideoCodec::H265Main61 ? "rtc-h265-main61"
+                      : codec == VideoCodec::H265Main52 ? "rtc-h265-main52"
                       : codec == VideoCodec::H265Main51 ? "rtc-h265-main51"
                       : codec == VideoCodec::H265Main41 ? "rtc-h265-main41" : "rtc-h264";
+    if (codec == VideoCodec::H264High52)
+        result += "-high52";
     if (codec == VideoCodec::H264High51)
         result += "-high51";
     if (softwareEncoder(codec))

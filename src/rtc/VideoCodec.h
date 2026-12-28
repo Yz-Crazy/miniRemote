@@ -8,7 +8,8 @@ namespace remote {
 enum class VideoCodec {
     None = 0, Vp8Libvpx = 1, H264Hardware = 2, H264High51 = 4, H264Software = 8,
     // Mixed directions are selection results, never capability bits.
-    H264SoftwareEncode = 16, H264SoftwareDecode = 32, H265Main41 = 64, H265Main51 = 128
+    H264SoftwareEncode = 16, H264SoftwareDecode = 32, H265Main41 = 64, H265Main51 = 128,
+    H265Main52 = 256, H265Main61 = 512, H264High52 = 1024
 };
 Q_DECLARE_FLAGS(VideoCodecs, VideoCodec)
 Q_DECLARE_OPERATORS_FOR_FLAGS(VideoCodecs)
@@ -52,6 +53,12 @@ struct VideoOffer {
             result |= VideoCodec::H265Main41;
         if (hevcTiers)
             result |= VideoCodec::H265Main51;
+        if (hevcTiers & ((1 << Uhd90Tier) | (1 << Uhd120Tier)))
+            result |= VideoCodec::H265Main52;
+        if (hevcTiers & (1 << Uhd144Tier))
+            result |= VideoCodec::H265Main61;
+        if (game && (avcTiers & (1 << Hd144Tier)))
+            result |= VideoCodec::H264High52;
         if (software)
             result |= VideoCodec::H264Software;
         return result;
@@ -62,12 +69,18 @@ constexpr auto HardwareCodecs = VideoCodec::H264Hardware | VideoCodec::H264High5
 
 constexpr bool isHevc(VideoCodec codec)
 {
-    return codec == VideoCodec::H265Main41 || codec == VideoCodec::H265Main51;
+    return codec == VideoCodec::H265Main41 || codec == VideoCodec::H265Main51 ||
+           codec == VideoCodec::H265Main52 || codec == VideoCodec::H265Main61;
+}
+
+constexpr bool highRateAvc(VideoCodec codec)
+{
+    return codec == VideoCodec::H264High51 || codec == VideoCodec::H264High52;
 }
 
 constexpr bool isHardwareH264(VideoCodec codec)
 {
-    return codec == VideoCodec::H264Hardware || codec == VideoCodec::H264High51;
+    return codec == VideoCodec::H264Hardware || highRateAvc(codec);
 }
 
 constexpr bool softwareEncoder(VideoCodec codec)

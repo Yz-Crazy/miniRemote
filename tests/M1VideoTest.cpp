@@ -770,6 +770,24 @@ private slots:
             QSKIP("RTC DLL has no optional HEVC Main 5.1 route");
         bridgeLoopback<true>(true, true);
     }
+
+    void highRateBridge_data()
+    {
+        QTest::addColumn<int>("idc");
+        for (int level : {51, 52, 153, 156, 183})
+            QTest::newRow(qPrintable(QString::number(level))) << level;
+    }
+
+    void highRateBridge()
+    {
+        if (!QLibrary::resolve("miniremote_m0_rtc", "remoteVideoCreateHighRateV1"))
+            QSKIP("RTC DLL has no optional high-rate route");
+        QFETCH(int, idc);
+        if (idc >= 153)
+            bridgeLoopback<true>(true, true, idc);
+        else
+            bridgeLoopback<false>(true, false, idc);
+    }
 #endif
 
 private:
@@ -784,7 +802,7 @@ private:
     }
 
     template<bool Hevc>
-    void bridgeLoopback(bool game, bool extended = false)
+    void bridgeLoopback(bool game, bool extended = false, int idc = 0)
     {
         struct Probe {
             std::atomic_int encoded{0};
@@ -852,13 +870,22 @@ private:
         QVERIFY(create);
         RemoteVideoRoute route{};
         route.context = &probe;
-        route.hevc = true;
+        route.hevc = Hevc;
+        route.high51 = !Hevc && game;
         route.api = fixture;
         route.openEncoder = [](void *, int w, int h, int, uint32_t) -> void * {
             return w == 320 && h == 180 ? new Pixels{} : nullptr;
         };
         route.openDecoder = [](void *) -> void * { return new Pixels{}; };
+        const auto highRate = reinterpret_cast<decltype(&remoteVideoCreateHighRateV1)>(
+            QLibrary::resolve("miniremote_m0_rtc", "remoteVideoCreateHighRateV1"));
+        if (idc) {
+            QVERIFY(highRate);
+            QVERIFY(!highRate(true, loopback, loopback, false, false, &route, Hevc ? 52 : 183));
+        }
         const auto open = [&](bool sending) {
+            if (idc)
+                return highRate(sending, loopback, loopback, false, false, &route, idc);
             if (extended) {
                 const auto routed = reinterpret_cast<decltype(&remoteVideoCreateHevc51V1)>(
                     QLibrary::resolve("miniremote_m0_rtc", "remoteVideoCreateHevc51V1"));
@@ -884,7 +911,8 @@ private:
         QImage input(321, 181, QImage::Format_RGB32);
         input.fill(Qt::red);
         QImage output;
-        const QByteArray level = extended ? "level-id=153" : Hevc ? "level-id=123" : game ? "profile-level-id=640033" : "profile-level-id=64002a";
+        const QByteArray level = Hevc ? "level-id=" + QByteArray::number(idc ? idc : extended ? 153 : 123)
+                                       : "profile-level-id=6400" + QByteArray::number(idc ? idc : game ? 51 : 42, 16);
         const QByteArray wrongLevel = extended ? "level-id=123" : Hevc ? "level-id=120" : game ? "profile-level-id=64002a" : "profile-level-id=640033";
         bool configured = false;
         QElapsedTimer timer;
@@ -921,16 +949,19 @@ private:
                         QVERIFY(!remoteVideoSetQuality(host.get(), 60, 40'000'001));
                         for (const auto &q : VideoQualities) {
                             // The bridge setter receives only rate and cadence, never dimensions.
-                            const bool supported = q.fps == 30 || q.fps == 60 || q.fps == 120;
+                            const bool supported = idc || q.fps == 30 || q.fps == 60 || q.fps == 120;
                             QCOMPARE(remoteVideoSetQuality(host.get(), q.fps, q.maxBitrate), supported);
                         }
                     } else {
                         QVERIFY(!remoteVideoSetQuality(host.get(), 120, 16'000'001));
                         QVERIFY(!remoteVideoSetQuality(host.get(), 60, 8'000'001));
                     }
+                    QVERIFY(!remoteVideoSetQuality(host.get(), 145, 8'000'000));
+                    QCOMPARE(remoteVideoSetQuality(host.get(), 90, 8'000'000), idc != 0);
+                    QCOMPARE(remoteVideoSetQuality(host.get(), 144, 8'000'000), idc != 0);
                     QCOMPARE(remoteVideoSetQuality(host.get(), 120, 16'000'000), game);
                     auto invalid = texture;
-                    invalid.width = 3840;
+                    invalid.width = idc >= 156 ? 3842 : 3840;
                     invalid.height = 2160;
                     QVERIFY(!remoteVideoSendTexture(host.get(), &invalid));
                     configured = true;
@@ -954,6 +985,20 @@ private:
         QVERIFY(probe.encoded > 0);
         if (game) {
             QCOMPARE(probe.fps.load(), 120);
+            if (idc) {
+                for (int fps : {90, 144}) {
+                    QVERIFY(remoteVideoSetQuality(host.get(), fps, 8'000'000));
+                    timer.restart();
+                    while (probe.fps != fps && timer.elapsed() < 3000) {
+                        if (remoteVideoCanSubmit(host.get(), nullptr, nullptr)) {
+                            QVERIFY(remoteVideoSendTexture(host.get(), &texture));
+                            ++leases;
+                        }
+                        QTest::qWait(10);
+                    }
+                    QCOMPARE(probe.fps.load(), fps);
+                }
+            }
             QVERIFY(remoteVideoSetQuality(host.get(), 60, 8'000'000));
             timer.restart();
             while (probe.fps > 60 && timer.elapsed() < 3000) {

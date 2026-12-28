@@ -97,7 +97,7 @@ bool allowed(const webrtc::SessionDescriptionInterface &description, const webrt
             continue;
         const char *expected = !hardware ? "VP8" : hardware->hevc ? "H265" : "H264";
         if (codec.clockrate != 90000 || codec.name != expected ||
-            (hardware && !miniremote::matchesHardwareFormat(codec.params, hardware->high51, hardware->hevc, hardware->extended)))
+            (hardware && !miniremote::matchesHardwareFormat(codec.params, hardware->avcLevel, hardware->hevc, hardware->hevcLevel)))
             return false;
         hasVideo = true;
     }
@@ -283,9 +283,9 @@ struct RemoteVideo {
         dependencies.audio_decoder_factory = webrtc::CreateOpusAudioDecoderFactory();
         if (hardware) {
             dependencies.video_encoder_factory = std::make_unique<miniremote::H264EncoderFactory>(
-                sending ? hardware : nullptr, hardware->high51, hardware->hevc, hardware->extended);
+                sending ? hardware : nullptr, hardware->avcLevel, hardware->hevc, hardware->hevcLevel);
             dependencies.video_decoder_factory = std::make_unique<miniremote::H264DecoderFactory>(
-                sending ? nullptr : hardware, hardware->high51, hardware->hevc, hardware->extended);
+                sending ? nullptr : hardware, hardware->avcLevel, hardware->hevc, hardware->hevcLevel);
         } else {
             dependencies.video_encoder_factory = std::make_unique<EncoderFactory>();
             dependencies.video_decoder_factory = std::make_unique<DecoderFactory>();
@@ -469,7 +469,7 @@ bool remoteVideoSupportsVp8(bool sending)
 
 static RemoteVideo *createVideo(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
                                 const RemoteH264 *hardware, bool high51, bool hevc = false,
-                                const RemoteVideoRoute *route = nullptr, bool extended = false)
+                                const RemoteVideoRoute *route = nullptr, int hevcLevel = 123, int highRateLevel = 0)
 {
     auto video = std::make_unique<RemoteVideo>(sending, localIp, peerIp, audio, input);
     if (hardware) {
@@ -480,9 +480,10 @@ static RemoteVideo *createVideo(bool sending, uint32_t localIp, uint32_t peerIp,
         video->hardware->api = *hardware;
         if (route)
             video->hardware->route = *route;
-        video->hardware->high51 = high51;
+        video->hardware->avcLevel = high51 ? (highRateLevel == 52 ? 52 : 51) : 42;
         video->hardware->hevc = hevc;
-        video->hardware->extended = extended;
+        video->hardware->hevcLevel = hevcLevel;
+        video->hardware->highRate = highRateLevel != 0;
     }
 #ifdef WEBRTC_WIN
     if (video->winsock.error())
@@ -531,7 +532,20 @@ RemoteVideo *remoteVideoCreateHevc51V1(bool sending, uint32_t localIp, uint32_t 
     if (!route || !route->context || !route->hevc || route->high51 ||
         (sending ? !route->openEncoder : !route->openDecoder))
         return nullptr;
-    return createVideo(sending, localIp, peerIp, audio, input, &route->api, false, true, route, true);
+    return createVideo(sending, localIp, peerIp, audio, input, &route->api, false, true, route, 153);
+}
+
+RemoteVideo *remoteVideoCreateHighRateV1(bool sending, uint32_t localIp, uint32_t peerIp,
+                                         bool audio, bool input, const RemoteVideoRoute *route, int levelIdc)
+{
+    if (!route || !route->context || route->hevc == route->high51 ||
+        (sending ? !route->openEncoder : !route->openDecoder))
+        return nullptr;
+    if (route->hevc ? (levelIdc != 153 && levelIdc != 156 && levelIdc != 183)
+                    : (levelIdc != 51 && levelIdc != 52))
+        return nullptr;
+    return createVideo(sending, localIp, peerIp, audio, input, &route->api, route->high51, route->hevc,
+                       route, route->hevc ? levelIdc : 123, levelIdc);
 }
 
 bool remoteVideoCodecFailed(const RemoteVideo *video)
@@ -598,8 +612,9 @@ int remoteVideoPoll(RemoteVideo *video, const char **description)
 
 bool remoteVideoSetQuality(RemoteVideo *video, int fps, int maxBitrate)
 {
-    const bool extended = video->hardware && video->hardware->extended;
-    const bool game = fps == 120 && video->hardware && (extended || video->hardware->high51);
+    const bool extended = video->hardware && video->hardware->extended();
+    const bool game = video->hardware && (extended || video->hardware->avcLevel >= 51) &&
+                      (fps == 120 || (video->hardware->highRate && (fps == 90 || fps == 144)));
     if (!video->sending || !video->ready || (fps != 30 && fps != 60 && !game) ||
         maxBitrate <= 0 || maxBitrate > (extended ? (game ? 30'000'000 : fps == 30 ? 20'000'000 : 40'000'000) : game ? 16'000'000 : 8'000'000))
         return false;
@@ -665,7 +680,7 @@ bool remoteVideoSendTexture(RemoteVideo *video, const RemoteTexture *texture)
     if (!video || !video->sending || !video->ready || !video->hardware || !video->hardware->api.openTextureEncoder ||
         !video->hardware->api.encodeTexture || !texture || !texture->bgra || !texture->handle ||
         !texture->release || !texture->complete ||
-        (video->hardware->targetFps == 120 && (texture->width > 2560 || texture->height > 1440)) ||
+        !video->hardware->permitsRate(texture->width, texture->height, video->hardware->targetFps) ||
         !video->hardware->validSize(texture->width, texture->height))
         return false;
     video->source->tick(webrtc::make_ref_counted<miniremote::TextureBuffer>(*texture));
@@ -674,10 +689,10 @@ bool remoteVideoSendTexture(RemoteVideo *video, const RemoteTexture *texture)
 
 bool remoteVideoSend(RemoteVideo *video, const uint8_t *pixels, int width, int height, int stride)
 {
-    const bool extended = video->hardware && video->hardware->extended;
+    const bool extended = video->hardware && video->hardware->extended();
     if (!video->sending || !video->ready || !pixels || width <= 0 || width > (extended ? 3840 : 1920)
         || height <= 0 || height > (extended ? 2160 : 1080)
-        || (extended && video->hardware->targetFps == 120 && (width > 2560 || height > 1440))
+        || (video->hardware && !video->hardware->permitsRate(width, height, video->hardware->targetFps))
         || stride < width * 4)
         return false;
     if (video->hardware) {
@@ -700,7 +715,7 @@ bool remoteVideoTakeFrame(RemoteVideo *video, RemoteFrame *out)
     if (!video || !out)
         return false;
     auto frame = video->sink.take();
-    const bool extended = video->hardware && video->hardware->extended;
+    const bool extended = video->hardware && video->hardware->extended();
     if (!frame || frame->width() <= 0 || frame->width() > (extended ? 3840 : 1920) ||
         frame->height() <= 0 || frame->height() > (extended ? 2160 : 1080))
         return false;

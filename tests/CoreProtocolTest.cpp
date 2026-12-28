@@ -90,7 +90,26 @@ private slots:
         const VideoOffer sparse{0, 0, true, false, 1 << LastTier, 1 << Saver60Tier, true};
         const auto parsed = readNativeOffer(nativeOfferFields(sparse));
         QVERIFY(parsed.valid() && parsed.qualityV4);
-        QCOMPARE(commonExtraTiers(VideoCodec::H265Main51, all, parsed), 1 << LastTier);
+        QCOMPARE(selectNativeCodec(all, parsed), VideoCodec::H265Main61);
+        QCOMPARE(commonExtraTiers(VideoCodec::H265Main61, all, parsed), 1 << LastTier);
+        auto limited = parsed;
+        limited.hevcTiers = 1 << Uhd120Tier;
+        QCOMPARE(selectNativeCodec(all, limited), VideoCodec::H265Main52);
+        limited.hevcTiers = 1 << Uhd90Tier;
+        QCOMPARE(selectNativeCodec(limited, all), VideoCodec::H265Main52);
+        limited.hevcTiers = 1 << Hd144Tier;
+        QCOMPARE(selectNativeCodec(limited, all), VideoCodec::H265Main51);
+        limited.hevcTiers = 0;
+        limited.hevc = -1;
+        limited.avcTiers = 1 << Hd144Tier;
+        QCOMPARE(selectNativeCodec(all, limited), VideoCodec::H264High52);
+        QCOMPARE(selectNativeCodec(parsed, limited), VideoCodec::H264High51);
+        for (auto codec : {VideoCodec::H264High52, VideoCodec::H265Main52, VideoCodec::H265Main61}) {
+            const VideoProfile profile{codec, true, true, true};
+            QCOMPARE(VideoProfile::parse(QString::fromLatin1(profile.name()), codec).codec, codec);
+            QCOMPARE(VideoProfile::parse(QString::fromLatin1(profile.name()), VideoCodec::H265Main51).codec,
+                     VideoCodec::None);
+        }
         QCOMPARE(commonExtraTiers(VideoCodec::H264High51, all, parsed), (1 << GameTier) | (1 << Saver60Tier));
         QCOMPARE(commonExtraTiers(VideoCodec::H264Hardware, all, all), 1 << Saver60Tier);
         QCOMPARE(commonExtraTiers(VideoCodec::H264SoftwareDecode, all, all), 0);

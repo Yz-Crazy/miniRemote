@@ -91,7 +91,7 @@ public:
 
     bool open(int width, int height, int fps, uint32_t bitrate, void *texture, const VideoAdapter *adapter, bool hevc)
     {
-        if (!validVideoSize(width, height, hevc) || fps < 1 || fps > 120 || !bitrate ||
+        if (!validVideoSize(width, height, hevc) || fps < 1 || fps > 144 || !bitrate ||
             (hevc && !validHevcRate(width, height, fps, bitrate)) ||
             nvenc_load_functions(&library_, nullptr))
             return false;
@@ -147,7 +147,7 @@ public:
         config_.frameIntervalP = 1;
         if (hevc) {
             auto &main = config_.encodeCodecConfig.hevcConfig;
-            main.level = needsHevc51(width, height, fps) ? NV_ENC_LEVEL_HEVC_51 : NV_ENC_LEVEL_HEVC_41;
+            main.level = hevcLevelIdc(width, height, fps);
             main.tier = NV_ENC_TIER_HEVC_MAIN;
             main.chromaFormatIDC = 1;
             main.idrPeriod = NVENC_INFINITE_GOPLENGTH;
@@ -155,7 +155,8 @@ public:
             main.disableSPSPPS = 0;
         } else {
             auto &h264 = config_.encodeCodecConfig.h264Config;
-            h264.level = fps > 60 ? NV_ENC_LEVEL_H264_51 : NV_ENC_LEVEL_H264_42;
+            h264.level = fps > 120 && (width > 1280 || height > 720) ? NV_ENC_LEVEL_H264_52
+                        : fps > 60 ? NV_ENC_LEVEL_H264_51 : NV_ENC_LEVEL_H264_42;
             h264.chromaFormatIDC = 1;
             h264.idrPeriod = NVENC_INFINITE_GOPLENGTH;
             h264.repeatSPSPPS = 1;
@@ -207,8 +208,11 @@ public:
     bool encode(int fps, uint32_t bitrate, bool key, void *context, FillNv12 fill, WriteH264 write, void *texture = nullptr)
     {
         // Crossing the level boundary requires reopening the encoder with a fresh SPS.
-        if (fps < 1 || fps > 120 || (fps > 60) != (params_.frameRateNum > 60) ||
-            (hevc_ && !validHevcRate(params_.encodeWidth, params_.encodeHeight, fps, bitrate)) ||
+        if (fps < 1 || fps > 144 || (fps > 60) != (params_.frameRateNum > 60) ||
+            (hevc_ && (!validHevcRate(params_.encodeWidth, params_.encodeHeight, fps, bitrate) ||
+                       hevcLevelIdc(params_.encodeWidth, params_.encodeHeight, fps) != int(config_.encodeCodecConfig.hevcConfig.level))) ||
+            (!hevc_ && (params_.encodeWidth > 1280 || params_.encodeHeight > 720) &&
+             (fps > 120) != (params_.frameRateNum > 120)) ||
             !bitrate || !write || (texture ? !registered_ : (!input_ || !fill)))
             return false;
         if (params_.frameRateNum != uint32_t(fps) || config_.rcParams.averageBitRate != bitrate) {

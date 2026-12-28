@@ -18,19 +18,20 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <utility>
 
 namespace miniremote {
 
-inline webrtc::CodecParameterMap h264Parameters(bool high51)
+inline webrtc::CodecParameterMap h264Parameters(int avcLevel)
 {
-    return {{"profile-level-id", high51 ? "640033" : "64002a"},
+    return {{"profile-level-id", avcLevel == 52 ? "640034" : avcLevel == 51 ? "640033" : "64002a"},
             {"packetization-mode", "1"}, {"level-asymmetry-allowed", "1"}};
 }
 
-inline bool matchesH264(const webrtc::CodecParameterMap &parameters, bool high51)
+inline bool matchesH264(const webrtc::CodecParameterMap &parameters, int avcLevel)
 {
-    for (const auto &[key, value] : h264Parameters(high51)) {
+    for (const auto &[key, value] : h264Parameters(avcLevel)) {
         const auto found = parameters.find(key);
         if (found == parameters.end() || found->second != value)
             return false;
@@ -38,25 +39,36 @@ inline bool matchesH264(const webrtc::CodecParameterMap &parameters, bool high51
     return true;
 }
 
-inline webrtc::CodecParameterMap hevcParameters(bool extended)
+inline webrtc::CodecParameterMap hevcParameters(int hevcLevel)
 {
-    return {{"profile-id", "1"}, {"tier-flag", "0"}, {"level-id", extended ? "153" : "123"}, {"tx-mode", "SRST"}};
+    return {{"profile-id", "1"}, {"tier-flag", "0"}, {"level-id", std::to_string(hevcLevel)}, {"tx-mode", "SRST"}};
 }
 
-inline bool matchesHardwareFormat(const webrtc::CodecParameterMap &parameters, bool high51, bool hevc, bool extended)
+inline bool matchesHardwareFormat(const webrtc::CodecParameterMap &parameters, int avcLevel, bool hevc, int hevcLevel)
 {
-    return hevc ? parameters == hevcParameters(extended) : matchesH264(parameters, high51);
+    return hevc ? parameters == hevcParameters(hevcLevel) : matchesH264(parameters, avcLevel);
 }
 
 // V6 and HEVC use the same frame callbacks, but distinct codec factories and SDP.
 struct H264Backend {
     RemoteH264 api;
     RemoteVideoRoute route{};
-    bool high51 = false;
+    int avcLevel = 42;
     bool hevc = false;
-    bool extended = false;
-    uint32_t maxKbps() const { return extended ? 40000 : high51 ? 16000 : 8000; }
-    bool validSize(int w, int h) const { return validVideoSize(w, h, extended); }
+    int hevcLevel = 123;
+    bool highRate = false;
+    bool extended() const { return hevc && hevcLevel >= 153; }
+    uint32_t maxKbps() const { return extended() ? 40000 : avcLevel >= 51 ? 16000 : 8000; }
+    bool validSize(int w, int h) const { return validVideoSize(w, h, extended()); }
+    bool permitsRate(int w, int h, int fps) const
+    {
+        if (fps <= 60)
+            return true;
+        if (!hevc)
+            return avcLevel >= 52 || (avcLevel == 51 && (fps <= 120 || (w <= 1280 && h <= 720)));
+        return hevcLevel >= 183 || (hevcLevel >= 156 && fps <= 120) ||
+               (hevcLevel >= 153 && w <= 2560 && h <= 1440);
+    }
     webrtc::VideoCodecType codecType() const
     {
         return hevc ? webrtc::kVideoCodecH265 : webrtc::kVideoCodecH264;
@@ -178,8 +190,8 @@ public:
         // A measured input rate can cross 60 repeatedly. Only a negotiated tier
         // change should reopen NVENC and emit a new SPS/IDR at the same resolution.
         const int target = backend_->targetFps.load();
-        // A queued 4K frame may predate a switch to a 120 fps tier.
-        if (target == 120 && (width_ > 2560 || height_ > 1440))
+        // A queued frame may predate a switch to a faster, smaller tier.
+        if (!backend_->permitsRate(width_, height_, target))
             return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
         if (target != encoderTarget_) {
             closeEncoder();
@@ -189,7 +201,7 @@ public:
         // A smaller desktop keeps its actual dimensions and may use Main 4.1
         // even on a 5.1 peer. Bound the previous rate allocation during switches.
         uint32_t bitrate = bitrate_;
-        if (backend_->extended) {
+        if (backend_->extended()) {
             const bool hd = width_ <= 1920 && height_ <= 1080;
             const uint32_t limit = fps > 60 ? (hd ? 16'000'000 : 30'000'000)
                                            : (hd ? 8'000'000 : 40'000'000);
@@ -368,29 +380,29 @@ private:
 template <class Factory, class Interface, class Implementation>
 class H264Factory final : public Factory {
 public:
-    H264Factory(std::shared_ptr<H264Backend> backend, bool high51, bool hevc, bool extended)
-        : backend_(std::move(backend)), high51_(high51), hevc_(hevc), extended_(extended) {}
+    H264Factory(std::shared_ptr<H264Backend> backend, int avcLevel, bool hevc, int hevcLevel)
+        : backend_(std::move(backend)), avcLevel_(avcLevel), hevc_(hevc), hevcLevel_(hevcLevel) {}
 
     std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override
     {
         if (hevc_)
-            return {{"H265", hevcParameters(extended_)}};
-        return {{"H264", h264Parameters(high51_)}};
+            return {{"H265", hevcParameters(hevcLevel_)}};
+        return {{"H264", h264Parameters(avcLevel_)}};
     }
 
     std::unique_ptr<Interface> Create(const webrtc::Environment &, const webrtc::SdpVideoFormat &format) override
     {
         if (!backend_ || format.name != (hevc_ ? "H265" : "H264") ||
-            !matchesHardwareFormat(format.parameters, high51_, hevc_, extended_))
+            !matchesHardwareFormat(format.parameters, avcLevel_, hevc_, hevcLevel_))
             return {};
         return std::make_unique<Implementation>(backend_);
     }
 
 private:
     std::shared_ptr<H264Backend> backend_;
-    const bool high51_;
+    const int avcLevel_;
     const bool hevc_;
-    const bool extended_;
+    const int hevcLevel_;
 };
 
 using H264EncoderFactory = H264Factory<webrtc::VideoEncoderFactory, webrtc::VideoEncoder, H264Encoder>;

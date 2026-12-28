@@ -122,7 +122,7 @@ class Encoder : private HardwareSession {
         const auto &frame = actual.FrameInfo;
         const auto fps = wanted.FrameInfo.FrameRateExtN;
         const int tier = fps > 30 ? 2 : frame.CropW > 1280 || frame.CropH > 720 ? 1 : 0;
-        const auto limit = hevc && wanted.CodecLevel == MFX_LEVEL_HEVC_51
+        const auto limit = hevc && wanted.CodecLevel >= MFX_LEVEL_HEVC_51
             ? std::max<unsigned>(wanted.TargetKbps, VideoQualities[tier].maxBitrate / 1000)
             : unsigned(VideoQualities[tier].maxBitrate / 1000);
         const unsigned multiplier = std::max<unsigned>(1, actual.BRCParamMultiplier);
@@ -160,7 +160,7 @@ public:
         auto &codec = params_.mfx;
         codec.CodecId = hevc ? MFX_CODEC_HEVC : MFX_CODEC_AVC;
         codec.CodecProfile = hevc ? MFX_PROFILE_HEVC_MAIN : MFX_PROFILE_AVC_HIGH;
-        codec.CodecLevel = hevc ? (needsHevc51(width, height, fps) ? MFX_LEVEL_HEVC_51 : MFX_LEVEL_HEVC_41)
+        codec.CodecLevel = hevc ? mfxU16(hevcLevelIdc(width, height, fps) / 3)
                                 : MFX_LEVEL_AVC_42;
         codec.TargetUsage = MFX_TARGETUSAGE_BALANCED;
         codec.RateControlMethod = MFX_RATECONTROL_CBR;
@@ -188,7 +188,7 @@ public:
         surface_.Data.Pitch = info.Width;
         // QSV checks the capacity against its VBV before writing even a tiny
         // IDR. The scratch space can exceed the access unit limit on the wire.
-        bytes_.resize(hevc && codec.CodecLevel == MFX_LEVEL_HEVC_51 ? 16 * 1024 * 1024 : MaxH264FrameBytes);
+        bytes_.resize(hevc && codec.CodecLevel >= MFX_LEVEL_HEVC_51 ? 16 * 1024 * 1024 : MaxH264FrameBytes);
         // Verify the real first access unit before offering this adapter.
         firstFrame_ = encode(fps, bitrate, true, nullptr,
                              [](void *, uint8_t *, int, uint8_t *, int) { return true; },
@@ -199,7 +199,8 @@ public:
     bool encode(int fps, uint32_t bitrate, bool key, void *context, FillNv12 fill, WriteH264 write)
     {
         if (!ready_ || !(hevc ? validHevcRate(surface_.Info.CropW, surface_.Info.CropH, fps, bitrate) &&
-                                (fps > 60) == (surface_.Info.FrameRateExtN > 60)
+                                (fps > 60) == (surface_.Info.FrameRateExtN > 60) &&
+                                hevcLevelIdc(surface_.Info.CropW, surface_.Info.CropH, fps) == params_.mfx.CodecLevel * 3
                               : validRate(fps, bitrate)) || !fill || !write || surface_.Data.Locked)
             return false;
         auto &codec = params_.mfx;
@@ -251,7 +252,7 @@ public:
         if (key && !idr)
             return false;
         if (hevc) {
-            if (!validHevcUnit(data, output.DataLength, idr, codec.CodecLevel == MFX_LEVEL_HEVC_51 ? 153 : 123))
+            if (!validHevcUnit(data, output.DataLength, idr, codec.CodecLevel * 3))
                 return false;
         } else if (idr) {
             bool high42 = false;

@@ -341,8 +341,10 @@ if(hardware_video_source)
                 set_tests_properties(m1-intel-h264 PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77
                     ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
             endif()
-            add_test(NAME m1-hevc-hardware COMMAND m1-h264-tests --hevc)
-            set_tests_properties(m1-hevc-hardware PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+            add_test(NAME m1-hevc-hardware COMMAND m1-h264-tests --hevc-legacy)
+            add_test(NAME m1-hevc-high-rate COMMAND m1-h264-tests --hevc-high-rate)
+            set_tests_properties(m1-hevc-hardware m1-hevc-high-rate PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+                RESOURCE_LOCK hevc_adapters
                 ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
             add_test(NAME m1-dxva-probe COMMAND m1-h264-tests --probe-dxva)
             set_tests_properties(m1-dxva-probe PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)

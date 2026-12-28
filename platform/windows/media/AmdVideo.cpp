@@ -176,7 +176,7 @@ public:
                 !set(AMF_VIDEO_ENCODER_HEVC_FRAMESIZE, AMFConstructSize(width, height)) ||
                 !set(AMF_VIDEO_ENCODER_HEVC_PROFILE, AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN) ||
                 !set(AMF_VIDEO_ENCODER_HEVC_TIER, AMF_VIDEO_ENCODER_HEVC_TIER_MAIN) ||
-                !set(AMF_VIDEO_ENCODER_HEVC_PROFILE_LEVEL, needsHevc51(width, height, fps) ? AMF_LEVEL_5_1 : AMF_LEVEL_4_1) ||
+                !set(AMF_VIDEO_ENCODER_HEVC_PROFILE_LEVEL, hevcLevelIdc(width, height, fps)) ||
                 !set(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD, AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CBR) ||
                 !set(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_SKIP_FRAME_ENABLE, false) ||
                 !set(AMF_VIDEO_ENCODER_HEVC_LOWLATENCY_MODE, true) ||
@@ -217,7 +217,8 @@ public:
 
     bool encode(int fps, uint32_t rate, bool key, void *opaque, FillNv12 fill, WriteH264 write)
     {
-        if (!(hevc ? validHevcRate(width_, height_, fps, rate) && (fps > 60) == (fps_ > 60)
+        if (!(hevc ? validHevcRate(width_, height_, fps, rate) && (fps > 60) == (fps_ > 60) &&
+                     hevcLevelIdc(width_, height_, fps) == hevcLevelIdc(width_, height_, fps_)
                    : validRate(fps, rate)) || !fill || !write)
             return false;
         if (fps != fps_ || rate != rate_) {
@@ -264,7 +265,7 @@ public:
         const auto *data = static_cast<const uint8_t *>(packet->GetNative());
         const auto size = packet->GetSize();
         const bool idr = type == AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE_IDR;
-        const bool valid = hevc ? validHevcUnit(data, size, idr, needsHevc51(width_, height_, fps) ? 153 : 123)
+        const bool valid = hevc ? validHevcUnit(data, size, idr, hevcLevelIdc(width_, height_, fps))
                                 : validAmfPacket(data, size, idr);
         if ((key && !idr) || !valid || !write(opaque, data, size, idr))
             return false;

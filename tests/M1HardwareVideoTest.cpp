@@ -124,6 +124,17 @@ bool checkTextureEncoder(const RemoteH264 &api, Decode decode, bool game = false
                 !packet.contains(QByteArray::fromHex("00000167640033")) || !decode(packet, QSize(1920, 1080)))
                 return false;
         }
+        encoder.reset();
+        Handle fast(api.openTextureEncoder(held.get(), 1920, 1080, 144, 8'000'000), api.closeEncoder);
+        if (!fast) {
+            qInfo() << "1080p144 High 5.2 unavailable";
+            return true;
+        }
+        if (api.encodeTexture(fast.get(), held.get(), 145, 8'000'000, true, &packet, saveKey) ||
+            !api.encodeTexture(fast.get(), held.get(), 144, 8'000'000, true, &packet, saveKey) ||
+            !packet.contains(QByteArray::fromHex("00000167640034")) || !decode(packet, QSize(1920, 1080)))
+            return false;
+        qInfo() << "PASS: 1080p144 High 5.2 SPS and NVDEC";
         return true;
     }
     Handle encoder(api.openTextureEncoder(held.get(), 320, 180, 30, 500000), api.closeEncoder);
@@ -326,7 +337,9 @@ int amfChecks()
 }
 #endif
 
-int hevcLoopback()
+enum class HevcCases { All, Legacy, HighRate };
+
+int hevcLoopback(HevcCases cases)
 {
     using namespace remote;
     using Handle = std::unique_ptr<void, void (*)(void *)>;
@@ -336,7 +349,10 @@ int hevcLoopback()
     const auto valid = [](const QByteArray &unit, bool key, int level = 123) {
         return validHevcUnit(reinterpret_cast<const uint8_t *>(unit.constData()), size_t(unit.size()), key, level);
     };
-    if (validHevcRate(3840, 2160, 120, 30'000'000) || validHevcRate(3840, 2160, 60, 40'000'001) ||
+    if (hevcLevelIdc(3840, 2160, 90) != 156 || hevcLevelIdc(3840, 2160, 120) != 156 ||
+        hevcLevelIdc(3840, 2160, 144) != 183 || hevcLevelIdc(2560, 1440, 144) != 153 ||
+        !validHevcRate(3840, 2160, 144, 30'000'000) || validHevcRate(3840, 2160, 145, 30'000'000) ||
+        validHevcRate(3840, 2160, 120, 30'000'001) || validHevcRate(3840, 2160, 60, 40'000'001) ||
         validVideoSize(3842, 2160, true) || validVideoSize(3840, 2162, true) || validH264Size(3840, 2160) ||
         valid(sample, true, 153) || !valid(sample, true) || valid(sample, false) || valid(sample.first(40), true) ||
         valid(test::redIdr320x180(), true) || valid(sample.sliced(sample.indexOf(QByteArray::fromHex("00000126"))), true))
@@ -388,13 +404,14 @@ int hevcLoopback()
             qInfo() << "HEVC" << sender.dxgiIndex << "->" << receiver.dxgiIndex;
             for (const auto &quality : VideoQualities) {
                 const auto [w, h] = quality.limit;
-                if (quality.fps == 90 || quality.fps == 144 || (quality.fps == 120 && h > 1440))
-                    continue; // Outside the current Main 5.1 bridge.
-                const int fps = quality.fps == 120 ? 120 : 30;
-                const int level = needsHevc51(w, h, fps) ? 153 : 123;
+                const bool highRate = quality.fps == 90 || quality.fps == 144 || (quality.fps == 120 && h > 1440);
+                if (cases != HevcCases::All && (cases == HevcCases::HighRate) != highRate)
+                    continue;
+                const int fps = quality.fps > 60 ? quality.fps : 30;
+                const int level = hevcLevelIdc(w, h, fps);
                 qInfo() << "HEVC tier" << w << h << quality.fps << quality.maxBitrate;
                 Handle encoder(openWindowsEncoder(single, w, h, fps, 2'000'000, true), tx.closeEncoder);
-                if (!encoder && level == 153) {
+                if (!encoder && level >= 153) {
                     encoder.reset(openWindowsEncoder(single, w, h, quality.fps, quality.maxBitrate, true));
                     if (encoder) {
                         qWarning() << "HEVC failed to start at low rate" << w << h << fps;
@@ -415,7 +432,7 @@ int hevcLoopback()
                     job.bytes = QByteArray(reinterpret_cast<const char *>(data), qsizetype(size));
                     return true;
                 };
-                if (tx.encode(encoder.get(), fps == 120 ? 60 : 120, 16'000'000, true, &job, fill, write))
+                if (tx.encode(encoder.get(), fps > 60 ? 60 : 120, 16'000'000, true, &job, fill, write))
                     return 1;
                 // Drop a delta, then recover with a requested IDR and new rate.
                 for (int i = 0; i < 5; ++i) {
@@ -688,7 +705,11 @@ int main(int argc, char **argv)
     }
 #endif
     if (argc == 2 && std::strcmp(argv[1], "--hevc") == 0)
-        return hevcLoopback();
+        return hevcLoopback(HevcCases::All);
+    if (argc == 2 && std::strcmp(argv[1], "--hevc-legacy") == 0)
+        return hevcLoopback(HevcCases::Legacy);
+    if (argc == 2 && std::strcmp(argv[1], "--hevc-high-rate") == 0)
+        return hevcLoopback(HevcCases::HighRate);
     if (argc == 2 && std::strcmp(argv[1], "--decode-dxva") == 0)
         return decodeAdapters(0, "DXVA", remote::dxvaVideo(),
                               [](const remote::VideoAdapter &item) { return remote::openDxvaDecoder(item); });
@@ -720,7 +741,7 @@ int main(int argc, char **argv)
 #ifdef MINIREMOTE_HAS_AMF
         qInfo("Use --amf for AMD hardware loopback or --amf-checks for packet and fallback checks.");
 #endif
-        qInfo("Use --hevc for HEVC Main adapter and texture loopbacks.");
+        qInfo("Use --hevc for all HEVC Main loopbacks, or --hevc-legacy / --hevc-high-rate for one group.");
         qInfo("Use --probe-dxva to check H.265/H.264 decoder creation on each Windows adapter.");
         qInfo("Use --decode-dxva to test H.264 decoding, resizing and texture leases on each adapter.");
 #endif

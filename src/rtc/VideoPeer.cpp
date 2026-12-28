@@ -24,6 +24,8 @@ const auto routedFactory = reinterpret_cast<decltype(&remoteVideoCreateRoutedV1)
     GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCreateRoutedV1"));
 const auto hevc51Factory = reinterpret_cast<decltype(&remoteVideoCreateHevc51V1)>(
     GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCreateHevc51V1"));
+const auto highRateFactory = reinterpret_cast<decltype(&remoteVideoCreateHighRateV1)>(
+    GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCreateHighRateV1"));
 const auto codecFailed = reinterpret_cast<decltype(&remoteVideoCodecFailed)>(
     GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCodecFailed"));
 
@@ -319,8 +321,8 @@ NativePlan probeNative(bool sending, std::span<const VideoPath> excluded, bool a
         if (offer.hevc < 0 && available(true)) {
             offer.hevc = i;
             if (hevc51Factory) {
-                // Main 5.1 bridge supports 30/60/120, with UHD limited to 60.
-                constexpr int candidates = ExtendedHevcTiers | (1 << Saver60Tier) | (1 << Saver120Tier);
+                constexpr int legacy = ExtendedHevcTiers | (1 << Saver60Tier) | (1 << Saver120Tier);
+                const int candidates = highRateFactory ? V4ExtraTiers : legacy;
                 offer.hevcTiers = previousHits != plan.cacheHits ? cached.offer.hevcTiers
                     : probeHardwareTiers(devices[i], sending, true, candidates);
             }
@@ -342,7 +344,9 @@ NativePlan probeNative(bool sending, std::span<const VideoPath> excluded, bool a
                     }
                 }
             }
-            const int candidates = (1 << Saver60Tier) | (offer.game ? 1 << Saver120Tier : 0);
+            int candidates = (1 << Saver60Tier) | (offer.game ? 1 << Saver120Tier : 0);
+            if (highRateFactory && offer.game)
+                candidates |= (1 << Saver90Tier) | (1 << Saver144Tier) | (1 << Hd90Tier) | (1 << Hd144Tier);
             offer.avcTiers = beforeAvc != plan.cacheHits ? cached.offer.avcTiers & candidates
                 : probeHardwareTiers(devices[i], sending, false, candidates);
         }
@@ -466,7 +470,11 @@ std::unique_ptr<VideoPeer> createRouted(bool sending, const QHostAddress &local,
     if (sending ? softwareEncoder(codec) : softwareDecoder(codec))
         return createVideoPeer(sending, local, remote, audio, input, codec);
     const auto create = codec == VideoCodec::H265Main51 ? hevc51Factory : routedFactory;
-    if (!create || local.protocol() != QAbstractSocket::IPv4Protocol ||
+    const int level = codec == VideoCodec::H265Main61 ? 183 : codec == VideoCodec::H265Main52 ? 156
+                    : codec == VideoCodec::H265Main51 ? 153 : codec == VideoCodec::H264High52 ? 52
+                    : codec == VideoCodec::H264High51 ? 51 : 0;
+    const bool requireNewBridge = level == 183 || level == 156 || level == 52;
+    if (!create || (requireNewBridge && !highRateFactory) || local.protocol() != QAbstractSocket::IPv4Protocol ||
         remote.protocol() != QAbstractSocket::IPv4Protocol || path.kind == VideoPath::Software ||
         path.hevc != isHevc(codec))
         return {};
@@ -478,7 +486,7 @@ std::unique_ptr<VideoPeer> createRouted(bool sending, const QHostAddress &local,
         RemoteVideoRoute route{};
         route.api = sending ? windowsH264Sender(path.hevc) : windowsH264Receiver(path.hevc);
         route.hevc = path.hevc;
-        route.high51 = codec == VideoCodec::H264High51;
+        route.high51 = highRateAvc(codec);
         route.context = context.get();
         // A texture belongs to the capture device. A different adapter needs CPU staging.
         if (adapter.desc.VendorId != 0x10de || &adapter != &devices.front()) {
@@ -494,7 +502,10 @@ std::unique_ptr<VideoPeer> createRouted(bool sending, const QHostAddress &local,
             return openWindowsDecoder(std::span(&r.adapter, 1), r.path.hevc,
                 r.path.kind == VideoPath::Dxva ? DecoderMode::Dxva : DecoderMode::Vendor);
         };
-        if (auto *peer = create(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, &route))
+        auto *peer = highRateFactory && level
+            ? highRateFactory(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, &route, level)
+            : create(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, &route);
+        if (peer)
             return std::make_unique<NativeVideoPeer>(peer, std::move(context));
         return {};
     }

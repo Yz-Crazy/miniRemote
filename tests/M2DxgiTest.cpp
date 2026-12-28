@@ -511,8 +511,9 @@ private slots:
         click(full);
         QTRY_COMPARE(window->visibility(), QWindow::Maximized);
         QTRY_VERIFY(matchesWindow());
-        if (expectedCodec == VideoCodec::H265Main51 || (tiers & (1 << Saver60Tier))) {
-            for (int index : {Saver60Tier, Saver120Tier, 3, 4, 5, 6, 7, 8, 0}) {
+        if (tiers) {
+            for (int step = GameTier; step <= LastTier + 1; ++step) {
+                const int index = step <= LastTier ? step : 0;
                 if (index && !(tiers & (1 << index)))
                     continue;
                 const auto &q = VideoQualities[index];
