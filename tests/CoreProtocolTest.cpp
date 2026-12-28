@@ -130,6 +130,30 @@ private slots:
                 approvalPurpose(game, HardwareCodecs, VideoCodec::H264Hardware));
     }
 
+    void softwareH264RequiresNegotiatedDirection()
+    {
+        const auto sw = VideoCodec::H264Software;
+        const auto hw = VideoCodec::H264Hardware;
+        QVERIFY(!readVideoCodecs(int(sw)));
+        QVERIFY(!readVideoCodecs(int(VideoCodec::H264SoftwareEncode), true));
+        QVERIFY(!readVideoCodecs(9, true));
+        QVERIFY(!readVideoCodecs(12, true));
+        QCOMPARE(readVideoCodecs(8, true), VideoCodecs(sw));
+        QCOMPARE(selectVideoCodec(hw | sw, hw | sw), hw);
+        QCOMPARE(selectVideoCodec(hw | sw, sw), VideoCodec::H264SoftwareDecode);
+        QCOMPARE(selectVideoCodec(sw, hw | sw), VideoCodec::H264SoftwareEncode);
+        QCOMPARE(selectVideoCodec(sw, sw), sw);
+        QCOMPARE(selectVideoCodec(sw, VideoCodec::Vp8Libvpx), VideoCodec::None);
+        const VideoProfile profile{VideoCodec::H264SoftwareEncode, true, true, true};
+        const auto name = QString::fromLatin1(profile.name());
+        QCOMPARE(VideoProfile::parse(name, profile.codec).name(), profile.name());
+        QCOMPARE(VideoProfile::parse(name, hw).codec, VideoCodec::None);
+        QCOMPARE(VideoProfile::parse(name, VideoCodec::H264SoftwareDecode).codec, VideoCodec::None);
+        QVERIFY(requestPurpose(hw, true) != requestPurpose(hw));
+        QVERIFY(approvalPurpose(profile, hw, sw, true) != approvalPurpose(profile, hw, sw));
+        QVERIFY(approvalPurpose(profile, hw, sw, true) != approvalPurpose(profile, sw, hw, true));
+    }
+
     void identitySignsAndVerifies()
     {
         QTemporaryDir directory;

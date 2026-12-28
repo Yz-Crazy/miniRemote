@@ -123,15 +123,18 @@ bool DxgiPreview::prepare(const VideoFrame &frame)
     if (!frame.isValid() || !frame.getNativeResource || !child_)
         return false;
     if (!device_) {
-        // DXVA and oneVPL supply their own multithread-protected device. Use that device
+        // Use the supplied multithread-protected device
         // directly so the RGBA blit and swap chain never cross adapters.
         if (auto *texture = static_cast<ID3D11Texture2D *>(frame.getNativeResource(frame.context, nullptr))) {
             texture->GetDevice(&device_);
             device_->GetImmediateContext(&context_);
-            bool intel = false;
-            UINT bytes = sizeof(intel);
-            decoder_ = SUCCEEDED(texture->GetPrivateData(OneVplTextureId, &bytes, &intel)) && intel
-                           ? QStringLiteral("oneVPL") : QStringLiteral("DXVA");
+            const auto marked = [texture](const GUID &id) {
+                bool value = false;
+                UINT bytes = sizeof(value);
+                return SUCCEEDED(texture->GetPrivateData(id, &bytes, &value)) && value;
+            };
+            decoder_ = marked(FFmpegTextureId) ? QStringLiteral("FFmpeg")
+                       : marked(OneVplTextureId) ? QStringLiteral("oneVPL") : QStringLiteral("DXVA");
         }
     }
     if (!device_) {

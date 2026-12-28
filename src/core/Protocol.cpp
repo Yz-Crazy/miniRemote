@@ -16,11 +16,15 @@ QByteArray VideoProfile::name() const
     QByteArray result = codec == VideoCodec::Vp8Libvpx ? "rtc-vp8" : "rtc-h264";
     if (codec == VideoCodec::H264High51)
         result += "-high51";
+    if (softwareEncoder(codec))
+        result += "-openh264";
+    if (softwareDecoder(codec))
+        result += "-ffmpeg";
     if (audio)
         result += "-opus";
     if (input)
         result += keyboard ? "-keyboard-mouse" : "-input";
-    return result + "-v1";
+    return result + (softwareH264(codec) ? "-v2" : "-v1");
 }
 
 VideoProfile VideoProfile::parse(const QString &name, VideoCodec codec)
@@ -37,9 +41,9 @@ VideoProfile VideoProfile::parse(const QString &name, VideoCodec codec)
     return {};
 }
 
-VideoCodecs readVideoCodecs(const QJsonValue &value)
+VideoCodecs readVideoCodecs(const QJsonValue &value, bool fallback)
 {
-    constexpr auto known = VideoCodec::Vp8Libvpx | HardwareCodecs;
+    const auto known = fallback ? HardwareCodecs | VideoCodec::H264Software : HardwareCodecs | VideoCodec::Vp8Libvpx;
     const int mask = value.toInt();
     if (mask <= 0 || (mask & ~known.toInt()) ||
         ((mask & int(VideoCodec::H264High51)) && !(mask & int(VideoCodec::H264Hardware))))
@@ -47,18 +51,20 @@ VideoCodecs readVideoCodecs(const QJsonValue &value)
     return VideoCodecs::fromInt(mask);
 }
 
-QByteArray requestPurpose(VideoCodecs decoders)
+QByteArray requestPurpose(VideoCodecs decoders, bool fallback)
 {
+    if (fallback)
+        return "request/h264-v2/" + QByteArray::number(decoders.toInt());
     if (!decoders)
         return "request";
     return "request/codecs-v1/" + QByteArray::number(decoders.toInt());
 }
 
-QByteArray approvalPurpose(const VideoProfile &profile, VideoCodecs decoders, VideoCodecs encoders)
+QByteArray approvalPurpose(const VideoProfile &profile, VideoCodecs decoders, VideoCodecs encoders, bool fallback)
 {
     QByteArray purpose = "approve/" + profile.name();
     if (decoders)
-        purpose += "/codecs-v1/" + QByteArray::number(decoders.toInt()) + '/' + QByteArray::number(encoders.toInt());
+        purpose += (fallback ? "/h264-v2/" : "/codecs-v1/") + QByteArray::number(decoders.toInt()) + '/' + QByteArray::number(encoders.toInt());
     return purpose;
 }
 

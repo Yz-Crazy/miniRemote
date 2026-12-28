@@ -7,6 +7,9 @@
 #include <utility>
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
 #include "windows/media/DxvaVideo.h"
+#ifdef MINIREMOTE_SOFTWARE_H264
+#include "windows/media/SoftwareVideo.h"
+#endif
 #ifdef MINIREMOTE_HAS_VPL
 #include "windows/media/IntelVideo.h"
 #endif
@@ -192,25 +195,34 @@ std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &loc
 {
     if (local.protocol() != QAbstractSocket::IPv4Protocol || remote.protocol() != QAbstractSocket::IPv4Protocol)
         return {};
-    const RemoteH264 *hardware = nullptr;
+    const RemoteH264 *backend = nullptr;
 #ifdef MINIREMOTE_HARDWARE_H264
     if (isHardwareH264(codec))
-        hardware = &hardwareVideo();
+        backend = &hardwareVideo();
 #ifdef Q_OS_WIN
-    if (!sending && codec == VideoCodec::H264Hardware)
-        hardware = &windowsH264Receiver();
+    if (codec == VideoCodec::H264Hardware || softwareH264(codec)) {
+        if (sending ? softwareEncoder(codec) : softwareDecoder(codec)) {
+#ifdef MINIREMOTE_SOFTWARE_H264
+            backend = &softwareVideo();
+#endif
+        } else if (!sending) {
+            backend = &windowsH264Receiver();
+        } else {
 #ifdef MINIREMOTE_HAS_VPL
-    if (sending && codec == VideoCodec::H264Hardware)
-        hardware = &windowsH264Sender();
+            backend = &windowsH264Sender();
+#else
+            backend = &hardwareVideo();
+#endif
+        }
+    }
 #endif
 #endif
-#endif
-    if (!hardware && codec != VideoCodec::Vp8Libvpx)
+    if (!backend && codec != VideoCodec::Vp8Libvpx)
         return {};
     const auto create = codec == VideoCodec::H264High51 ? high51Factory() : &remoteVideoCreateV6;
     if (!create)
         return {};
-    auto *peer = create(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, hardware);
+    auto *peer = create(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, backend);
     if (!peer)
         return {};
     return std::make_unique<NativeVideoPeer>(peer);
@@ -218,6 +230,11 @@ std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &loc
 
 }
 
-const VideoPeer::Factory nativeVideoFactory{videoCapabilities, createVideoPeer};
+const VideoPeer::Factory nativeVideoFactory{
+    videoCapabilities, createVideoPeer,
+#ifdef MINIREMOTE_SOFTWARE_H264
+    supportsSoftwareH264
+#endif
+};
 
 }

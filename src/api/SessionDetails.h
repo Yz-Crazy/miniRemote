@@ -24,6 +24,8 @@ struct SessionDetails {
     bool qualityRejected = false;
     bool audio = false;
     bool hardwareVideo = false;
+    bool openH264Encoder = false;
+    bool ffmpegDecoder = false;
     int qualityIndex = 0;
 };
 

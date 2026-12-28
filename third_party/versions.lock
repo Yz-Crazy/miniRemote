@@ -15,3 +15,8 @@ nv-codec-headers-81=85ae5870415c0cfb40a0aa019a7d441b28b9872c
 
 # intel/libvpl v2.13.0 (MIT), headers only. Load the system dispatcher at runtime.
 libvpl=5f6bd8a1e753c8f63a3fd8b36894d6968b808a6d
+
+# Windows optional software codecs. Runtime libraries are loaded from the application directory.
+openh264=652bdb7719f30b52b08e506645a7322ff1b2cc6f
+openh264-2.6.0-win64.dll.bz2.sha256=dab5f2a872777f9a58b69bfa9fbcf20d9f82f2d6ec91383fd70bff49bd34ac9f
+ffmpeg-8.1.1.tar.xz.sha256=b6863adde98898f42602017462871b5f6333e65aec803fdd7a6308639c52edf3

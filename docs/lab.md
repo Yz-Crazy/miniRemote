@@ -29,6 +29,39 @@ $options += @("-DMINIREMOTE_M0_RTC_DIR=$PWD/out/rtc", "-DMINIREMOTE_NV_HEADERS=$
 
 本机回环用红色合成帧检查普通窗口和最大化窗口进出全屏、鼠标位置，以及打开会话信息、切换画质、关闭面板后两处采样点的颜色。静止帧用例单独检查裁剪恢复，不依赖下一帧到达。150% 用例通过 Qt 缩放因子运行。跨屏 DPI 变化、双机延迟与物理显示帧率需要另测。
 
+### Windows H.264 软件回退
+
+在 Windows x64 `full` 构建基础上启用两个可选头文件目录。具体版本和校验值见 `third_party/versions.lock`。使用 Cisco OpenH264 v2.6.0 源码的 `codec/api`，以及 FFmpeg 8.1.1 的开发头文件（包括生成的 `libavutil/avconfig.h`）。FFmpeg 使用 MSVC、NASM 2.16.03、Git Bash 和 GNU Make 4.4.1 从源码构建。进入 VS x64 开发环境并在 FFmpeg 源码根目录使用 Bash 执行以下命令。
+
+```bash
+sh ./configure --toolchain=msvc --arch=x86_64 --target-os=win64 --prefix=../ffmpeg-sdk \
+  --disable-static --enable-shared --disable-autodetect --disable-programs --disable-doc \
+  --disable-debug --disable-network --disable-everything --disable-avformat --disable-avdevice \
+  --disable-avfilter --disable-swresample --enable-decoder=h264 --enable-swscale --extra-cflags=-MD
+make -j4
+make install
+```
+
+仅安装中文 MSVC 语言包时，若配置脚本报告 `Unknown C compiler cl.exe` 且链接测试报 LNK1136，核对 `cl.exe -nologo-` 的版本行。本机在构建工作目录复制出 `configure.local`，将检测行的 `grep -q ^Microsoft` 改为 `grep -q Microsoft` 后用该副本配置。编译器探测通过后检查构建摘要，启用的解码器应仅有 h264，硬件加速列表为空。
+
+已有完整 Release 缓存时，在项目根目录使用 PowerShell 执行以下命令。下例假设 SDK 和源码分别放在 `out/ffmpeg-sdk` 与 `out/openh264-2.6.0`。从 Cisco 官方站点取得的 `openh264-2.6.0-win64.dll.bz2` 需先核对校验值、阅读随附许可并解压到 `out/downloads`。本地应用不会自动下载 DLL。
+
+```powershell
+$b = 'out/build/windows-release'
+cmake -S . -B $b "-DMINIREMOTE_OPENH264_HEADERS=$PWD/out/openh264-2.6.0/codec/api" `
+  "-DMINIREMOTE_FFMPEG_HEADERS=$PWD/out/ffmpeg-sdk/include"
+cmake --build $b --parallel 4
+Copy-Item out/downloads/openh264-2.6.0-win64.dll $b
+Copy-Item out/ffmpeg-sdk/bin/avcodec-62.dll,out/ffmpeg-sdk/bin/avutil-60.dll,out/ffmpeg-sdk/bin/swscale-9.dll $b
+ctest --test-dir $b -R '^(m1-core|m1-software-h264|m2-dxgi-preview(-scale-150)?)$' -V --no-tests=error
+```
+
+- 仅软件编码需要 OpenH264，软件解码需要三个 FFmpeg DLL。使用应用目录和 System32 搜索，核对加载版本。安装测试时把所需文件放在暂存目录的 `bin`。默认安装脚本和 CI 不打包这些运行库。发布前需单独核对 Cisco 二进制许可、专利条件、FFmpeg 构建配置、许可文本和对应源码的提供方式。
+- `m1-h264-tests.exe --software` 检查 SPS、P 帧、IDR、帧率估计抖动、码率变动、320×180 到 1280×720、红色 NV12 与 RGBA 回读、五帧池和销毁后的帧租约。运行库不完整时返回 77，记为 `NOT_RUN`。检查 `softwareSession` 三个方向组合在默认和 150% 缩放下均实际运行。该用例仅屏蔽相应方向的硬件候选，仍通过真实的运行库探测、配对、WebRTC 和原生窗口出画。检查 `unavailableSoftware` 三个拒绝用例均未启动采集。
+- V6 桥接要求每次成功编码均有输出，OpenH264 关闭内部跳帧，会提示无法严格控制码率。720p30 是分辨率与帧率上限，3 Mbps 是配置目标。弱网码率、持续吞吐、无硬件编解码的老显卡及双机性能需另测。原生 DLL 内部固定的 NVENC/NVDEC 字符串不能用于确认实际模式，请查看会话信息和窗口日志。
+
+本轮本机合成源记录见 `artifacts/667f2f2-local/soft-001/`。
+
 ### Windows Intel H.264 编解码
 
 在 Windows x64 `full` 配置中增加 `-DMINIREMOTE_VPL_HEADERS=<libvpl>/api`。使用 `third_party/versions.lock` 固定的 Intel libvpl 头文件。系统目录需有驱动提供的 `libvpl.dll` 和可用的 Intel 硬件运行时。测试保留原 DXGI 索引，名称相同的适配器按 LUID 区分。
@@ -266,7 +299,7 @@ Windows `full` 使用已锁定的 `MINIREMOTE_NV_HEADERS` 编译，运行时从�
 
 1. 重新构建原生库（含 `remoteVideoCreateV6`、`remoteVideoSendTexture`、`remoteVideoTakeFrame`、`remoteVideoSetWakeup`、`remoteVideoCanSubmit` 和 `remoteVideoStatsV3`），运行 `m1-video` 和 `pairing`，核对双端能力匹配、回退、无交集、签名绑定、旧版请求及重连清理。原生构建的 `nativeH264BridgeLoopback` 用固定 IDR 和编解码替身检查真实 PeerConnection、发送端可提交状态、错误 profile 拒绝、纹理引用释放、纹理失败后恢复 CPU 输入、奇数裁边、NV12 转换和编码失败上报，不能代替硬件验收。
 2. 源码构建可运行 `ctest --preset windows-release -R m1-h264-hardware -V`（Mac 换成 `macos-rtc`）。检查红色 IDR/P 帧和 320×180 → 640×360 → 320×180 切换。无硬解时跳过，记 `NOT_RUN`；仅在同时可用 NVENC 时额外检查编解码回环和码率切换。Windows `full` 包的 `bin` 目录包含该硬件测试程序。
-3. 使用同提交 Windows `full` 被控端和 Windows `full` 或 macOS `macos-rtc` 主控端，先用测试图，再用实际主屏。Windows `full` 主控仅有集显时检查 oneVPL 或 DXVA，确认所有硬解均不可用时拒绝连接。换用能运行 NVENC 的被控端搭配 NVDEC 或 VideoToolbox 主控端，确认「会话信息」为 H.264 硬件编解码，同时核对系统 GPU 视频引擎活动。记录两端版本、显卡、驱动、所选模式及出画情况。
+3. 使用同提交 Windows `full` 被控端和 Windows `full` 或 macOS `macos-rtc` 主控端，先用测试图，再用实际主屏。Windows `full` 主控仅有集显时检查 oneVPL 或 DXVA，所有硬解均不可用时验证 FFmpeg 回退，缺少兼容软件解码器时确认拒绝连接。换用能运行 NVENC 的被控端搭配 NVDEC 或 VideoToolbox 主控端，确认「会话信息」为 H.264 硬件编解码，同时核对系统 GPU 视频引擎活动。记录两端版本、显卡、驱动、所选模式及出画情况。
 4. 两种模式都按下节切档、开启声音验证 Opus、断开重连，核对画面更新、控制授权和清屏。Windows `full` 主控只呈现原生 H.264，检查「GPU · DXGI 独立交换链」。故意提交没有原生纹理的 H.264 帧，确认窗口显示错误、清除视频并停用键鼠转发；重连确认恢复呈现。无桌面硬件条件的 CTest 不计入 A3。Mac 主控使用硬解和 Qt Metal 后端时核对「GPU · Metal 纹理」，切到软件后端或 VP8 后应显示「CPU · 图像转换」。以上不计为 A2 性能通过。
 
 在有图形会话和硬解的 Mac 上运行 `ctest --preset macos-dev -R m1-metal-preview -V`，确认 `metalPreview` 实际执行。用固定红色 IDR 验证 VideoToolbox 解码、Metal 颜色转换、Qt 窗口画面和清屏。测试在 CPU 回读时返回蓝色，检查 GPU 模式下回读次数为零，并验证无原生纹理时回退到蓝色。窗口抓图仅用于测试，不能替代双机 WebRTC 联测。

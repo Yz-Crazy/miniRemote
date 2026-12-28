@@ -7,6 +7,9 @@
 #include "windows/media/D3D11DesktopPool.h"
 #include "windows/media/DxvaProbe.h"
 #include "windows/media/DxvaVideo.h"
+#ifdef MINIREMOTE_SOFTWARE_H264
+#include "windows/media/SoftwareVideo.h"
+#endif
 #ifdef MINIREMOTE_HAS_VPL
 #include "windows/media/IntelVideo.h"
 #endif
@@ -16,6 +19,10 @@
 #include <wrl/client.h>
 #endif
 #include <QByteArray>
+#ifdef MINIREMOTE_SOFTWARE_H264
+#include <QCoreApplication>
+#include <QFileInfo>
+#endif
 #include <QDebug>
 #include <QSize>
 #include <cstring>
@@ -291,6 +298,87 @@ bool checkIntelEncoder(const remote::VideoAdapter &item, void *decoder)
 }
 #endif
 
+#ifdef MINIREMOTE_SOFTWARE_H264
+int softwareLoopback()
+{
+    using Handle = std::unique_ptr<void, void (*)(void *)>;
+    const auto &api = remote::softwareVideo();
+    // A missing optional deployment is a skip. A broken installed codec is a failure.
+    const auto directory = QCoreApplication::applicationDirPath() + '/';
+    for (const auto *name : {"openh264-2.6.0-win64.dll", "avcodec-62.dll", "avutil-60.dll", "swscale-9.dll"}) {
+        if (!QFileInfo::exists(directory + name)) {
+            qInfo() << "Missing" << name;
+            return 77;
+        }
+    }
+    if (!remote::supportsSoftwareH264(true) || !remote::supportsSoftwareH264(false))
+        return 1;
+    Handle encoder(api.openEncoder(320, 180, 30, 500000), api.closeEncoder);
+    Handle decoder(api.openDecoder(), api.closeDecoder);
+    Handle oversized(api.openEncoder(1920, 1080, 30, 500000), api.closeEncoder);
+    if (!encoder || !decoder || oversized)
+        return 1;
+    RemoteSurface frame{};
+    QByteArray packet;
+    Handle highRate(api.openEncoder(320, 180, 31, 500000), api.closeEncoder);
+    if (highRate || api.decode(decoder.get(), nullptr, 0, &frame) ||
+        api.encode(encoder.get(), 120, 500000, true, &packet, fillRed, saveKey))
+        return 1;
+    QSize size(320, 180);
+    const auto decode = [&](const QByteArray &bytes) {
+        return api.decode(decoder.get(), reinterpret_cast<const uint8_t *>(bytes.constData()), bytes.size(), &frame);
+    };
+    const auto adapters = remote::videoAdapters();
+    if (adapters.empty())
+        return 1;
+    const auto check = [&] {
+        return frame.read(frame.handle, &size, checkRed) &&
+               std::any_of(adapters.begin(), adapters.end(), [&](const auto &adapter) {
+                   return checkD3D11(frame, &adapter.desc.AdapterLuid);
+               });
+    };
+    std::vector<Handle> retained;
+    for (int i = 0; i < 8; ++i) {
+        const bool key = i == 0 || i == 6;
+        const auto write = [](void *p, const uint8_t *data, size_t size, bool idr) {
+            if (idr || !data || !size || size > MaxH264FrameBytes)
+                return false;
+            *static_cast<QByteArray *>(p) = QByteArray(reinterpret_cast<const char *>(data), qsizetype(size));
+            return true;
+        };
+        if (!api.encode(encoder.get(), i == 2 ? 32 : i < 4 ? 30 : 24, i < 4 ? 500000 : 750000, key, &packet,
+                        fillRed, key ? saveKey : +write) ||
+            (key && !packet.contains(QByteArray::fromHex("00000167640c2a"))) || !decode(packet))
+            return 1;
+        if (i == 5) {
+            if (frame.handle)
+                return 1;
+            retained.clear();
+            continue;
+        }
+        if (!frame.handle)
+            return 1;
+        retained.emplace_back(frame.handle, frame.release);
+        if (!check())
+            return 1;
+    }
+    size = QSize(1280, 720);
+    encoder.reset(api.openEncoder(size.width(), size.height(), 30, 3'000'000));
+    const auto fill = [](void *, uint8_t *y, int stride, uint8_t *uv, int uvStride) {
+        return fillSize({1280, 720}, y, stride, uv, uvStride);
+    };
+    if (!encoder || !api.encode(encoder.get(), 30, 3'000'000, true, &packet, fill, saveKey) ||
+        !decode(packet) || !frame.handle)
+        return 1;
+    retained.emplace_back(frame.handle, frame.release);
+    decoder.reset();
+    if (!check())
+        return 1;
+    qInfo() << "PASS OpenH264 constrained High 4.2 -> FFmpeg, IDR, P, rate, texture pool and retained frame";
+    return 0;
+}
+#endif
+
 int decodeAdapters(bool intel)
 {
     using Handle = std::unique_ptr<void, void (*)(void *)>;
@@ -400,6 +488,12 @@ int decodeAdapters(bool intel)
 int main(int argc, char **argv)
 {
 #ifdef _WIN32
+#ifdef MINIREMOTE_SOFTWARE_H264
+    if (argc == 2 && std::strcmp(argv[1], "--software") == 0) {
+        QCoreApplication app(argc, argv);
+        return softwareLoopback();
+    }
+#endif
     if (argc == 2 && std::strcmp(argv[1], "--decode-dxva") == 0)
         return decodeAdapters(false);
 #ifdef MINIREMOTE_HAS_VPL
@@ -415,6 +509,9 @@ int main(int argc, char **argv)
 #ifdef _WIN32
 #ifdef MINIREMOTE_HAS_VPL
         qInfo("Use --intel to exercise QSV and oneVPL on Intel adapters.");
+#endif
+#ifdef MINIREMOTE_SOFTWARE_H264
+        qInfo("Use --software for OpenH264 and FFmpeg loopback.");
 #endif
         qInfo("Use --probe-dxva to check H.265/H.264 decoder creation on each Windows adapter.");
         qInfo("Use --decode-dxva to test H.264 decoding, resizing and texture leases on each adapter.");

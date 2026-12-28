@@ -23,6 +23,8 @@ public:
         VideoCodecs (*capabilities)(bool sending) = nullptr;
         std::unique_ptr<VideoPeer> (*create)(bool sending, const QHostAddress &local, const QHostAddress &remote,
                                              bool audio, bool input, VideoCodec codec) = nullptr;
+        // Optional direction-specific probe for the signed 720p30 fallback.
+        bool (*h264Fallback)(bool sending) = nullptr;
     };
 
     virtual ~VideoPeer() = default;

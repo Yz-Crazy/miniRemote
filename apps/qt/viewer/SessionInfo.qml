@@ -197,13 +197,15 @@ Popup {
                 }
                 Detail {
                     name: qsTr("编码模式")
-                    value: panel.info.videoReady ? (panel.info.hardwareVideo ? qsTr("硬件编码") : qsTr("软件编码 · libvpx"))
+                    value: panel.info.openH264Encoder ? qsTr("软件编码 · OpenH264")
+                           : panel.info.videoReady ? (panel.info.videoCodec === "H.264" ? qsTr("硬件编码") : qsTr("软件编码 · libvpx"))
                            : !panel.rtc && panel.presentation.previewAvailable ? qsTr("软件编码 · Qt") : "—"
                 }
                 Detail {
                     visible: panel.rtc
                     name: qsTr("解码模式")
                     value: !panel.info.videoReady ? "—"
+                           : panel.info.ffmpegDecoder ? qsTr("软件解码 · FFmpeg")
                            : panel.decoderName.length ? qsTr("硬件解码 · %1").arg(panel.decoderName)
                            : panel.info.hardwareVideo ? qsTr("硬件解码") : qsTr("软件解码 · libvpx")
                 }
@@ -213,6 +215,7 @@ Popup {
                     value: panel.dxgiError.length ? qsTr("DXGI 呈现失败")
                            : !panel.presentation.hasPreviewFrame ? "—"
                            : panel.nativeVideo && !panel.dxgiActive ? qsTr("等待 DXGI 提交")
+                           : panel.dxgiActive && panel.info.ffmpegDecoder ? qsTr("CPU 上传 · DXGI 独立交换链")
                            : panel.dxgiActive ? qsTr("GPU · DXGI 独立交换链")
                            : panel.gpuTexture ? qsTr("GPU · Metal 纹理") : qsTr("CPU · 图像转换")
                 }

@@ -590,6 +590,8 @@ void Session::acceptConnections()
             message.insert("codec_version", CodecVersion);
             // Protocol support only. Actual capabilities are bound to the signed request and approval.
             message.insert("h264_high51", true);
+            if (videoFactory_.h264Fallback)
+                message.insert("h264_fallback_version", 2);
         }
         if (transcript_.session.isEmpty() || transcript_.attempt.isEmpty() || transcript_.hostNonce.isEmpty() ||
             !sendSigned(message, "hello")) {
@@ -918,6 +920,8 @@ SessionDetails Session::details() const
     if (videoReady_) {
         current.videoCodec = videoProfile_.codec == VideoCodec::Vp8Libvpx ? "VP8" : "H.264";
         current.hardwareVideo = isHardwareH264(videoProfile_.codec);
+        current.openH264Encoder = softwareEncoder(videoProfile_.codec);
+        current.ffmpegDecoder = softwareDecoder(videoProfile_.codec);
         current.gameSupported = current.qualitySupported && videoProfile_.codec == VideoCodec::H264High51;
     }
     return current;
@@ -1278,7 +1282,7 @@ bool Session::receiveQuality(const QJsonObject &message)
 {
     const int index = message.value("tier").toInt(-1);
     const int sequence = message.value("seq").toInt();
-    if (!VideoQualityState::validTier(index) || sequence <= 0 ||
+    if (softwareH264(videoProfile_.codec) || !VideoQualityState::validTier(index) || sequence <= 0 ||
         (index == GameTier && videoProfile_.codec != VideoCodec::H264High51))
         return false;
     const auto purpose = qualityPurpose(message.value("type").toString(), sequence, index);
@@ -1361,8 +1365,11 @@ void Session::pollVideo()
         if (videoTrace_)
             traceVideo("video_start", {{"hardware_h264", isHardwareH264(videoProfile_.codec)},
                                        {"h264_high51", videoProfile_.codec == VideoCodec::H264High51},
+                                       {"openh264_encoder", softwareEncoder(videoProfile_.codec)},
+                                       {"ffmpeg_decoder", softwareDecoder(videoProfile_.codec)},
                                        {"audio", videoProfile_.audio}, {"loopback", socket_->peerAddress().isLoopback()}});
-        const auto codec = videoProfile_.codec == VideoCodec::Vp8Libvpx ? tr("VP8 软件编解码") : tr("H.264 硬件编解码");
+        const auto codec = videoProfile_.codec == VideoCodec::Vp8Libvpx ? tr("VP8 软件编解码")
+            : softwareH264(videoProfile_.codec) ? tr("H.264 · 720p30") : tr("H.264 硬件编解码");
         transition(Connected, videoProfile_.audio ? tr("WebRTC 视频已连接（%1 + Opus 系统声音）。").arg(codec)
                                                   : tr("WebRTC 视频已连接（%1）。").arg(codec));
         // Data can arrive between SDP negotiation and callback registration.
@@ -1494,20 +1501,34 @@ void Session::receiveHello(const QJsonObject &message)
         requestedDecoders_ = videoFactory_.capabilities(false);
         if (!message.value("h264_high51").toBool())
             requestedDecoders_.setFlag(VideoCodec::H264High51, false);
-        if (viewerVideo_ == ViewerVideo::HardwareH264Only)
+        // Keep the v1 masks and signature domains unchanged for legacy peers.
+        h264Fallback_ = viewerVideo_ == ViewerVideo::NativeH264Only && videoFactory_.h264Fallback &&
+                        message.value("h264_fallback_version").toInt() == 2;
+        if (h264Fallback_) {
             requestedDecoders_ &= HardwareCodecs;
+            if (!requestedDecoders_ && videoFactory_.h264Fallback(false))
+                requestedDecoders_ |= VideoCodec::H264Software;
+        } else {
+            requestedDecoders_.setFlag(VideoCodec::H264Software, false);
+            if (viewerVideo_ != ViewerVideo::Negotiated)
+                requestedDecoders_ &= HardwareCodecs;
+        }
         if (!requestedDecoders_) {
-            finish(viewerVideo_ == ViewerVideo::HardwareH264Only
-                       ? tr("主控端没有可用的 H.264 硬件解码器。") : tr("主控端没有可用的视频解码器。"), "close");
+            const auto reason = viewerVideo_ == ViewerVideo::HardwareH264Only
+                ? tr("主控端没有可用的 H.264 硬件解码器。")
+                : viewerVideo_ != ViewerVideo::NativeH264Only ? tr("主控端没有可用的视频解码器。")
+                : h264Fallback_ ? tr("主控端没有可用的 H.264 解码器或显示设备。")
+                                : tr("当前连接需要 H.264 硬解，请使用支持软件回退的新版客户端。");
+            finish(reason, "close");
             return;
         }
-        request.insert("video_decoders", requestedDecoders_.toInt());
+        request.insert(h264Fallback_ ? "h264_decoders_v2" : "video_decoders", requestedDecoders_.toInt());
     }
     request.insert("viewer_nonce", encode(transcript_.viewerNonce));
     request.insert("viewer_key", encode(transcript_.viewerKey));
     request.insert("proof", encode(transcript_.passwordProof(viewerVerificationKey_)));
     viewerVerificationKey_.clear();
-    if (transcript_.viewerNonce.isEmpty() || !sendSigned(request, requestPurpose(requestedDecoders_))) {
+    if (transcript_.viewerNonce.isEmpty() || !sendSigned(request, requestPurpose(requestedDecoders_, h264Fallback_))) {
         finish(tr("无法签署连接请求。"));
         return;
     }
@@ -1521,14 +1542,16 @@ void Session::receiveRequest(const QJsonObject &message)
     transcript_.viewerKey = field(message, "viewer_key", 1, MaxKeyBytes);
     const auto signature = field(message, "signature", 1, MaxSignatureBytes);
     const auto proof = field(message, "proof", PinBytes, PinBytes);
-    const auto decoders = readVideoCodecs(message.value("video_decoders"));
+    const bool fallback = message.contains("h264_decoders_v2");
+    const auto decoders = readVideoCodecs(message.value(fallback ? "h264_decoders_v2" : "video_decoders"), fallback);
     bool validProof = false;
     for (const auto &key : activeVerificationKeys())
         validProof |= sameSecret(proof, transcript_.passwordProof(key));
     if (!validProof || transcript_.viewerNonce.isEmpty() ||
         (siteMode() && fingerprint(transcript_.viewerKey) != sitePeers_.value(socket_->peerAddress().toString()).fingerprint) ||
-        (message.contains("video_decoders") && (!decoders || !previewEnabled_ || !usesVideo())) ||
-        !Identity::verify(transcript_.viewerKey, transcript_.bytes(requestPurpose(decoders)), signature)) {
+        (fallback && (!videoFactory_.h264Fallback || message.contains("video_decoders"))) ||
+        ((fallback || message.contains("video_decoders")) && (!decoders || !previewEnabled_ || !usesVideo())) ||
+        !Identity::verify(transcript_.viewerKey, transcript_.bytes(requestPurpose(decoders, fallback)), signature)) {
         finish(tr("主控身份或验证码验证失败。"), "denied");
         return;
     }
@@ -1544,6 +1567,13 @@ void Session::receiveRequest(const QJsonObject &message)
     QByteArray purpose = "approve";
     if (previewEnabled_ && usesVideo()) {
         auto encoders = videoFactory_.capabilities(true);
+        if (fallback) {
+            encoders &= HardwareCodecs;
+            if (!encoders && videoFactory_.h264Fallback(true))
+                encoders |= VideoCodec::H264Software;
+        } else {
+            encoders.setFlag(VideoCodec::H264Software, false);
+        }
         if (!decoders.testFlag(VideoCodec::H264High51))
             encoders.setFlag(VideoCodec::H264High51, false);
         videoProfile_.codec = selectVideoCodec(encoders, decoders ? decoders : VideoCodecs(VideoCodec::Vp8Libvpx));
@@ -1552,7 +1582,7 @@ void Session::receiveRequest(const QJsonObject &message)
             return;
         }
         if (decoders)
-            authorization.insert("video_encoders", encoders.toInt());
+            authorization.insert(fallback ? "h264_encoders_v2" : "video_encoders", encoders.toInt());
         videoProfile_.audio = shareSystemAudio_ && audioSupported();
         if (desktopMouse_ && controlAllowed() &&
             (socket_->peerAddress().isLoopback() || QNetworkInterface::allAddresses().contains(socket_->peerAddress())))
@@ -1560,12 +1590,12 @@ void Session::receiveRequest(const QJsonObject &message)
         videoProfile_.input = controlAllowed();
         videoProfile_.keyboard = keyboardAllowed();
         authorization.insert("video", QString::fromLatin1(videoProfile_.name()));
-        purpose = approvalPurpose(videoProfile_, decoders, encoders);
+        purpose = approvalPurpose(videoProfile_, decoders, encoders, fallback);
     } else if (previewEnabled_) {
         authorization.insert("preview", PreviewVersion);
     }
     const QJsonObject info{{"system", QSysInfo::prettyProductName().left(96)},
-                           {"quality_version", previewEnabled_ && usesVideo() ? 1 : 0},
+                           {"quality_version", previewEnabled_ && usesVideo() && !softwareH264(videoProfile_.codec) ? 1 : 0},
                            {"version", QCoreApplication::applicationVersion().left(32)},
                            {"capture", previewEnabled_ ? captureMethod_ : QString{}}};
     const auto infoSignature = identity_.sign(hostInfoBytes(transcript_, info));
@@ -1586,11 +1616,13 @@ void Session::receiveAuthorization(const QJsonObject &message)
 {
     const bool rtc = message.contains("video");
     // Legacy RTC approvals without negotiated capabilities imply VP8.
-    if (viewerVideo_ == ViewerVideo::HardwareH264Only && (!rtc || !requestedDecoders_)) {
+    if (viewerVideo_ != ViewerVideo::Negotiated && (!rtc || !requestedDecoders_)) {
         finish(tr("Windows full 主控仅支持原生 H.264 视频，请升级被控端后重连。"), "close");
         return;
     }
-    if ((rtc && !usesVideo()) || (usesVideo() && message.contains("preview")) ||
+    if (message.contains("h264_encoders_v2") != h264Fallback_ ||
+        (h264Fallback_ && message.contains("video_encoders")) ||
+        (rtc && !usesVideo()) || (usesVideo() && message.contains("preview")) ||
         (requestedDecoders_ && !rtc) || (!requestedDecoders_ && message.contains("video_encoders"))) {
         finish(tr("两端视频版本不匹配，请使用同一版本的客户端。"), "close");
         return;
@@ -1598,15 +1630,16 @@ void Session::receiveAuthorization(const QJsonObject &message)
     QByteArray purpose = "approve";
     VideoProfile profile;
     if (rtc) {
-        const auto encoders = requestedDecoders_ ? readVideoCodecs(message.value("video_encoders"))
-                                                 : VideoCodecs(VideoCodec::Vp8Libvpx);
+        const auto offered = message.value(h264Fallback_ ? "h264_encoders_v2" : "video_encoders");
+        const auto encoders = requestedDecoders_ ? readVideoCodecs(offered, h264Fallback_)
+                                                : VideoCodecs(VideoCodec::Vp8Libvpx);
         const auto decoders = requestedDecoders_ ? requestedDecoders_ : videoFactory_.capabilities(false);
         profile = VideoProfile::parse(message.value("video").toString(), selectVideoCodec(encoders, decoders));
         if (profile.codec == VideoCodec::None) {
             finish(tr("视频编解码能力或协商结果不匹配。"), "close");
             return;
         }
-        purpose = approvalPurpose(profile, requestedDecoders_, encoders);
+        purpose = approvalPurpose(profile, requestedDecoders_, encoders, h264Fallback_);
     }
     const auto signature = field(message, "signature", 1, MaxSignatureBytes);
     if (!Identity::verify(transcript_.hostKey, transcript_.bytes(purpose), signature)) {
@@ -1624,7 +1657,7 @@ void Session::receiveAuthorization(const QJsonObject &message)
         hostDetails_.hostSystem = info.value("system").toString().left(96).toStdString();
         hostDetails_.hostVersion = info.value("version").toString().left(32).toStdString();
         hostDetails_.captureMethod = info.value("capture").toString().left(16).toStdString();
-        hostDetails_.qualitySupported = rtc && info.value("quality_version").toInt() == 1;
+        hostDetails_.qualitySupported = rtc && !softwareH264(profile.codec) && info.value("quality_version").toInt() == 1;
     }
     videoProfile_ = profile;
     authorizationMonotonicUs_ = rtc && role_ == Viewer
@@ -1715,6 +1748,7 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     }
     videoProfile_ = {};
     requestedDecoders_ = {};
+    h264Fallback_ = false;
     phaseTimer_.stop();
     if (role_ == Viewer) {
         discoveryTimer_.stop();

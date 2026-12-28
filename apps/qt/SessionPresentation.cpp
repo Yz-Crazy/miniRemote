@@ -44,6 +44,8 @@ QVariantMap SessionPresentation::sessionInfo() const
     if (details.videoReady) {
         info.insert("videoCodec", QString::fromStdString(details.videoCodec));
         info.insert("hardwareVideo", details.hardwareVideo);
+        info.insert("openH264Encoder", details.openH264Encoder);
+        info.insert("ffmpegDecoder", details.ffmpegDecoder);
     }
     return info;
 }

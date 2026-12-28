@@ -130,7 +130,7 @@ int main(int argc, char *argv[])
     SessionPresentation presentation(session);
 #ifdef MINIREMOTE_WEBRTC_VIDEO
 #ifdef MINIREMOTE_NATIVE_DXGI
-    session.setVideoFactory(remote::nativeVideoFactory, remote::Session::ViewerVideo::HardwareH264Only);
+    session.setVideoFactory(remote::nativeVideoFactory, remote::Session::ViewerVideo::NativeH264Only);
 #else
     session.setVideoFactory(remote::nativeVideoFactory);
 #endif

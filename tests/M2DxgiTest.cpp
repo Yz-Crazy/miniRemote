@@ -3,6 +3,9 @@
 #include "media/PreviewSource.h"
 #include "media/HardwareVideo.h"
 #include "windows/media/DxvaVideo.h"
+#ifdef MINIREMOTE_SOFTWARE_H264
+#include "windows/media/SoftwareVideo.h"
+#endif
 #ifdef MINIREMOTE_HAS_VPL
 #include "windows/media/IntelVideo.h"
 #endif
@@ -102,6 +105,45 @@ private slots:
         QTRY_VERIFY(!preview->dxgiActive() && preview->dxgiError().isEmpty());
     }
 
+    void unavailableSoftware_data()
+    {
+        QTest::addColumn<bool>("legacyHost");
+        QTest::addColumn<bool>("decoderAvailable");
+        QTest::newRow("old-host-no-software") << true << true;
+        QTest::newRow("missing-decoder") << false << false;
+        QTest::newRow("missing-encoder") << false << true;
+    }
+
+    void unavailableSoftware()
+    {
+        QFETCH(bool, legacyHost);
+        QFETCH(bool, decoderAvailable);
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        auto hostFactory = test::TestPeer::factory;
+        auto viewerFactory = test::TestPeer::factory;
+        if (!legacyHost)
+            hostFactory.h264Fallback = [](bool) { return false; };
+        viewerFactory.h264Fallback = decoderAvailable ? +[](bool) { return true; } : +[](bool) { return false; };
+        host.setVideoFactory(hostFactory);
+        viewer.setVideoFactory(viewerFactory, Session::ViewerVideo::NativeH264Only);
+        int captures = 0;
+        PreviewSource source(host, [&] {
+            ++captures;
+            return QImage(320, 180, QImage::Format_RGB32);
+        });
+        QVERIFY(host.startListening(0));
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        const auto error = legacyHost ? "新版客户端" : decoderAvailable ? "没有共同可用" : "解码器或显示设备";
+        QTRY_VERIFY(viewer.status().contains(error));
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QCOMPARE(viewer.state(), Session::Idle);
+        QCOMPARE(captures, 0);
+        QVERIFY(!viewer.hasPreviewFrame());
+    }
+
     void nativeSessionWindow_data()
     {
         QTest::addColumn<bool>("baseOnly");
@@ -128,7 +170,7 @@ private slots:
             };
         }
         host.setVideoFactory(factory);
-        viewer.setVideoFactory(nativeVideoFactory, Session::ViewerVideo::HardwareH264Only);
+        viewer.setVideoFactory(nativeVideoFactory, Session::ViewerVideo::NativeH264Only);
         QImage picture(320, 180, QImage::Format_RGB32);
         picture.fill(Qt::red);
         PreviewSource source(host, [&] { return picture; });
@@ -242,6 +284,69 @@ private slots:
         viewer.disconnectPeer();
         QTRY_VERIFY(!IsWindow(child));
     }
+
+#ifdef MINIREMOTE_SOFTWARE_H264
+    void softwareSession_data()
+    {
+        QTest::addColumn<bool>("softEncode");
+        QTest::addColumn<bool>("softDecode");
+        QTest::newRow("openh264-ffmpeg") << true << true;
+        QTest::newRow("openh264-hardware") << true << false;
+        QTest::newRow("hardware-ffmpeg") << false << true;
+    }
+
+    void softwareSession()
+    {
+        QFETCH(bool, softEncode);
+        QFETCH(bool, softDecode);
+        if ((softEncode && !supportsSoftwareH264(true)) || (softDecode && !supportsSoftwareH264(false)))
+            QSKIP("requires optional software runtime");
+        if ((!softEncode && !nativeVideoFactory.capabilities(true).testFlag(VideoCodec::H264Hardware)) ||
+            (!softDecode && !nativeVideoFactory.capabilities(false).testFlag(VideoCodec::H264Hardware)))
+            QSKIP("requires matching hardware codec");
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        auto software = nativeVideoFactory;
+        // Remove only hardware availability. Exercise the production runtime
+        // probe, signed negotiation, RTC factories and presentation unchanged.
+        software.capabilities = [](bool) { return VideoCodecs(VideoCodec::Vp8Libvpx); };
+        host.setVideoFactory(softEncode ? software : nativeVideoFactory);
+        viewer.setVideoFactory(softDecode ? software : nativeVideoFactory, Session::ViewerVideo::NativeH264Only);
+        SessionPresentation presentation(viewer);
+        PreviewSource source(host, [] {
+            QImage image(320, 180, QImage::Format_RGB32);
+            image.fill(Qt::red);
+            return image;
+        });
+        QVERIFY(host.startListening(0));
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{"presentation", QVariant::fromValue(&presentation)}, {"deviceId", host.deviceId()}});
+        engine.load(QUrl("qrc:/viewer/SessionWindow.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        auto *preview = window->findChild<PreviewItem *>();
+        QVERIFY(preview);
+        preview->beginAttempt();
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY_WITH_TIMEOUT(preview->dxgiActive() || viewer.state() == Session::Idle, 10000);
+        QVERIFY2(preview->dxgiActive(), qPrintable(viewer.status() + " / " + host.status()));
+        QCOMPARE(viewer.details().openH264Encoder, softEncode);
+        QCOMPARE(viewer.details().ffmpegDecoder, softDecode);
+        QCOMPARE(host.hardwareEncoding(), !softEncode);
+        QCOMPARE(preview->decoderName() == "FFmpeg", softDecode);
+        QVERIFY(!viewer.details().qualitySupported && !viewer.requestQuality(1));
+        QVERIFY(!viewer.details().gameSupported && !viewer.requestQuality(3));
+        QCOMPARE(host.videoQuality().fps, 30);
+        QTRY_VERIFY(viewer.previewFrame().pixelColor(10, 10).red() > 200);
+        qInfo() << "session decoder" << preview->decoderName();
+        viewer.disconnectPeer();
+        QTRY_COMPARE(host.state(), Session::Idle);
+        QVERIFY(!viewer.hasPreviewFrame());
+    }
+#endif
 
     void dxgiPreview_data()
     {

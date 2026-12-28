@@ -22,9 +22,9 @@ struct VideoProfile {
     static VideoProfile parse(const QString &name, VideoCodec codec);
 };
 
-VideoCodecs readVideoCodecs(const QJsonValue &value);
-QByteArray requestPurpose(VideoCodecs decoders);
-QByteArray approvalPurpose(const VideoProfile &profile, VideoCodecs decoders, VideoCodecs encoders);
+VideoCodecs readVideoCodecs(const QJsonValue &value, bool fallback = false);
+QByteArray requestPurpose(VideoCodecs decoders, bool fallback = false);
+QByteArray approvalPurpose(const VideoProfile &profile, VideoCodecs decoders, VideoCodecs encoders, bool fallback = false);
 
 inline constexpr int MaxMessageBytes = 4096;
 inline constexpr int MaxSdpBytes = 16 * 1024;
