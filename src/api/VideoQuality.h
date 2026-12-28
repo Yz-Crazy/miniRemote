@@ -48,6 +48,7 @@ constexpr bool compatibleVideoImplementations(VideoImplementation encoder, Video
            (avc(encoder) && avc(decoder));
 }
 
+// The global catalog includes hardware-only rates. Use the overload below for a route.
 constexpr bool isVideoTarget(VideoPresetId preset, int fps)
 {
     for (const auto &item : VideoPresets) {
@@ -59,6 +60,17 @@ constexpr bool isVideoTarget(VideoPresetId preset, int fps)
         }
     }
     return false;
+}
+
+constexpr bool isVideoTarget(VideoPresetId preset, int fps, VideoImplementation encoder, VideoImplementation decoder)
+{
+    if (!compatibleVideoImplementations(encoder, decoder) || !isVideoTarget(preset, fps))
+        return false;
+
+    // The product limit applies to OpenH264 in either direction, including mixed routes.
+    if (encoder == VideoImplementation::OpenH264 || decoder == VideoImplementation::OpenH264)
+        return fps == 30 || fps == 60;
+    return true;
 }
 
 // Concrete transport settings. The v3 tier indices and ceilings below are
