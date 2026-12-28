@@ -172,6 +172,8 @@ void PreviewItem::presentDxgi()
     if (lastPainted_ == revision_)
         return;
     lastPainted_ = revision_;
+    if (frameSource_ && frameSource_->recoveringVideo())
+        frameSource_->framePresented();
     ++presentedFrames_;
     swapDelayNs_ += frameClock_.nsecsElapsed();
     ++swapSamples_;

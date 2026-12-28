@@ -74,6 +74,8 @@ ctest --test-dir $b -R '^(m1-core|m1-software-h264|m2-dxgi-preview(-scale-150)?)
 
 ### Windows Intel H.264 编解码
 
+检查日志中的 `oneVPL stage=encode_sync` 和 `oneVPL stage=decode_sync`。状态 1 表示等待 500 ms 后异步工作仍在进行。编码端应在位流描述符离开作用域前关闭编码器和会话，解码端应先关闭解码器再释放表面。记录超时方向与下一次打开结果，单次解码失败沿用原关键帧判定规则。
+
 在 Windows x64 `full` 配置中增加 `-DMINIREMOTE_VPL_HEADERS=<libvpl>/api`。使用 `third_party/versions.lock` 固定的 Intel libvpl 头文件。系统目录需有驱动提供的 `libvpl.dll` 和可用的 Intel 硬件运行时。测试保留原 DXGI 索引，名称相同的适配器按 LUID 区分。
 
 1. 在构建目录运行 `ctest -R '^m1-intel-h264$' -V --no-tests=error`，或设置 `$env:QT_FORCE_STDERR_LOGGING='1'` 后运行 `./m1-h264-tests.exe --intel`。未打开任何 Intel 硬解时返回 77。只记录实际执行的适配器和方向。
@@ -297,6 +299,13 @@ Select-String -Path .\capture-cpu.log,.\capture-auto.log -Pattern "capture_path=
 2. 每轮打开「会话信息」，在未被面板遮挡的画面上继续操作。保持画面动态，例如在被控端本地持续滚动，等至少 3 秒，记录编解码器、画面传递、实际分辨率、ICE RTT、帧延时、接收和呈现帧率、丢包率、编码码率。截图前遮挡地址。复测最卡的组合时只改变声音开关。
 3. 在拖动期间撤销授权，核对按键释放和画面持续更新。断开并重连，检查没有旧画面和输入重放。按 A2 测量物理输入反馈和唯一帧呈现，单独保存原始拍屏和测量记录。
 
+## Windows 运行中编解码恢复
+
+1. 在原生 v3 构建上用 `dumpbin /exports miniremote_m0_rtc.dll` 核对 `remoteVideoCreateHevcV1`、`remoteVideoCreateRoutedV1` 和 `remoteVideoCodecFailed`。运行 `ctest --test-dir out/build/codec-001 -R '^(video-recovery|m1-video|m2-dxgi-preview)$' --output-on-failure`，按本地构建目录调整路径。
+2. `video-recovery` 通过测试替身覆盖编码、解码、同卡 DXVA、换卡、High 5.1 回到 High 4.2、OpenH264、FFmpeg、音频线程重启、同时失败、选定设备消失、普通 RTC 错误、恢复超时、候选耗尽、撤销、断开、旧端及无效签名。检查旧轮次按键包被拒、首帧确认前不能控制、成功后再次失效会断开。
+3. 设置 `$env:MINIREMOTE_VIDEO_TRACE='1'`，运行 `.\m2-dxgi-tests.exe nativeSessionWindow:default`。默认选择 H.265 且双方首选卡均支持 H.264 时，窗口出画后会注入一次编码器致命错误。按 `session_id` 和 `attempt_id` 对齐两端 `video_pause`、下一轮 `video_start` 和 `video_recovered`，检查 `media_round` 递增、画质归零、两端 `elapsed_ms` 不超过 10000。没有恢复事件时只记录窗口测试结果。换用缺少新增导出的旧 DLL 验证正常出画。
+4. 双机使用正常 Qt 入口，在授权的故障测试环境复查真实编解码失效、按键和按钮释放、音频重启、撤销、应用退出和手动重新勾选控制。普通网络故障不应触发编解码重选。合成画面、回环和注入错误均不能替代真机设备故障及 A2、A3、A7、A8、A9 验收。
+
 ## M1 视频编解码协商
 
 新版 Windows full 两端均支持原生协商 v3 时，检查 DLL 导出 `remoteVideoCreateHevcV1`。设置 `MINIREMOTE_VIDEO_TRACE=1` 核对两端 `video_start.hardware_h265` 和主控 `video_first_present.gpu_texture`。
@@ -310,12 +319,12 @@ Select-String -Path .\capture-cpu.log,.\capture-auto.log -Pattern "capture_path=
 
 请求签名绑定解码能力，授权签名绑定双方能力和选定的媒体配置，SDP 签名沿用同一配置及当前会话和尝试。允许 VP8 的客户端与未声明版本的旧端通信时沿用原 VP8 配置与签名。协商不一致或无交集时结束会话，不能启动采集。重连重新检测。JPEG 不参与协商。
 
-Windows `full` 使用已锁定的 `MINIREMOTE_NV_HEADERS` 编译，运行时从系统目录加载驱动。D3D11 纹理编码使用主屏所在设备。发送端试建 1080p60 NVENC，缺少 NVENC 时按适配器顺序尝试已启用的 AMF 或 QSV。接收端检查 NVDEC H.264 8 位 4:2:0 能力及解析器，缺少 NVDEC 时检查 AMF、oneVPL 或 DXVA。Mac 接收端试建强制硬解的 VideoToolbox 会话。探测不等于实际吞吐。硬编不使用 B 帧，按 RTC 分配调整码率，关键帧带 SPS/PPS。奇数尺寸裁掉最右一列或最下一行。会话内保持已签名的编解码格式。纹理编码失败后改用 CPU 回读并以关键帧恢复硬编，CPU 路径编码也失败或连续三次关键帧解码失败时关闭会话。
+Windows `full` 使用已锁定的 `MINIREMOTE_NV_HEADERS` 编译，运行时从系统目录加载驱动。D3D11 纹理编码使用主屏所在设备。发送端试建 1080p60 NVENC，缺少 NVENC 时按适配器顺序尝试已启用的 AMF 或 QSV。接收端检查 NVDEC H.264 8 位 4:2:0 能力及解析器，缺少 NVDEC 时检查 AMF、oneVPL 或 DXVA。Mac 接收端试建强制硬解的 VideoToolbox 会话。探测不等于实际吞吐。硬编不使用 B 帧，按 RTC 分配调整码率，关键帧带 SPS/PPS。奇数尺寸裁掉最右一列或最下一行。每轮媒体保持已签名的编解码格式。纹理编码失败后改用 CPU 回读并以关键帧恢复硬编。CPU 路径编码也失败或连续三次关键帧解码失败时，按双方协商结果执行恢复或断开。
 
 1. 重新构建原生库（含 `remoteVideoCreateV6`、`remoteVideoSendTexture`、`remoteVideoTakeFrame`、`remoteVideoSetWakeup`、`remoteVideoCanSubmit` 和 `remoteVideoStatsV3`），运行 `m1-video` 和 `pairing`，核对双端能力匹配、回退、无交集、签名绑定、旧版请求及重连清理。原生构建的 `nativeH264BridgeLoopback` 用固定 IDR 和编解码替身检查真实 PeerConnection、发送端可提交状态、错误 profile 拒绝、纹理引用释放、纹理失败后恢复 CPU 输入、奇数裁边、NV12 转换和编码失败上报，不能代替硬件验收。
 2. 源码构建可运行 `ctest --preset windows-release -R m1-h264-hardware -V`（Mac 换成 `macos-rtc`）。检查红色 IDR/P 帧和 320×180 → 640×360 → 320×180 切换。无硬解时跳过，记 `NOT_RUN`；仅在同时可用 NVENC 时额外检查编解码回环和码率切换。Windows `full` 包的 `bin` 目录包含该硬件测试程序。
 3. 使用同提交 Windows `full` 被控端和 Windows `full` 或 macOS `macos-rtc` 主控端，先用测试图，再用实际主屏。Windows `full` 主控仅有集显时检查 oneVPL 或 DXVA，所有硬解均不可用时验证 FFmpeg 回退，缺少兼容软件解码器时确认拒绝连接。换用能运行 NVENC 的被控端搭配 NVDEC 或 VideoToolbox 主控端，按协商结果确认「会话信息」为 H.265 或 H.264 硬件编解码，同时核对系统 GPU 视频引擎活动。记录两端版本、显卡、驱动、所选模式及出画情况。
-4. 两种模式都按下节切档、开启声音验证 Opus、断开重连，核对画面更新、控制授权和清屏。Windows `full` 主控只呈现原生 H.264，检查「GPU · DXGI 独立交换链」。故意提交没有原生纹理的 H.264 帧，确认窗口显示错误、清除视频并停用键鼠转发；重连确认恢复呈现。无桌面硬件条件的 CTest 不计入 A3。Mac 主控使用硬解和 Qt Metal 后端时核对「GPU · Metal 纹理」，切到软件后端或 VP8 后应显示「CPU · 图像转换」。以上不计为 A2 性能通过。
+4. 两种模式都按下节切档、开启声音验证 Opus、断开重连，核对画面更新、控制授权和清屏。Windows `full` 主控只呈现原生 H.265 或 H.264，检查「GPU · DXGI 独立交换链」。故意提交没有原生纹理的 H.264 帧，确认窗口显示错误、清除视频并停用键鼠转发；重连确认恢复呈现。无桌面硬件条件的 CTest 不计入 A3。Mac 主控使用硬解和 Qt Metal 后端时核对「GPU · Metal 纹理」，切到软件后端或 VP8 后应显示「CPU · 图像转换」。以上不计为 A2 性能通过。
 
 在有图形会话和硬解的 Mac 上运行 `ctest --preset macos-dev -R m1-metal-preview -V`，确认 `metalPreview` 实际执行。用固定红色 IDR 验证 VideoToolbox 解码、Metal 颜色转换、Qt 窗口画面和清屏。测试在 CPU 回读时返回蓝色，检查 GPU 模式下回读次数为零，并验证无原生纹理时回退到蓝色。窗口抓图仅用于测试，不能替代双机 WebRTC 联测。
 

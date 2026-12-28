@@ -10,15 +10,42 @@
 
 #include <QHostAddress>
 #include <QImage>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
+#include <vector>
 
 namespace remote {
 
+// Local only. Never send Windows device identifiers to the other endpoint.
+struct VideoPath {
+    std::uint64_t device = 0;
+    enum Kind { Vendor, Dxva, Software } kind = Vendor;
+    bool hevc = false;
+    bool high51 = false;
+    bool operator==(const VideoPath &) const = default;
+};
+
+struct NativePlan {
+    VideoOffer offer;
+    VideoPath avc;
+    VideoPath hevc;
+
+    VideoPath path(VideoCodec codec, bool sending) const
+    {
+        if (sending ? softwareEncoder(codec) : softwareDecoder(codec))
+            return {0, VideoPath::Software};
+        auto selected = codec == VideoCodec::H265Main41 ? hevc : avc;
+        selected.high51 = codec == VideoCodec::H264High51;
+        return selected;
+    }
+};
+
 class VideoPeer {
 public:
-    enum class State { Negotiating, Ready, Failed };
+    enum class State { Negotiating, Ready, Failed, CodecFailed };
     struct Factory {
         VideoCodecs (*capabilities)(bool sending) = nullptr;
         std::unique_ptr<VideoPeer> (*create)(bool sending, const QHostAddress &local, const QHostAddress &remote,
@@ -27,6 +54,11 @@ public:
         bool (*h264Fallback)(bool sending) = nullptr;
         // Available only with the optional HEVC factory. Older DLLs keep v1/v2.
         VideoOffer (*nativeOffer)(bool sending) = nullptr;
+        NativePlan (*probe)(bool sending, std::span<const VideoPath> excluded) = nullptr;
+        std::unique_ptr<VideoPeer> (*createRouted)(bool sending, const QHostAddress &local, const QHostAddress &remote,
+                                                   bool audio, bool input, VideoCodec codec, VideoPath path,
+                                                   bool &deviceMissing) = nullptr;
+        bool canRecover() const { return nativeOffer && probe && createRouted; }
     };
 
     virtual ~VideoPeer() = default;

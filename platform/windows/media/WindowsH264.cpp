@@ -85,10 +85,10 @@ const RemoteH264 &windowsH264Sender(bool hevc)
 
 void *openNvdec(const VideoAdapter &adapter);
 
-void *openWindowsDecoder(std::span<const VideoAdapter> adapters, bool hevc)
+void *openWindowsDecoder(std::span<const VideoAdapter> adapters, bool hevc, DecoderMode mode)
 {
     for (const auto &adapter : adapters) {
-        if (adapter.desc.VendorId == 0x10de) {
+        if (mode != DecoderMode::Dxva && adapter.desc.VendorId == 0x10de) {
             if (auto *decoder = (hevc ? openNvdecHevc : openNvdec)(adapter)) {
                 const auto &api = hevc ? nvidiaHevc() : hardwareVideo();
                 if (!hevc)
@@ -107,17 +107,19 @@ void *openWindowsDecoder(std::span<const VideoAdapter> adapters, bool hevc)
             }
         }
 #ifdef MINIREMOTE_HAS_VPL
-        if (adapter.desc.VendorId == 0x8086) {
+        if (mode != DecoderMode::Dxva && adapter.desc.VendorId == 0x8086) {
             if (auto *decoder = (hevc ? openIntelHevcDecoder : openIntelDecoder)(adapter))
                 return new Receiver{intelVideo(), decoder};
         }
 #endif
 #ifdef MINIREMOTE_HAS_AMF
-        if (adapter.desc.VendorId == 0x1002) {
+        if (mode != DecoderMode::Dxva && adapter.desc.VendorId == 0x1002) {
             if (auto *decoder = (hevc ? openAmdHevcDecoder : openAmdDecoder)(adapter))
                 return new Receiver{amdVideo(), decoder};
         }
 #endif
+        if (mode == DecoderMode::Vendor)
+            continue;
         if (auto *decoder = hevc ? openDxvaHevcDecoder(adapter) : openDxvaDecoder(adapter, true))
             return new Receiver{dxvaVideo(), decoder};
     }

@@ -960,6 +960,13 @@ private:
             status = remoteVideoPoll(host.get(), &description);
         }
         QCOMPARE(status, -1);
+#ifdef Q_OS_WIN
+        if (auto failed = reinterpret_cast<decltype(&remoteVideoCodecFailed)>(
+                QLibrary::resolve("miniremote_m0_rtc", "remoteVideoCodecFailed"))) {
+            QVERIFY(failed(host.get()));
+            QVERIFY(!failed(viewer.get()));
+        }
+#endif
         QVERIFY(!remoteVideoCanSubmit(host.get(), nullptr, nullptr));
         host.reset();
         QCOMPARE(probe.released.load(), leases);

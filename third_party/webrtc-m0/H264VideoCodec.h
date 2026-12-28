@@ -51,6 +51,7 @@ inline bool matchesHardwareFormat(const webrtc::CodecParameterMap &parameters, b
 // V6 and HEVC use the same frame callbacks, but distinct codec factories and SDP.
 struct H264Backend {
     RemoteH264 api;
+    RemoteVideoRoute route{};
     bool high51 = false;
     bool hevc = false;
     webrtc::VideoCodecType codecType() const
@@ -200,8 +201,11 @@ public:
         } else {
             if (textureEncoder_)
                 closeEncoder();
-            if (!encoder_)
-                encoder_ = api.openEncoder(width_, height_, fps, bitrate_);
+            if (!encoder_) {
+                const auto &route = backend_->route;
+                encoder_ = route.openEncoder ? route.openEncoder(route.context, width_, height_, fps, bitrate_)
+                                             : api.openEncoder(width_, height_, fps, bitrate_);
+            }
             job.pixels = buffer->ToI420();
             if (!encoder_ || !job.pixels || job.pixels->width() != width_ || job.pixels->height() != height_ ||
                 !api.encode(encoder_, fps, bitrate_, needKey_, &job, fill, write) || !job.image.size())
@@ -288,7 +292,8 @@ public:
         Release();
         if (settings.codec_type() != backend_->codecType())
             return false;
-        decoder_ = backend_->api.openDecoder();
+        const auto &route = backend_->route;
+        decoder_ = route.openDecoder ? route.openDecoder(route.context) : backend_->api.openDecoder();
         if (!decoder_)
             backend_->failed = true;
         return decoder_ != nullptr;

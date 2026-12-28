@@ -63,6 +63,8 @@ public:
     bool hasPreviewFrame() const { return !previewFrame_.isNull(); }
     SessionDetails details() const override;
     SessionStats stats() const override { return liveStats_; }
+    bool recoveringVideo() const;
+    void framePresented();
     void tracePresentation(double fps, double swapMs, bool gpuTexture, bool dxgi) const;
     void traceFirstSwap(qint64 clickToFirstSwapMs, bool gpuTexture, bool dxgi) const;
     void setCaptureMethod(const QString &method);
@@ -155,8 +157,19 @@ private:
     void receive(const QString &text);
     void receivePreview(const QByteArray &jpeg);
     void startVideo();
+    void resetMedia();
+    void codecFailure();
+    bool pauseVideo(bool localFailure);
+    bool receiveRecovery(QJsonObject message);
+    bool sendRecovery(const QString &type, QJsonObject fields = {});
+    void probeRecovery();
+    void selectRecovery();
+    void completeRecovery();
+    void failRecovery();
+    const Transcript &mediaTranscript() const;
     void sampleStats();
     void traceVideo(const char *event, QJsonObject fields = {}) const;
+    bool releaseInput(const char *trigger, QDeadlineTimer started, bool revoke);
     bool stopInput(const char *trigger, QDeadlineTimer started = QDeadlineTimer::current(Qt::PreciseTimer));
     void startAudio();
     void stopAudio();
@@ -219,6 +232,17 @@ private:
     VideoCodecs requestedDecoders_;
     bool h264Fallback_ = false;
     VideoOffer nativeDecoders_;
+    struct Recovery {
+        enum Phase { Disabled, Armed, Pausing, Probing, AwaitSelection, Restarting, AwaitResume, Complete };
+        Phase phase = Disabled;
+        int round = 0;
+        QDeadlineTimer deadline;
+        NativePlan plan;
+        VideoOffer remote;
+        std::vector<VideoPath> excluded;
+        Transcript media;
+    } recovery_;
+    QTimer recoveryTimer_;
     VideoProfile videoProfile_;
     std::unique_ptr<VideoPeer> video_;
     InputReceiver inputReceiver_;

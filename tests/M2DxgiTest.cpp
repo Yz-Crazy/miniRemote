@@ -24,6 +24,36 @@
 
 using namespace remote;
 
+// Keep the real PeerConnection and hardware callbacks. Inject a fatal codec
+// result only after the first frame has reached the native window.
+class FailingEncoder final : public VideoPeer {
+public:
+    explicit FailingEncoder(std::unique_ptr<VideoPeer> peer) : peer_(std::move(peer)) {}
+    static inline bool fail = false;
+    State poll(QByteArray &description) override
+    {
+        return std::exchange(fail, false) ? State::CodecFailed : peer_->poll(description);
+    }
+    bool setRemoteDescription(const QByteArray &sdp) override { return peer_->setRemoteDescription(sdp); }
+    bool configure(const VideoQuality &quality) override { return peer_->configure(quality); }
+    bool canSubmit() override { return peer_->canSubmit(); }
+    bool submit(const QImage &image) override { return peer_->submit(image); }
+    bool submitTexture(const CaptureFrame &frame) override { return peer_->submitTexture(frame); }
+    void setWakeup(std::function<void()> ready, std::function<void()> resume) override
+    {
+        peer_->setWakeup(std::move(ready), std::move(resume));
+    }
+    PreviewFrame takeFrame() override { return peer_->takeFrame(); }
+    std::optional<RemoteVideoStats> sampleStats() override { return peer_->sampleStats(); }
+    bool sendAudio(const AudioFrames::Block &block) override { return peer_->sendAudio(block); }
+    bool readAudio(AudioFrames::Block &block) override { return peer_->readAudio(block); }
+    bool sendInput(const InputPacket &packet) override { return peer_->sendInput(packet); }
+    bool readInput(InputPacket &packet) override { return peer_->readInput(packet); }
+
+private:
+    std::unique_ptr<VideoPeer> peer_;
+};
+
 class DxgiTest : public QObject {
     Q_OBJECT
 
@@ -179,18 +209,43 @@ private slots:
                 return nativeVideoFactory.capabilities(sending) & VideoCodec::H264Hardware;
             };
         }
-        if (disableHevc) {
+        // A second hardware probe can give a different result under transient load.
+        // Record the actual initial offers on the Qt thread, before any recovery worker runs.
+        static thread_local VideoOffer encoders, decoders;
+        static thread_local bool blockHevc;
+        encoders = decoders = {};
+        blockHevc = disableHevc;
+        if (factory.nativeOffer) {
             factory.nativeOffer = [](bool sending) {
                 auto offer = nativeVideoFactory.nativeOffer(sending);
-                offer.hevc = -1;
-                return offer;
+                if (sending && blockHevc)
+                    offer.hevc = -1;
+                return (sending ? encoders : decoders) = offer;
             };
         }
-        const auto expectedCodec = factory.nativeOffer
-            ? selectNativeCodec(factory.nativeOffer(true), nativeVideoFactory.nativeOffer(false))
-            : VideoCodec::H264Hardware;
+        if (factory.canRecover()) {
+            factory.probe = [](bool sending, std::span<const VideoPath> excluded) {
+                auto plan = nativeVideoFactory.probe(sending, excluded);
+                if (sending && blockHevc)
+                    plan.offer.hevc = -1;
+                (sending ? encoders : decoders) = plan.offer;
+                return plan;
+            };
+            factory.createRouted = [](bool sending, const QHostAddress &local, const QHostAddress &peer, bool audio,
+                                      bool input, VideoCodec codec, VideoPath path, bool &missing) -> std::unique_ptr<VideoPeer> {
+                auto rtc = nativeVideoFactory.createRouted(sending, local, peer, audio, input, codec, path, missing);
+                if (rtc && codec == VideoCodec::H265Main41)
+                    return std::make_unique<FailingEncoder>(std::move(rtc));
+                return rtc;
+            };
+        }
         host.setVideoFactory(factory);
-        viewer.setVideoFactory(nativeVideoFactory, Session::ViewerVideo::NativeOnly);
+        auto receiver = nativeVideoFactory;
+        if (factory.nativeOffer) {
+            receiver.nativeOffer = factory.nativeOffer;
+            receiver.probe = factory.probe;
+        }
+        viewer.setVideoFactory(receiver, Session::ViewerVideo::NativeOnly);
         QImage picture(320, 180, QImage::Format_RGB32);
         picture.fill(Qt::red);
         PreviewSource source(host, [&] { return picture; });
@@ -221,7 +276,10 @@ private slots:
         QVERIFY(viewer.details().hardwareVideo && preview->gpuTexture());
         if (baseOnly)
             QVERIFY(!viewer.details().gameSupported);
+        const auto expectedCodec = factory.nativeOffer ? selectNativeCodec(encoders, decoders) : VideoCodec::H264Hardware;
+        QVERIFY(expectedCodec != VideoCodec::None);
         const bool hevc = expectedCodec == VideoCodec::H265Main41;
+        const bool testRecovery = factory.canRecover() && hevc && encoders.avc == 0 && decoders.avc == 0;
         QCOMPARE(viewer.details().videoCodec, std::string(hevc ? "H.265" : "H.264"));
         if (hevc)
             QVERIFY(!viewer.details().gameSupported && !viewer.requestQuality(3));
@@ -306,6 +364,26 @@ private slots:
         click(full);
         QTRY_COMPARE(window->visibility(), QWindow::Maximized);
         QTRY_VERIFY(matchesWindow());
+        if (testRecovery) {
+            const auto id = viewer.peerId();
+            const auto password = host.temporaryPassword();
+            QScopedValueRollback<bool> failed(FailingEncoder::fail, true);
+            QTRY_VERIFY(viewer.recoveringVideo() || viewer.state() == Session::Idle);
+            QVERIFY2(viewer.recoveringVideo(), qPrintable(viewer.status() + " / " + host.status()));
+            QVERIFY(!viewer.sendInput({InputEvent::ButtonDown, 1}));
+            QTRY_VERIFY_WITH_TIMEOUT(!viewer.recoveringVideo(), 10000);
+            QVERIFY2(viewer.state() == Session::Connected, qPrintable(viewer.status() + " / " + host.status()));
+            QCOMPARE(viewer.peerId(), id);
+            QCOMPARE(host.temporaryPassword(), password);
+            QCOMPARE(viewer.details().videoCodec, std::string("H.264"));
+            QCOMPARE(viewer.details().qualityIndex, 0);
+            QVERIFY(preview->dxgiActive() && preview->gpuTexture());
+            QVERIFY(host.inputReleaseReport().contains("video_recovery"));
+            QVERIFY(viewer.sendInput({InputEvent::ButtonDown, 1}));
+            QTRY_COMPARE(clicks.size(), 2);
+            QVERIFY(viewer.sendInput({InputEvent::ReleaseAll}));
+            qInfo() << "Recovered H.265 -> H.264" << preview->decoderName();
+        }
         viewer.disconnectPeer();
         QTRY_VERIFY(!IsWindow(child));
     }
@@ -340,6 +418,11 @@ private slots:
         auto software = nativeVideoFactory;
         // Remove only hardware availability. Exercise the production runtime
         // probe, signed negotiation, RTC factories and presentation unchanged.
+        software.probe = [](bool sending, std::span<const VideoPath>) {
+            NativePlan plan;
+            plan.offer.software = supportsSoftwareH264(sending);
+            return plan;
+        };
         software.nativeOffer = native ? +[](bool sending) {
             return VideoOffer{-1, -1, false, supportsSoftwareH264(sending)};
         } : nullptr;

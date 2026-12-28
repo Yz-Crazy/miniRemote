@@ -10,6 +10,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QThreadPool>
+#include <QFutureWatcher>
+#include <QPromise>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkDatagram>
@@ -24,6 +27,7 @@
 #include <QWebSocket>
 #include <QWebSocketServer>
 #include <QtEndian>
+#include <algorithm>
 #include <limits>
 #include <optional>
 #include <utility>
@@ -36,6 +40,7 @@ constexpr int DiscoveryRetryMs = 300;
 constexpr int HandshakeMs = 8'000;
 constexpr int HeartbeatMs = 500;
 constexpr int HeartbeatTimeoutMs = 2'000;
+constexpr int RecoveryMs = 10'000;
 
 QString deviceIdFromFingerprint(const QByteArray &digest)
 {
@@ -165,6 +170,12 @@ Session::Session(Role role, const QString &directory, QObject *parent, int refre
     previewFrameTimer_.setSingleShot(true);
     previewFrameTimer_.setInterval(HeartbeatTimeoutMs);
     connect(&previewFrameTimer_, &QTimer::timeout, this, &Session::clearPreviewFrame);
+    recoveryTimer_.setSingleShot(true);
+    recoveryTimer_.setTimerType(Qt::PreciseTimer);
+    connect(&recoveryTimer_, &QTimer::timeout, this, [this] {
+        if (recoveringVideo())
+            finish(tr("视频恢复超时，请重新连接。"), "close");
+    });
     videoTimer_.setInterval(16);
     connect(&videoTimer_, &QTimer::timeout, this, &Session::pollVideo);
     statsTimer_.setInterval(1000);
@@ -593,6 +604,8 @@ void Session::acceptConnections()
             message.insert("h264_high51", true);
             if (videoFactory_.nativeOffer)
                 message.insert("native_video_version", 3);
+            if (videoFactory_.canRecover())
+                message.insert("video_recovery", 1);
             if (videoFactory_.h264Fallback)
                 message.insert("h264_fallback_version", 2);
         }
@@ -791,7 +804,7 @@ void Session::receive(const QString &text)
         finish(tr("设备连接验证超时。"), "close");
         return;
     }
-    const auto message = readMessage(text, video_ ? MaxVideoMessageBytes : MaxMessageBytes);
+    const auto message = readMessage(text, video_ || recoveringVideo() ? MaxVideoMessageBytes : MaxMessageBytes);
     const auto type = message.value("type").toString();
     if (role_ == Viewer && state() == Verifying && type == "hello") {
         receiveHello(message);
@@ -817,6 +830,9 @@ void Session::receive(const QString &text)
             videoKbps_ = message.value("video_kbps").toInt(-1);
             hostTiming_ = message.value("video_timing_v1").toObject();
         }
+    } else if (state() == Connected && type.startsWith("video_recover_") && !heartbeatDeadline_.hasExpired()) {
+        if (!receiveRecovery(message))
+            failRecovery();
     } else if (videoReady_ && state() == Connected && !heartbeatDeadline_.hasExpired() &&
                type == (role_ == Host ? "video_quality" : "video_quality_ack")) {
         if (!receiveQuality(message))
@@ -830,7 +846,8 @@ void Session::receive(const QString &text)
         }
         stopInput("control_revoked");
         emit changed();
-    } else if (video_ && state() == Connected && !heartbeatDeadline_.hasExpired() &&
+    } else if ((video_ || recovery_.phase == Recovery::Pausing) && state() == Connected &&
+               !heartbeatDeadline_.hasExpired() &&
                type == (role_ == Viewer ? "offer" : "answer")) {
         if (!receiveVideoDescription(message))
             finish(tr("视频协商消息无效。"), "close");
@@ -854,7 +871,8 @@ void Session::enablePreview()
 
 bool Session::canSendPreview() const
 {
-    if (!socket_ || !previewRequested() || heartbeatDeadline_.hasExpired())
+    if (!socket_ || !previewRequested() || heartbeatDeadline_.hasExpired() ||
+        recovery_.phase == Recovery::Pausing)
         return false;
     return usesVideo() ? videoReady_ : (!previewInFlight_ && socket_->bytesToWrite() == 0);
 }
@@ -915,7 +933,8 @@ SessionDetails Session::details() const
     current.viewerVersion = QCoreApplication::applicationVersion().toStdString();
     current.viewerSystem = QSysInfo::prettyProductName().toStdString();
     current.rtc = previewAvailable_ && usesVideo();
-    current.videoReady = videoReady_;
+    current.videoReady = videoReady_ && !recoveringVideo();
+    current.qualitySupported &= !recoveringVideo() && !softwareH264(videoProfile_.codec);
     current.qualityIndex = qualityState_.currentTier();
     current.qualityPending = qualityState_.pendingTier() >= 0;
     current.qualityRejected = qualityState_.rejected();
@@ -941,6 +960,7 @@ void Session::traceVideo(const char *event, QJsonObject fields) const
     fields.insert("role", role_ == Host ? "host" : "viewer");
     fields.insert("monotonic_us", QDeadlineTimer::current(Qt::PreciseTimer).deadlineNSecs() / 1000);
     fields.insert("quality_index", qualityState_.currentTier());
+    fields.insert("media_round", recovery_.round);
     qInfo("video_trace=%s", QJsonDocument(fields).toJson(QJsonDocument::Compact).constData());
 }
 
@@ -1139,12 +1159,12 @@ void Session::setControlAllowed(bool allowed)
 
 bool Session::sendInput(const InputEvent &event)
 {
-    if (role_ != Viewer || state() != Connected || !controlAllowed() || !videoProfile_.input || !videoReady_ ||
+    if (role_ != Viewer || recoveringVideo() || state() != Connected || !controlAllowed() || !videoProfile_.input || !videoReady_ ||
         !video_ || heartbeatDeadline_.hasExpired())
         return false;
     if (event.isKey() && (!keyboardAllowed() || !DesktopKeyboard::supported(event.value)))
         return false;
-    const auto packet = inputStream_.encode(transcript_, event);
+    const auto packet = inputStream_.encode(mediaTranscript(), event);
     if (packet.bytes.isEmpty())
         return false;
     if (video_->sendInput(packet))
@@ -1156,8 +1176,14 @@ bool Session::sendInput(const InputEvent &event)
 
 bool Session::stopInput(const char *trigger, QDeadlineTimer started)
 {
-    const bool release = controlAllowed() && videoProfile_.input && videoReady_;
-    inputAuthorization_.revokeSession();
+    return releaseInput(trigger, started, true);
+}
+
+bool Session::releaseInput(const char *trigger, QDeadlineTimer started, bool revoke)
+{
+    const bool release = controlAllowed() && videoProfile_.input && videoReady_ && (!revoke || !recoveringVideo());
+    if (revoke)
+        inputAuthorization_.revokeSession();
     inputStream_ = {};
     if (!release || role_ != Host || (!desktopInput() && !inputReceiver_))
         return true;
@@ -1225,19 +1251,278 @@ void Session::stopAudio()
     }
 }
 
+bool Session::recoveringVideo() const
+{
+    return recovery_.phase >= Recovery::Pausing && recovery_.phase < Recovery::Complete;
+}
+
+const Transcript &Session::mediaTranscript() const
+{
+    return recovery_.round ? recovery_.media : transcript_;
+}
+
+void Session::failRecovery()
+{
+    if (state() == Connected)
+        finish(tr("视频恢复失败或没有可用的编解码器，请重新连接。"), "close");
+}
+
+void Session::codecFailure()
+{
+    if (recovery_.phase == Recovery::Disabled || recovery_.phase == Recovery::Complete) {
+        finish(tr("视频编解码失败，请重新连接。"), "close");
+        return;
+    }
+    if (!pauseVideo(true))
+        failRecovery();
+}
+
+bool Session::sendRecovery(const QString &type, QJsonObject fields)
+{
+    if (heartbeatDeadline_.hasExpired() || recovery_.deadline.hasExpired())
+        return false;
+    auto message = transcript_.message("video_recover_" + type);
+    message.insert("round", recovery_.round);
+    message.insert("profile", QString::fromLatin1(videoProfile_.name()));
+    message.insert("fields", fields);
+    return sendSigned(message, "video-recovery/v1/" + writeMessage(message).toUtf8());
+}
+
+bool Session::pauseVideo(bool localFailure)
+{
+    auto &r = recovery_;
+    if (r.phase != Recovery::Armed && r.phase != Recovery::Restarting && r.phase != Recovery::AwaitResume)
+        return false;
+    if (r.phase == Recovery::Armed) {
+        r.deadline.setRemainingTime(RecoveryMs, Qt::PreciseTimer);
+        recoveryTimer_.start(RecoveryMs);
+    }
+    if (r.deadline.hasExpired() || heartbeatDeadline_.hasExpired())
+        return false;
+    const bool firstPause = r.phase == Recovery::Armed;
+    const auto path = r.plan.path(videoProfile_.codec, role_ == Host);
+    if (localFailure) {
+        if (std::find(r.excluded.begin(), r.excluded.end(), path) != r.excluded.end())
+            return false;
+        r.excluded.push_back(path);
+    }
+    if (videoTrace_)
+        traceVideo("video_pause", {{"local_failure", localFailure}, {"profile", QString::fromLatin1(videoProfile_.name())},
+                                   {"path_kind", int(path.kind)}});
+    r.phase = Recovery::Pausing;
+    // Keep the signed session grant intact. Revocation during this pause is permanent.
+    if (firstPause && !releaseInput("video_recovery", QDeadlineTimer::current(Qt::PreciseTimer), false)) {
+        inputAuthorization_.revokeLocal();
+        finish(tr("键鼠释放失败，请在本机检查按键状态。"), "close");
+        return false;
+    }
+    if (state() != Connected)
+        return false;
+    if (!sendRecovery("pause", {{"failed", localFailure}}))
+        return false;
+    videoTimer_.stop();
+    statsTimer_.stop();
+    previewRequested_ = false;
+    emit stopCapture();
+    clearPreviewFrame();
+    stopAudio();
+    transition(Connected, tr("正在恢复视频，已暂停键鼠控制。"));
+    return state() == Connected;
+}
+
+void Session::probeRecovery()
+{
+    auto &r = recovery_;
+    // Both peers have stopped polling before either closes its RTC channels.
+    r.phase = Recovery::Probing;
+    resetMedia();
+    if (state() != Connected)
+        return;
+    r.remote = {};
+    r.plan = {};
+    ++r.round;
+    r.media = transcript_;
+    r.media.attempt = fingerprint(transcript_.bytes("video-round/v1/" + QByteArray::number(r.round))).left(IdBytes);
+
+    auto *watcher = new QFutureWatcher<NativePlan>(this);
+    connect(watcher, &QFutureWatcher<NativePlan>::finished, this,
+            [this, watcher, attempt = r.media.attempt] {
+        watcher->deleteLater();
+        if (recovery_.phase != Recovery::Probing || recovery_.media.attempt != attempt)
+            return;
+        recovery_.plan = watcher->result();
+        if (!recovery_.plan.offer.valid() || recovery_.deadline.hasExpired() || heartbeatDeadline_.hasExpired()) {
+            failRecovery();
+            return;
+        }
+        if (role_ == Viewer) {
+            recovery_.phase = Recovery::AwaitSelection;
+            if (!sendRecovery("decoders", {{"offer", nativeOfferFields(recovery_.plan.offer)}}))
+                failRecovery();
+        } else {
+            selectRecovery();
+        }
+    });
+    // The worker owns only copies. A disconnect invalidates its result without waiting for a driver.
+    QPromise<NativePlan> promise;
+    watcher->setFuture(promise.future());
+    QThreadPool::globalInstance()->start([probe = videoFactory_.probe, sending = role_ == Host,
+                                          excluded = r.excluded, promise = std::move(promise)]() mutable {
+        promise.start();
+        promise.addResult(probe(sending, excluded));
+        promise.finish();
+    });
+}
+
+void Session::selectRecovery()
+{
+    auto &r = recovery_;
+    if (!r.remote.valid() || !r.plan.offer.valid())
+        return;
+    const auto codec = selectNativeCodec(r.plan.offer, r.remote);
+    if (codec == VideoCodec::None ||
+        !sendRecovery("select", {{"encoders", nativeOfferFields(r.plan.offer)},
+                                 {"decoders", nativeOfferFields(r.remote)}, {"codec", int(codec)}})) {
+        failRecovery();
+        return;
+    }
+    videoProfile_.codec = codec;
+    r.phase = Recovery::Restarting;
+    startVideo();
+}
+
+bool Session::receiveRecovery(QJsonObject message)
+{
+    auto &r = recovery_;
+    const auto signature = field(message, "signature", 1, MaxSignatureBytes);
+    message.remove("signature");
+    const auto type = message.value("type").toString();
+    const auto fields = message.value("fields").toObject();
+    const auto &key = role_ == Host ? transcript_.viewerKey : transcript_.hostKey;
+    if (r.phase == Recovery::Disabled || r.phase == Recovery::Complete ||
+        (recoveringVideo() && r.deadline.hasExpired()) || message.size() != 7 || !message.value("fields").isObject() ||
+        message.value("round").toInt(-1) != r.round || message.value("profile").toString() != videoProfile_.name() ||
+        !Identity::verify(key, transcript_.bytes("video-recovery/v1/" + writeMessage(message).toUtf8()), signature))
+        return false;
+    if (type == "video_recover_pause") {
+        if (fields.size() != 1 || !fields.value("failed").isBool())
+            return false;
+        if (r.phase != Recovery::Pausing && (!fields.value("failed").toBool() || !pauseVideo(false)))
+            return false;
+        probeRecovery();
+        return true;
+    }
+    if (type == "video_recover_decoders" && role_ == Host && r.phase == Recovery::Probing &&
+        !r.remote.valid() && fields.size() == 1) {
+        r.remote = readNativeOffer(fields.value("offer"));
+        if (!r.remote.valid())
+            return false;
+        selectRecovery();
+        return true;
+    }
+    if (type == "video_recover_select" && role_ == Viewer && r.phase == Recovery::AwaitSelection &&
+        fields.size() == 3 && fields.value("decoders") == nativeOfferFields(r.plan.offer)) {
+        const auto encoders = readNativeOffer(fields.value("encoders"));
+        const auto codec = selectNativeCodec(encoders, r.plan.offer);
+        if (codec == VideoCodec::None || fields.value("codec").toInt() != int(codec))
+            return false;
+        videoProfile_.codec = codec;
+        r.phase = Recovery::Restarting;
+        startVideo();
+        return true;
+    }
+    if (!fields.isEmpty() || !videoReady_)
+        return false;
+    if (type == "video_recover_presented" && role_ == Host && desktopFrameSent_) {
+        if (r.phase == Recovery::Pausing)
+            return true; // Crossed a new local failure before presentation was confirmed.
+        if (r.phase != Recovery::Restarting || !sendRecovery("resume"))
+            return false;
+        completeRecovery();
+        return true;
+    }
+    if (type == "video_recover_resume" && role_ == Viewer && r.phase == Recovery::AwaitResume && hasPreviewFrame()) {
+        completeRecovery();
+        return true;
+    }
+    return false;
+}
+
+void Session::framePresented()
+{
+    if (role_ != Viewer || recovery_.phase != Recovery::Restarting || !videoReady_ || !hasPreviewFrame())
+        return;
+    recovery_.phase = Recovery::AwaitResume;
+    if (!sendRecovery("presented"))
+        failRecovery();
+}
+
+void Session::completeRecovery()
+{
+    if (recovery_.deadline.hasExpired() || heartbeatDeadline_.hasExpired()) {
+        failRecovery();
+        return;
+    }
+    recoveryTimer_.stop();
+    recovery_.phase = Recovery::Complete;
+    if (videoTrace_)
+        traceVideo("video_recovered", {{"elapsed_ms", RecoveryMs - recovery_.deadline.remainingTime()},
+                                       {"profile", QString::fromLatin1(videoProfile_.name())}});
+    transition(Connected, tr("视频已恢复，当前画质为流畅。"));
+}
+
+void Session::resetMedia()
+{
+    stopAudio();
+    waitingForEncoder_ = desktopFrameSent_ = false;
+    previewRequested_ = false;
+    emit stopCapture();
+    videoTimer_.stop();
+    statsTimer_.stop();
+    liveStats_ = {};
+    previousStats_ = {};
+    captureStats_ = {};
+    hostTiming_ = {};
+    receivedFrames_ = 0;
+    jpegBytes_ = jpegDecodeNs_ = 0;
+    pongMs_ = -1;
+    emit statsChanged();
+    videoReady_ = false;
+    qualityState_.reset();
+    videoKbps_ = -1;
+    localDescriptionSent_ = false;
+    remoteDescriptionSet_ = false;
+    clearPreviewFrame();
+    video_.reset();
+}
+
 void Session::startVideo()
 {
     if (!socket_ || state() != Connected)
         return;
-    video_ = videoFactory_.create(role_ == Host, socket_->localAddress(), socket_->peerAddress(),
-                                  videoProfile_.audio, videoProfile_.input, videoProfile_.codec);
+    if (recoveringVideo())
+        videoDeadline_ = recovery_.deadline;
+    else
+        videoDeadline_.setRemainingTime(10'000, Qt::PreciseTimer);
+    const bool sending = role_ == Host;
+    bool deviceMissing = false;
+    if (recovery_.phase != Recovery::Disabled) {
+        const auto path = recovery_.plan.path(videoProfile_.codec, sending);
+        video_ = videoFactory_.createRouted(sending, socket_->localAddress(), socket_->peerAddress(),
+                                             videoProfile_.audio, videoProfile_.input, videoProfile_.codec, path, deviceMissing);
+    } else {
+        video_ = videoFactory_.create(sending, socket_->localAddress(), socket_->peerAddress(),
+                                      videoProfile_.audio, videoProfile_.input, videoProfile_.codec);
+    }
     if (!video_) {
-        finish(tr("无法初始化 WebRTC 视频。"), "close");
+        if (deviceMissing)
+            codecFailure();
+        else
+            finish(tr("无法初始化 WebRTC 视频。"), "close");
         return;
     }
     socket_->setMaxAllowedIncomingFrameSize(MaxVideoMessageBytes);
     socket_->setMaxAllowedIncomingMessageSize(MaxVideoMessageBytes);
-    videoDeadline_.setRemainingTime(10'000, Qt::PreciseTimer);
     videoTimer_.start();
     transition(Connected, tr("正在建立 WebRTC 视频连接。"));
 }
@@ -1251,8 +1536,11 @@ bool Session::receiveVideoDescription(const QJsonObject &message)
     const auto sdp = field(message, "sdp", 1, MaxSdpBytes);
     const auto signature = field(message, "signature", 1, MaxSignatureBytes);
     const auto &key = role_ == Viewer ? transcript_.hostKey : transcript_.viewerKey;
-    const auto payload = transcript_.videoBytes(message.value("type").toString(), sequence, sdp, videoProfile_);
-    if (sdp.isEmpty() || !Identity::verify(key, payload, signature) || !video_->setRemoteDescription(sdp))
+    const auto payload = mediaTranscript().videoBytes(message.value("type").toString(), sequence, sdp, videoProfile_);
+    if (sdp.isEmpty() || !Identity::verify(key, payload, signature))
+        return false;
+    // Authenticate in-flight SDP even if the selected device vanished before peer creation.
+    if (recovery_.phase != Recovery::Pausing && (!video_ || !video_->setRemoteDescription(sdp)))
         return false;
     remoteDescriptionSet_ = true;
     return true;
@@ -1260,7 +1548,8 @@ bool Session::receiveVideoDescription(const QJsonObject &message)
 
 bool Session::requestQuality(int index)
 {
-    if (role_ != Viewer || state() != Connected || !videoReady_ || !hasPreviewFrame() ||
+    if (role_ != Viewer || recoveringVideo() || softwareH264(videoProfile_.codec) ||
+        state() != Connected || !videoReady_ || !hasPreviewFrame() ||
         !hostDetails_.qualitySupported || heartbeatDeadline_.hasExpired() ||
         (index == GameTier && videoProfile_.codec != VideoCodec::H264High51) || !qualityState_.canRequest(index))
         return false;
@@ -1279,7 +1568,8 @@ bool Session::sendQuality(const QString &type, int index)
     auto message = transcript_.message(type);
     message.insert("seq", qualityState_.sequence());
     message.insert("tier", index);
-    return sendSigned(message, qualityPurpose(type, qualityState_.sequence(), index));
+    return sendSigned(message, qualityPurpose(type, qualityState_.sequence(), index)
+                      + (recovery_.round ? "/" + mediaTranscript().attempt.toHex() : QByteArray{}));
 }
 
 bool Session::receiveQuality(const QJsonObject &message)
@@ -1289,9 +1579,15 @@ bool Session::receiveQuality(const QJsonObject &message)
     if (softwareH264(videoProfile_.codec) || !VideoQualityState::validTier(index) || sequence <= 0 ||
         (index == GameTier && videoProfile_.codec != VideoCodec::H264High51))
         return false;
-    const auto purpose = qualityPurpose(message.value("type").toString(), sequence, index);
+    const auto purpose = qualityPurpose(message.value("type").toString(), sequence, index)
+        + (recovery_.round ? "/" + mediaTranscript().attempt.toHex() : QByteArray{});
     const auto &key = role_ == Host ? transcript_.viewerKey : transcript_.hostKey;
     if (!Identity::verify(key, transcript_.bytes(purpose), field(message, "signature", 1, MaxSignatureBytes)))
+        return false;
+    if (recovery_.phase == Recovery::Pausing)
+        return role_ == Host ? qualityState_.acceptRemoteRequest(sequence, index)
+                             : qualityState_.acceptAcknowledgement(sequence, index, !qualityDeadline_.hasExpired());
+    if (recoveringVideo())
         return false;
     if (role_ == Host) {
         if (!qualityState_.acceptRemoteRequest(sequence, index))
@@ -1329,6 +1625,10 @@ void Session::pollVideo()
     }
     QByteArray sdp;
     const auto state = video_->poll(sdp);
+    if (state == VideoPeer::State::CodecFailed) {
+        codecFailure();
+        return;
+    }
     if (state == VideoPeer::State::Failed || (videoReady_ && state != VideoPeer::State::Ready)) {
         finish(tr("WebRTC 视频连接失败。"), "close");
         return;
@@ -1337,7 +1637,7 @@ void Session::pollVideo()
         const QString type = role_ == Host ? "offer" : "answer";
         const int sequence = role_ == Host ? 1 : 2;
         auto message = transcript_.message(type);
-        const auto signature = identity_.sign(transcript_.videoBytes(type, sequence, sdp, videoProfile_));
+        const auto signature = identity_.sign(mediaTranscript().videoBytes(type, sequence, sdp, videoProfile_));
         message.insert("seq", sequence);
         message.insert("sdp", encode(sdp));
         message.insert("signature", encode(signature));
@@ -1364,8 +1664,10 @@ void Session::pollVideo()
         video_->sampleStats();
         statsClock_.start();
         statsTimer_.start();
-        if (videoProfile_.audio)
+        if (videoProfile_.audio) {
+            audioDeadline_ = heartbeatDeadline_.deadline();
             startAudio();
+        }
         if (videoTrace_)
             traceVideo("video_start", {{"hardware_h264", isHardwareH264(videoProfile_.codec)},
                                        {"hardware_h265", videoProfile_.codec == VideoCodec::H265Main41},
@@ -1376,7 +1678,7 @@ void Session::pollVideo()
         const auto codec = videoProfile_.codec == VideoCodec::Vp8Libvpx ? tr("VP8 软件编解码")
             : videoProfile_.codec == VideoCodec::H265Main41 ? tr("H.265 硬件编解码")
             : softwareH264(videoProfile_.codec) ? tr("H.264 · 720p30") : tr("H.264 硬件编解码");
-        transition(Connected, videoProfile_.audio ? tr("WebRTC 视频已连接（%1 + Opus 系统声音）。").arg(codec)
+        transition(Connected, recoveringVideo() ? tr("正在等待恢复后的新画面。") : videoProfile_.audio ? tr("WebRTC 视频已连接（%1 + Opus 系统声音）。").arg(codec)
                                                   : tr("WebRTC 视频已连接（%1）。").arg(codec));
         // Data can arrive between SDP negotiation and callback registration.
         receiveMedia();
@@ -1385,7 +1687,7 @@ void Session::pollVideo()
 
 void Session::receiveMedia()
 {
-    if (!video_ || !videoReady_ || state() != Connected || heartbeatDeadline_.hasExpired())
+    if (!video_ || !videoReady_ || recovery_.phase == Recovery::Pausing || state() != Connected || heartbeatDeadline_.hasExpired())
         return;
     if (role_ == Host && videoProfile_.input) {
         InputPacket packet;
@@ -1393,9 +1695,9 @@ void Session::receiveMedia()
         for (; remaining > 0 && video_ && !heartbeatDeadline_.hasExpired(); --remaining) {
             if (!video_->readInput(packet))
                 break;
-            if (!controlAllowed() || (!inputReceiver_ && !desktopMouse_))
+            if (recoveringVideo() || !controlAllowed() || (!inputReceiver_ && !desktopMouse_))
                 continue;
-            const auto event = inputStream_.decode(transcript_, packet);
+            const auto event = inputStream_.decode(mediaTranscript(), packet);
             if (!event || heartbeatDeadline_.hasExpired())
                 continue;
             if (event->isKey() && (!keyboardAllowed() || !DesktopKeyboard::supported(event->value)))
@@ -1506,7 +1808,14 @@ void Session::receiveHello(const QJsonObject &message)
         }
         if (viewerVideo_ == ViewerVideo::NativeOnly && videoFactory_.nativeOffer &&
             message.value("native_video_version").toInt() == 3) {
-            nativeDecoders_ = videoFactory_.nativeOffer(false);
+            if (videoFactory_.canRecover() && message.value("video_recovery").toInt() == 1) {
+                recovery_.phase = Recovery::Armed;
+                recovery_.plan = videoFactory_.probe(false, {});
+                nativeDecoders_ = recovery_.plan.offer;
+                request.insert("video_recovery", 1);
+            } else {
+                nativeDecoders_ = videoFactory_.nativeOffer(false);
+            }
             if (!nativeDecoders_.valid()) {
                 finish(tr("主控端没有可用的 H.265 或 H.264 解码器或显示设备。"), "close");
                 return;
@@ -1546,7 +1855,7 @@ void Session::receiveHello(const QJsonObject &message)
     request.insert("viewer_key", encode(transcript_.viewerKey));
     request.insert("proof", encode(transcript_.passwordProof(viewerVerificationKey_)));
     viewerVerificationKey_.clear();
-    const auto purpose = nativeDecoders_.valid() ? nativeRequestPurpose(nativeDecoders_)
+    const auto purpose = nativeDecoders_.valid() ? nativeRequestPurpose(nativeDecoders_, recovery_.phase == Recovery::Armed)
                                                  : requestPurpose(requestedDecoders_, h264Fallback_);
     if (transcript_.viewerNonce.isEmpty() || !sendSigned(request, purpose)) {
         finish(tr("无法签署连接请求。"));
@@ -1567,12 +1876,14 @@ void Session::receiveRequest(const QJsonObject &message)
     const auto nativeDecoders = readNativeOffer(message.value("native_decoders_v3"));
     const auto decoders = native ? nativeDecoders.codecs()
         : readVideoCodecs(message.value(fallback ? "h264_decoders_v2" : "video_decoders"), fallback);
-    const auto requestDomain = native ? nativeRequestPurpose(nativeDecoders) : requestPurpose(decoders, fallback);
+    const bool recovery = message.contains("video_recovery");
+    const auto requestDomain = native ? nativeRequestPurpose(nativeDecoders, recovery) : requestPurpose(decoders, fallback);
     bool validProof = false;
     for (const auto &key : activeVerificationKeys())
         validProof |= sameSecret(proof, transcript_.passwordProof(key));
     if (!validProof || transcript_.viewerNonce.isEmpty() ||
         (siteMode() && fingerprint(transcript_.viewerKey) != sitePeers_.value(socket_->peerAddress().toString()).fingerprint) ||
+        (recovery && (!native || !videoFactory_.canRecover() || message.value("video_recovery").toInt() != 1)) ||
         (native && (!videoFactory_.nativeOffer || !nativeDecoders.valid() || fallback || message.contains("video_decoders"))) ||
         message.contains("native_encoders_v3") ||
         (fallback && (!videoFactory_.h264Fallback || message.contains("video_decoders"))) ||
@@ -1592,7 +1903,12 @@ void Session::receiveRequest(const QJsonObject &message)
     auto authorization = transcript_.message("approve");
     QByteArray purpose = "approve";
     if (previewEnabled_ && usesVideo()) {
-        const auto nativeEncoders = native ? videoFactory_.nativeOffer(true) : VideoOffer{};
+        if (recovery) {
+            recovery_.phase = Recovery::Armed;
+            recovery_.plan = videoFactory_.probe(true, {});
+            authorization.insert("video_recovery", 1);
+        }
+        const auto nativeEncoders = recovery ? recovery_.plan.offer : native ? videoFactory_.nativeOffer(true) : VideoOffer{};
         auto encoders = native ? nativeEncoders.codecs() : videoFactory_.capabilities(true);
         if (fallback) {
             encoders &= HardwareCodecs;
@@ -1620,7 +1936,7 @@ void Session::receiveRequest(const QJsonObject &message)
         videoProfile_.input = controlAllowed();
         videoProfile_.keyboard = keyboardAllowed();
         authorization.insert("video", QString::fromLatin1(videoProfile_.name()));
-        purpose = native ? nativeApprovalPurpose(videoProfile_, nativeDecoders, nativeEncoders)
+        purpose = native ? nativeApprovalPurpose(videoProfile_, nativeDecoders, nativeEncoders, recovery)
                          : approvalPurpose(videoProfile_, decoders, encoders, fallback);
     } else if (previewEnabled_) {
         authorization.insert("preview", PreviewVersion);
@@ -1652,7 +1968,9 @@ void Session::receiveAuthorization(const QJsonObject &message)
         return;
     }
     const bool native = nativeDecoders_.valid();
-    if (message.contains("native_encoders_v3") != native || message.contains("native_decoders_v3") ||
+    const bool recovery = recovery_.phase == Recovery::Armed;
+    if (message.contains("video_recovery") != recovery || (recovery && message.value("video_recovery").toInt() != 1) ||
+        message.contains("native_encoders_v3") != native || message.contains("native_decoders_v3") ||
         (native && message.contains("video_encoders")) ||
         message.contains("h264_encoders_v2") != h264Fallback_ ||
         (h264Fallback_ && message.contains("video_encoders")) ||
@@ -1677,7 +1995,7 @@ void Session::receiveAuthorization(const QJsonObject &message)
             finish(tr("视频编解码能力或协商结果不匹配。"), "close");
             return;
         }
-        purpose = native ? nativeApprovalPurpose(profile, nativeDecoders_, nativeEncoders)
+        purpose = native ? nativeApprovalPurpose(profile, nativeDecoders_, nativeEncoders, recovery)
                          : approvalPurpose(profile, requestedDecoders_, encoders, h264Fallback_);
     }
     const auto signature = field(message, "signature", 1, MaxSignatureBytes);
@@ -1736,7 +2054,7 @@ bool Session::sendSigned(QJsonObject message, const QByteArray &purpose)
 bool Session::send(const QJsonObject &message)
 {
     // A single queued JPEG must not make the control heartbeat fail.
-    const auto queueLimit = video_ ? MaxVideoMessageBytes :
+    const auto queueLimit = video_ || recoveringVideo() ? MaxVideoMessageBytes :
         (role_ == Host && previewInFlight_ ? PreviewMaxBytes + MaxMessageBytes : MaxMessageBytes);
     return socket_ && socket_->bytesToWrite() <= queueLimit &&
            socket_->sendTextMessage(writeMessage(message)) > 0;
@@ -1779,8 +2097,6 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     const bool released = stopInput(trigger, started);
     if (videoReady_ && videoTrace_)
         traceVideo("video_end", {{"trigger", QString::fromLatin1(trigger)}});
-    desktopFrameSent_ = false;
-    waitingForEncoder_ = false;
     if (!listening() || !released) {
         inputAuthorization_.revokeLocal();
         inputReceiver_ = {};
@@ -1789,6 +2105,8 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     requestedDecoders_ = {};
     h264Fallback_ = false;
     nativeDecoders_ = {};
+    recoveryTimer_.stop();
+    recovery_ = {};
     phaseTimer_.stop();
     if (role_ == Viewer) {
         discoveryTimer_.stop();
@@ -1802,31 +2120,12 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     }
     heartbeat_.stop();
     watchdog_.stop();
-    stopAudio();
     const bool hadPreviewInFlight = previewInFlight_;
     previewInFlight_ = false;
-    previewRequested_ = false;
     previewAvailable_ = false;
-    emit stopCapture();
-    videoTimer_.stop();
-    statsTimer_.stop();
     hostDetails_ = {};
     authorizationMonotonicUs_ = -1;
-    liveStats_ = {};
-    previousStats_ = {};
-    captureStats_ = {};
-    hostTiming_ = {};
-    receivedFrames_ = 0;
-    jpegBytes_ = jpegDecodeNs_ = 0;
-    pongMs_ = -1;
-    emit statsChanged();
-    videoReady_ = false;
-    qualityState_.reset();
-    videoKbps_ = -1;
-    localDescriptionSent_ = false;
-    remoteDescriptionSet_ = false;
-    clearPreviewFrame();
-    video_.reset();
+    resetMedia();
     if (auto *socket = socket_) {
         socket_ = nullptr;
         QObject::disconnect(socket, nullptr, this, nullptr);

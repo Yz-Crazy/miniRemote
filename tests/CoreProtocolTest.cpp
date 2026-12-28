@@ -50,6 +50,8 @@ private slots:
         QVERIFY(!readVideoCodecs(int(profile.codec), true));
         QVERIFY(!readVideoCodecs(int(profile.codec), false));
         QVERIFY(nativeRequestPurpose(both) != nativeRequestPurpose(other));
+        QVERIFY(nativeRequestPurpose(both, true) != nativeRequestPurpose(both));
+        QVERIFY(nativeApprovalPurpose(profile, both, other, true) != nativeApprovalPurpose(profile, both, other));
         QVERIFY(nativeRequestPurpose(both) != requestPurpose(both.codecs(), true));
         QVERIFY(nativeApprovalPurpose(profile, both, other) != nativeApprovalPurpose(profile, other, both));
         QVERIFY(nativeApprovalPurpose(profile, both, other) != nativeApprovalPurpose(profile, both, both));

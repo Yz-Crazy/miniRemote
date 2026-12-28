@@ -34,6 +34,7 @@ class SessionPresentation final : public QObject {
     Q_PROPERTY(bool controlAllowed READ controlAllowed WRITE setControlAllowed NOTIFY changed)
     Q_PROPERTY(bool audioSupported READ audioSupported NOTIFY changed)
     Q_PROPERTY(bool shareSystemAudio READ shareSystemAudio WRITE setShareSystemAudio NOTIFY changed)
+    Q_PROPERTY(bool recoveringVideo READ recoveringVideo NOTIFY changed)
     Q_PROPERTY(bool hasPreviewFrame READ hasPreviewFrame NOTIFY hasPreviewFrameChanged)
 
 public:
@@ -87,6 +88,8 @@ public:
     bool audioSupported() const { return session_.audioSupported(); }
     bool shareSystemAudio() const { return session_.shareSystemAudio(); }
     remote::VideoFrame videoFrame() const { return session_.videoFrame(); }
+    bool recoveringVideo() const { return session_.recoveringVideo(); }
+    void framePresented() { session_.framePresented(); }
     bool hasPreviewFrame() const { return session_.hasPreviewFrame(); }
 
     Q_INVOKABLE bool rtcVideo() const { return session_.details().rtc; }

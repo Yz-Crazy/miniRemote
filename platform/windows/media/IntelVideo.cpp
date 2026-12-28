@@ -90,9 +90,9 @@ struct HardwareSession {
                api.query(session, &actual) == MFX_ERR_NONE && actual == params.Implementation;
     }
 
-    bool wait(mfxSyncPoint point)
+    bool wait(mfxSyncPoint point, const char *stage)
     {
-        return point && accepted(api.sync(session, point, 500), "sync");
+        return point && accepted(api.sync(session, point, 500), stage);
     }
 };
 
@@ -226,8 +226,16 @@ public:
         if (key)
             control.FrameType = MFX_FRAMETYPE_I | MFX_FRAMETYPE_REF | MFX_FRAMETYPE_IDR;
         mfxSyncPoint point{};
-        if (!accepted(api.encode(session, &control, &surface_, &output, &point), "encode") ||
-            !wait(point) || !output.DataLength || output.DataOffset > bytes_.size() ||
+        const auto status = api.encode(session, &control, &surface_, &output, &point);
+        if (!accepted(status, "encode") || !wait(point, "encode_sync")) {
+            // A sync timeout leaves work in flight. Terminate it while the SDK
+            // can still access the stack-owned bitstream and its backing store.
+            api.encodeClose(session);
+            ready_ = false;
+            shutdown();
+            return false;
+        }
+        if (!output.DataLength || output.DataOffset > bytes_.size() ||
             output.DataLength > bytes_.size() - output.DataOffset)
             return false;
         const auto *data = output.Data + output.DataOffset;
@@ -379,7 +387,7 @@ public:
 
     bool decode(const uint8_t *data, size_t size, RemoteSurface *out)
     {
-        if (!data || size < 5 || size > MaxH264FrameBytes || !out)
+        if (!session || !data || size < 5 || size > MaxH264FrameBytes || !out)
             return false;
         *out = {};
         mfxBitstream input{};
@@ -415,8 +423,14 @@ public:
         // parameter change before accepting the slice in the same access unit.
         if (status == MFX_WRN_VIDEO_PARAM_CHANGED && !point && input.DataLength)
             status = api.decode(session, &input, &*free, &decoded, &point);
-        if ((status != MFX_WRN_VIDEO_PARAM_CHANGED && !accepted(status, "decode")) || !decoded ||
-            !wait(point) || decoded->Data.Corrupted)
+        if (point && !wait(point, "decode_sync")) {
+            // Retire pending work before returning the caller's access unit or
+            // allowing the next keyframe to reuse the decoder's surfaces.
+            clear();
+            return false;
+        }
+        if ((status != MFX_WRN_VIDEO_PARAM_CHANGED && !accepted(status, "decode")) ||
+            !decoded || !point || decoded->Data.Corrupted)
             return false;
         const auto found = std::find(ids_.begin(), ids_.end(), decoded->Data.MemId);
         const auto &info = decoded->Info;

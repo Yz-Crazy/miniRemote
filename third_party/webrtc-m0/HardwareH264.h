@@ -34,6 +34,17 @@ struct RemoteH264 {
     bool (*encodeTexture)(void *, void *, int fps, uint32_t bitrate, bool keyFrame, void *, WriteH264) = nullptr;
 };
 
+// Optional routed factory. The application owns context through remoteVideoDestroy.
+// Open callbacks must return handles compatible with api's encode/decode and close.
+struct RemoteVideoRoute {
+    RemoteH264 api;
+    void *context;
+    void *(*openEncoder)(void *, int, int, int, uint32_t);
+    void *(*openDecoder)(void *);
+    bool hevc;
+    bool high51;
+};
+
 inline constexpr size_t MaxH264FrameBytes = 4 * 1024 * 1024;
 
 inline bool validH264Size(int width, int height)

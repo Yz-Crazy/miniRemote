@@ -3,6 +3,7 @@
 #include "VideoBridge.h"
 #include "media/HardwareVideo.h"
 
+#include <algorithm>
 #include <cstring>
 #include <utility>
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
@@ -15,9 +16,28 @@
 namespace remote {
 namespace {
 
+#if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
+const auto routedFactory = reinterpret_cast<decltype(&remoteVideoCreateRoutedV1)>(
+    GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCreateRoutedV1"));
+const auto codecFailed = reinterpret_cast<decltype(&remoteVideoCodecFailed)>(
+    GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCodecFailed"));
+
+struct AdapterRoute {
+    VideoAdapter adapter;
+    VideoPath path;
+};
+
+std::uint64_t deviceId(const VideoAdapter &adapter)
+{
+    const auto id = adapter.desc.AdapterLuid;
+    return (std::uint64_t(std::uint32_t(id.HighPart)) << 32) | id.LowPart;
+}
+#endif
+
 class NativeVideoPeer final : public VideoPeer {
 public:
-    explicit NativeVideoPeer(RemoteVideo *peer) : peer_(peer) {}
+    explicit NativeVideoPeer(RemoteVideo *peer, std::shared_ptr<void> route = {})
+        : peer_(peer), route_(std::move(route)) {}
     ~NativeVideoPeer() override { remoteVideoDestroy(peer_); }
 
     void setWakeup(std::function<void()> ready, std::function<void()> resumeCapture) override
@@ -35,6 +55,10 @@ public:
         const int result = remoteVideoPoll(peer_, &description);
         if (description)
             localDescription = QByteArray(description);
+#if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
+        if (result < 0 && codecFailed && codecFailed(peer_))
+            return State::CodecFailed;
+#endif
         if (result < 0)
             return State::Failed;
         return result == 1 ? State::Ready : State::Negotiating;
@@ -128,6 +152,7 @@ private:
     static void wakeup(void *context) { (*static_cast<std::function<void()> *>(context))(); }
 
     RemoteVideo *peer_;
+    std::shared_ptr<void> route_; // Retain the callback context through DLL shutdown.
     std::function<void()> ready_;
     std::function<void()> resumeCapture_;
 };
@@ -156,21 +181,34 @@ auto hevcFactory() -> decltype(&remoteVideoCreateHevcV1)
 }
 
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
-VideoOffer nativeOffer(bool sending)
+NativePlan probeNative(bool sending, std::span<const VideoPath> excluded)
 {
-    VideoOffer offer;
+    NativePlan plan;
+    auto &offer = plan.offer;
+    const auto skip = [excluded](VideoPath path) {
+        return std::find(excluded.begin(), excluded.end(), path) != excluded.end();
+    };
     const auto devices = videoAdapters();
     const auto &q = VideoQualities[2];
     for (int i = 0; i < 16 && i < int(devices.size()); ++i) {
         const std::span single(&devices[i], 1);
         const auto available = [&](bool hevc) {
+            auto &path = hevc ? plan.hevc : plan.avc;
+            path = {deviceId(devices[i]), VideoPath::Vendor, hevc};
             if (!sending) {
-                auto *decoder = openWindowsDecoder(single, hevc);
-                if (!decoder)
-                    return false;
-                windowsH264Receiver(hevc).closeDecoder(decoder);
-                return true;
+                for (auto mode : {DecoderMode::Vendor, DecoderMode::Dxva}) {
+                    path.kind = mode == DecoderMode::Vendor ? VideoPath::Vendor : VideoPath::Dxva;
+                    if (skip(path))
+                        continue;
+                    if (auto *decoder = openWindowsDecoder(single, hevc, mode)) {
+                        windowsH264Receiver(hevc).closeDecoder(decoder);
+                        return true;
+                    }
+                }
+                return false;
             }
+            if (skip(path))
+                return false;
             auto *encoder = openWindowsEncoder(single, q.limit.width, q.limit.height, q.fps, q.maxBitrate, hevc);
             if (!encoder)
                 return false;
@@ -194,17 +232,34 @@ VideoOffer nativeOffer(bool sending)
             offer.hevc = i;
         if (offer.avc < 0 && available(false)) {
             offer.avc = i;
-            offer.game = devices[i].desc.VendorId == 0x10de && high51Factory() &&
-                         (sending ? supportsHardwareVideo(true, VideoQualities[GameTier]) : supportsHardwareVideo(false));
+            if (plan.avc.kind == VideoPath::Vendor && devices[i].desc.VendorId == 0x10de && high51Factory() &&
+                !skip(plan.path(VideoCodec::H264High51, sending))) {
+                // The selected NVDEC is already open-tested. Check 120 fps on this exact NVENC.
+                if (!sending) {
+                    offer.game = true;
+                } else {
+                    const auto &game = VideoQualities[GameTier];
+                    if (auto *encoder = openWindowsEncoder(single, game.limit.width, game.limit.height,
+                                                           game.fps, game.maxBitrate)) {
+                        windowsH264Sender().closeEncoder(encoder);
+                        offer.game = true;
+                    }
+                }
+            }
         }
         if (offer.hevc >= 0 && offer.avc >= 0)
             break;
     }
 #ifdef MINIREMOTE_SOFTWARE_H264
-    if (offer.avc < 0)
+    if (offer.avc < 0 && !skip({0, VideoPath::Software}))
         offer.software = supportsSoftwareH264(sending);
 #endif
-    return offer;
+    return plan;
+}
+
+VideoOffer nativeOffer(bool sending)
+{
+    return probeNative(sending, {}).offer;
 }
 #endif
 
@@ -288,6 +343,50 @@ std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &loc
     return std::make_unique<NativeVideoPeer>(peer);
 }
 
+#if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
+std::unique_ptr<VideoPeer> createRouted(bool sending, const QHostAddress &local, const QHostAddress &remote,
+                                       bool audio, bool input, VideoCodec codec, VideoPath path, bool &deviceMissing)
+{
+    deviceMissing = false;
+    if (sending ? softwareEncoder(codec) : softwareDecoder(codec))
+        return createVideoPeer(sending, local, remote, audio, input, codec);
+    if (!routedFactory || local.protocol() != QAbstractSocket::IPv4Protocol ||
+        remote.protocol() != QAbstractSocket::IPv4Protocol || path.kind == VideoPath::Software ||
+        path.hevc != (codec == VideoCodec::H265Main41))
+        return {};
+    const auto devices = videoAdapters();
+    for (const auto &adapter : devices) {
+        if (deviceId(adapter) != path.device)
+            continue;
+        auto context = std::make_shared<AdapterRoute>(AdapterRoute{adapter, path});
+        RemoteVideoRoute route{};
+        route.api = sending ? windowsH264Sender(path.hevc) : windowsH264Receiver(path.hevc);
+        route.hevc = path.hevc;
+        route.high51 = codec == VideoCodec::H264High51;
+        route.context = context.get();
+        // A texture belongs to the capture device. A different adapter needs CPU staging.
+        if (adapter.desc.VendorId != 0x10de || &adapter != &devices.front()) {
+            route.api.openTextureEncoder = nullptr;
+            route.api.encodeTexture = nullptr;
+        }
+        route.openEncoder = [](void *p, int w, int h, int fps, uint32_t rate) {
+            auto &r = *static_cast<AdapterRoute *>(p);
+            return openWindowsEncoder(std::span(&r.adapter, 1), w, h, fps, rate, r.path.hevc);
+        };
+        route.openDecoder = [](void *p) {
+            auto &r = *static_cast<AdapterRoute *>(p);
+            return openWindowsDecoder(std::span(&r.adapter, 1), r.path.hevc,
+                r.path.kind == VideoPath::Dxva ? DecoderMode::Dxva : DecoderMode::Vendor);
+        };
+        if (auto *peer = routedFactory(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, &route))
+            return std::make_unique<NativeVideoPeer>(peer, std::move(context));
+        return {};
+    }
+    deviceMissing = true;
+    return {};
+}
+#endif
+
 }
 
 const VideoPeer::Factory nativeVideoFactory{
@@ -298,7 +397,8 @@ const VideoPeer::Factory nativeVideoFactory{
     nullptr,
 #endif
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
-    hevcFactory() ? nativeOffer : nullptr
+    hevcFactory() ? nativeOffer : nullptr,
+    routedFactory && codecFailed ? probeNative : nullptr, createRouted
 #endif
 };
 

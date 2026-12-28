@@ -63,14 +63,15 @@ static QByteArray nativeBytes(const VideoOffer &offer)
     return QJsonDocument(nativeOfferFields(offer)).toJson(QJsonDocument::Compact);
 }
 
-QByteArray nativeRequestPurpose(const VideoOffer &decoders)
+QByteArray nativeRequestPurpose(const VideoOffer &decoders, bool recovery)
 {
-    return "request/native-v3/" + nativeBytes(decoders);
+    return "request/native-v3/" + nativeBytes(decoders) + (recovery ? "/recovery-v1" : "");
 }
 
-QByteArray nativeApprovalPurpose(const VideoProfile &profile, const VideoOffer &decoders, const VideoOffer &encoders)
+QByteArray nativeApprovalPurpose(const VideoProfile &profile, const VideoOffer &decoders, const VideoOffer &encoders, bool recovery)
 {
-    return "approve/" + profile.name() + "/native-v3/" + nativeBytes(decoders) + '/' + nativeBytes(encoders);
+    return "approve/" + profile.name() + "/native-v3/" + nativeBytes(decoders) + '/' + nativeBytes(encoders)
+           + (recovery ? "/recovery-v1" : "");
 }
 
 VideoCodecs readVideoCodecs(const QJsonValue &value, bool fallback)

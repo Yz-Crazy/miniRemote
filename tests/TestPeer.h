@@ -23,6 +23,13 @@ public:
 
     State poll(QByteArray &description) override
     {
+        if (transportFailed)
+            return State::Failed;
+        auto &failures = sending ? encoderFailures : decoderFailures;
+        if (received && sent && failures > 0) {
+            --failures;
+            return State::CodecFailed;
+        }
         if (!sent && (sending || received)) {
             description = QByteArray(6000, sending ? 'o' : 'a') + QByteArray::number(int(codec));
             sent = true;
@@ -92,6 +99,7 @@ public:
     {
         if (sending || !inputEnabled || !received || failInput)
             return false;
+        lastInput = packet;
         packets.push_back(packet);
         if (inputReady)
             inputReady();
@@ -130,6 +138,11 @@ public:
     inline static VideoCodecs decoders = VideoCodec::Vp8Libvpx;
     inline static QImage latest;
     inline static std::function<bool(const CaptureFrame &)> textureSink;
+    inline static InputPacket lastInput;
+    static void replayInput(const InputPacket &packet) { packets.push_back(packet); }
+    inline static int encoderFailures = 0;
+    inline static int decoderFailures = 0;
+    inline static bool transportFailed = false;
     inline static bool failInput = false;
     inline static bool rejectHighFps = false;
     inline static miniremote::EncoderAvailability encoder;

@@ -101,7 +101,7 @@ ApplicationWindow {
                 focusPolicy: Qt.TabFocus
                 text: remoteWindow.compact ? qsTr("鼠标") : qsTr("转发鼠标")
                 visible: remoteWindow.presentation.controlAllowed
-                enabled: visible && remoteWindow.active && remoteWindow.visibility !== Window.Minimized
+                enabled: visible && !remoteWindow.presentation.recoveringVideo && remoteWindow.active && remoteWindow.visibility !== Window.Minimized
                          && remoteWindow.presentation.state === Session.Connected && remoteWindow.presentation.hasPreviewFrame
                          && (!preview.nativeVideo || remoteWindow.info.rtc !== true || preview.dxgiActive)
                 onEnabledChanged: if (!enabled) checked = false
@@ -246,6 +246,7 @@ ApplicationWindow {
         visible: !remoteWindow.presentation.hasPreviewFrame || preview.dxgiError.length > 0
         color: Theme.muted
         text: preview.dxgiError.length > 0 ? preview.dxgiError
+              : remoteWindow.presentation.recoveringVideo ? qsTr("正在恢复视频，已暂停键鼠控制")
               : remoteWindow.presentation.previewAvailable ? qsTr("等待画面") : qsTr("被控端未提供画面")
     }
 }

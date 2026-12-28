@@ -25,8 +25,8 @@ struct VideoProfile {
 
 QJsonArray nativeOfferFields(const VideoOffer &offer);
 VideoOffer readNativeOffer(const QJsonValue &value);
-QByteArray nativeRequestPurpose(const VideoOffer &decoders);
-QByteArray nativeApprovalPurpose(const VideoProfile &profile, const VideoOffer &decoders, const VideoOffer &encoders);
+QByteArray nativeRequestPurpose(const VideoOffer &decoders, bool recovery = false);
+QByteArray nativeApprovalPurpose(const VideoProfile &profile, const VideoOffer &decoders, const VideoOffer &encoders, bool recovery = false);
 
 VideoCodecs readVideoCodecs(const QJsonValue &value, bool fallback = false);
 QByteArray requestPurpose(VideoCodecs decoders, bool fallback = false);

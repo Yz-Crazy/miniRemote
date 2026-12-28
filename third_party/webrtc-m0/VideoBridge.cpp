@@ -468,7 +468,8 @@ bool remoteVideoSupportsVp8(bool sending)
 }
 
 static RemoteVideo *createVideo(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
-                                const RemoteH264 *hardware, bool high51, bool hevc = false)
+                                const RemoteH264 *hardware, bool high51, bool hevc = false,
+                                const RemoteVideoRoute *route = nullptr)
 {
     auto video = std::make_unique<RemoteVideo>(sending, localIp, peerIp, audio, input);
     if (hardware) {
@@ -477,6 +478,8 @@ static RemoteVideo *createVideo(bool sending, uint32_t localIp, uint32_t peerIp,
             return nullptr;
         video->hardware = std::make_shared<miniremote::H264Backend>();
         video->hardware->api = *hardware;
+        if (route)
+            video->hardware->route = *route;
         video->hardware->high51 = high51;
         video->hardware->hevc = hevc;
     }
@@ -510,6 +513,20 @@ RemoteVideo *remoteVideoCreateHevcV1(bool sending, uint32_t localIp, uint32_t pe
                                      const RemoteH264 *hardware)
 {
     return hardware ? createVideo(sending, localIp, peerIp, audio, input, hardware, false, true) : nullptr;
+}
+
+RemoteVideo *remoteVideoCreateRoutedV1(bool sending, uint32_t localIp, uint32_t peerIp,
+                                       bool audio, bool input, const RemoteVideoRoute *route)
+{
+    if (!route || !route->context || (route->hevc && route->high51) ||
+        (sending ? !route->openEncoder : !route->openDecoder))
+        return nullptr;
+    return createVideo(sending, localIp, peerIp, audio, input, &route->api, route->high51, route->hevc, route);
+}
+
+bool remoteVideoCodecFailed(const RemoteVideo *video)
+{
+    return video && video->hardware && video->hardware->failed.load();
 }
 #endif
 
