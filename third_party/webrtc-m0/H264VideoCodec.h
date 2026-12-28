@@ -58,11 +58,14 @@ struct H264Backend {
     int hevcLevel = 123;
     bool highRate = false;
     bool avcUhd = false;
+    bool software = false;
     bool extended() const { return avcUhd || (hevc && hevcLevel >= 153); }
     uint32_t maxKbps() const { return extended() ? 40000 : avcLevel >= 51 ? 16000 : 8000; }
     bool validSize(int w, int h) const { return validVideoSize(w, h, extended()); }
     bool permitsRate(int w, int h, int fps) const
     {
+        if (software && fps > 60)
+            return false;
         if (avcUhd) {
             const int required = avcLevelIdc(w, h, fps ? fps : 60);
             return required && required <= avcLevel;
@@ -147,8 +150,8 @@ public:
     EncoderInfo GetEncoderInfo() const override
     {
         EncoderInfo info;
-        info.implementation_name = "NVENC";
-        info.is_hardware_accelerated = true;
+        info.implementation_name = backend_->software ? "OpenH264" : "NVENC";
+        info.is_hardware_accelerated = !backend_->software;
         info.supports_native_handle = backend_->api.openTextureEncoder && backend_->api.encodeTexture;
         info.requested_resolution_alignment = 2;
         return info;
@@ -347,6 +350,8 @@ public:
     DecoderInfo GetDecoderInfo() const override
     {
 #ifdef WEBRTC_WIN
+        if (backend_->software)
+            return {"FFmpeg", false};
         return {"NVDEC", true};
 #else
         return {"VideoToolbox", true};

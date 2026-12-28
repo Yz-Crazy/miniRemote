@@ -245,6 +245,9 @@ private:
     VideoCodecs requestedDecoders_;
     bool h264Fallback_ = false;
     int extraQualityTiers() const;
+    int baseQualityTiers() const;
+    int softwareTiers() const;
+    bool qualityEnabled() const;
     VideoOffer nativeDecoders_;
     struct Recovery {
         enum Phase { Disabled, Armed, Pausing, Probing, AwaitSelection, Restarting, AwaitResume, Complete };
@@ -255,6 +258,7 @@ private:
         VideoOffer remote;
         bool extendedHevc = false;
         bool qualityV4 = false;
+        bool qualityV5 = false;
         std::vector<VideoPath> excluded;
         Transcript media;
     } recovery_;

@@ -611,6 +611,8 @@ void Session::acceptConnections()
                 message.insert("video_recovery", 1);
                 message.insert("hevc_tiers_version", 1);
                 message.insert("quality_tiers_version", 4);
+                if (videoFactory_.softwareQuality)
+                    message.insert("software_tiers_version", 5);
             }
             if (videoFactory_.h264Fallback)
                 message.insert("h264_fallback_version", 2);
@@ -946,7 +948,7 @@ SessionDetails Session::details() const
     current.viewerSystem = QSysInfo::prettyProductName().toStdString();
     current.rtc = previewAvailable_ && usesVideo();
     current.videoReady = videoReady_ && !recoveringVideo();
-    current.qualitySupported &= !recoveringVideo() && !softwareH264(videoProfile_.codec);
+    current.qualitySupported &= !recoveringVideo() && qualityEnabled();
     current.qualityIndex = qualityState_.currentTier();
     current.qualityPending = qualityState_.pendingTier() >= 0;
     current.qualityRejected = qualityState_.rejected();
@@ -957,6 +959,7 @@ SessionDetails Session::details() const
         current.hardwareVideo = isHardwareH264(videoProfile_.codec) || isHevc(videoProfile_.codec);
         current.openH264Encoder = softwareEncoder(videoProfile_.codec);
         current.ffmpegDecoder = softwareDecoder(videoProfile_.codec);
+        current.baseQualityTiers = baseQualityTiers();
         current.extraQualityTiers = current.qualitySupported ? extraQualityTiers() : 0;
         current.gameSupported = current.extraQualityTiers & (1 << GameTier);
     }
@@ -1090,7 +1093,7 @@ void Session::sampleStats()
             if (performance_.active()) {
                 auto fields = hostTiming_;
                 fields.insert("capture_fps", captureFps);
-                performance_.sample(fields, videoProfile_.codec, recovery_.plan.path(videoProfile_.codec, true),
+                performance_.sample(fields, videoProfile_, recovery_.plan.path(videoProfile_.codec, true),
                                     qualityState_.currentTier(), recovery_.round);
             }
             if (videoTrace_)
@@ -1129,7 +1132,7 @@ void Session::sampleStats()
         metrics.fps = 1000.0 * std::exchange(receivedFrames_, 0) / elapsed;
     liveStats_ = metrics;
     if (performance_.active() && videoReady_)
-        performance_.sample(viewerFields(), videoProfile_.codec, recovery_.plan.path(videoProfile_.codec, false),
+        performance_.sample(viewerFields(), videoProfile_, recovery_.plan.path(videoProfile_.codec, false),
                             qualityState_.currentTier(), recovery_.round);
     emit statsChanged();
 }
@@ -1345,7 +1348,7 @@ bool Session::pauseVideo(bool localFailure)
     if (r.deadline.hasExpired() || heartbeatDeadline_.hasExpired())
         return false;
     const bool firstPause = r.phase == Recovery::Armed;
-    const auto path = r.plan.path(videoProfile_.codec, role_ == Host);
+    const auto path = r.plan.path(videoProfile_.codec, role_ == Host, videoProfile_.softwareLevel);
     if (localFailure) {
         if (std::find(r.excluded.begin(), r.excluded.end(), path) != r.excluded.end())
             return false;
@@ -1396,7 +1399,7 @@ void Session::probeVideo(std::function<void(NativePlan)> complete)
         }
         auto plan = watcher->result();
         // Apply the same wire version to cached probes and every recovery round.
-        plan.offer.setQualityVersion(recovery_.qualityV4, recovery_.extendedHevc);
+        plan.offer.setQualityVersion(recovery_.qualityV4, recovery_.extendedHevc, recovery_.qualityV5);
         if (videoTrace_)
             traceVideo("video_probe", {{"elapsed_ms", elapsed.elapsed()}, {"cache_hits", plan.cacheHits},
                                        {"initial", initial}, {"available", plan.offer.valid()}});
@@ -1464,6 +1467,7 @@ void Session::selectRecovery()
         return;
     }
     videoProfile_.codec = codec;
+    videoProfile_.softwareLevel = softwareRouteLevel(codec, r.plan.offer, r.remote);
     r.phase = Recovery::Restarting;
     startVideo();
 }
@@ -1492,7 +1496,8 @@ bool Session::receiveRecovery(QJsonObject message)
     if (type == "video_recover_decoders" && role_ == Host && r.phase == Recovery::Probing &&
         !r.remote.valid() && fields.size() == 1) {
         r.remote = readNativeOffer(fields.value("offer"));
-        if (!r.remote.valid() || r.remote.qualityV4 != r.qualityV4 || (r.remote.hevcTiers && !r.extendedHevc))
+        if (!r.remote.valid() || r.remote.qualityV4 != r.qualityV4 || r.remote.qualityV5 != r.qualityV5 ||
+            (r.remote.softwareTiers & ~FFmpegSizes) || (r.remote.hevcTiers && !r.extendedHevc))
             return false;
         selectRecovery();
         return true;
@@ -1506,6 +1511,7 @@ bool Session::receiveRecovery(QJsonObject message)
             return false;
         r.remote = encoders;
         videoProfile_.codec = codec;
+        videoProfile_.softwareLevel = softwareRouteLevel(codec, encoders, r.plan.offer);
         r.phase = Recovery::Restarting;
         startVideo();
         return true;
@@ -1587,9 +1593,9 @@ void Session::startVideo()
     const bool sending = role_ == Host;
     bool deviceMissing = false;
     if (recovery_.phase != Recovery::Disabled) {
-        const auto path = recovery_.plan.path(videoProfile_.codec, sending);
+        const auto path = recovery_.plan.path(videoProfile_.codec, sending, videoProfile_.softwareLevel);
         video_ = videoFactory_.createRouted(sending, socket_->localAddress(), socket_->peerAddress(),
-                                             videoProfile_.audio, videoProfile_.input, videoProfile_.codec, path, deviceMissing);
+                                             videoProfile_, path, deviceMissing);
     } else {
         video_ = videoFactory_.create(sending, socket_->localAddress(), socket_->peerAddress(),
                                       videoProfile_.audio, videoProfile_.input, videoProfile_.codec);
@@ -1626,17 +1632,37 @@ bool Session::receiveVideoDescription(const QJsonObject &message)
     return true;
 }
 
+int Session::softwareTiers() const
+{
+    const auto &local = recovery_.plan.offer;
+    const auto &other = recovery_.remote;
+    return role_ == Host ? softwareRouteTiers(videoProfile_.codec, local, other)
+                         : softwareRouteTiers(videoProfile_.codec, other, local);
+}
+
+bool Session::qualityEnabled() const
+{
+    return !softwareH264(videoProfile_.codec) || (videoProfile_.softwareLevel && softwareTiers() != 1);
+}
+
+int Session::baseQualityTiers() const
+{
+    return softwareH264(videoProfile_.codec) ? softwareTiers() & BaseTiers : BaseTiers;
+}
+
 int Session::extraQualityTiers() const
 {
+    if (softwareH264(videoProfile_.codec))
+        return softwareTiers() & ~BaseTiers;
     return commonExtraTiers(videoProfile_.codec, recovery_.plan.offer, recovery_.remote);
 }
 
 bool Session::requestQuality(int index)
 {
-    if (role_ != Viewer || recoveringVideo() || softwareH264(videoProfile_.codec) ||
+    if (role_ != Viewer || recoveringVideo() || !qualityEnabled() ||
         state() != Connected || !videoReady_ || !hasPreviewFrame() ||
         !hostDetails_.qualitySupported || heartbeatDeadline_.hasExpired() ||
-        !qualityState_.canRequest(index) || !VideoQualityState::available(index, extraQualityTiers()))
+        !qualityState_.canRequest(index) || !VideoQualityState::available(index, extraQualityTiers(), baseQualityTiers()))
         return false;
     qualityState_.beginRequest(index);
     if (!sendQuality("video_quality", index)) {
@@ -1661,8 +1687,8 @@ bool Session::receiveQuality(const QJsonObject &message)
 {
     const int index = message.value("tier").toInt(-1);
     const int sequence = message.value("seq").toInt();
-    if (softwareH264(videoProfile_.codec) || sequence <= 0 ||
-        !VideoQualityState::available(index, extraQualityTiers()))
+    if (!qualityEnabled() || sequence <= 0 ||
+        !VideoQualityState::available(index, extraQualityTiers(), baseQualityTiers()))
         return false;
     const auto purpose = qualityPurpose(message.value("type").toString(), sequence, index)
         + (recovery_.round ? "/" + mediaTranscript().attempt.toHex() : QByteArray{});
@@ -1763,6 +1789,7 @@ void Session::pollVideo()
                                        {"audio", videoProfile_.audio}, {"loopback", socket_->peerAddress().isLoopback()}});
         const auto codec = videoProfile_.codec == VideoCodec::Vp8Libvpx ? tr("VP8 软件编解码")
             : isHevc(videoProfile_.codec) ? tr("H.265 硬件编解码")
+            : videoProfile_.softwareLevel ? tr("H.264 High %1").arg(videoProfile_.softwareLevel / 10.0, 0, 'f', 1)
             : softwareH264(videoProfile_.codec) ? tr("H.264 · 720p30") : tr("H.264 硬件编解码");
         transition(Connected, recoveringVideo() ? tr("正在等待恢复后的新画面。") : videoProfile_.audio ? tr("WebRTC 视频已连接（%1 + Opus 系统声音）。").arg(codec)
                                                   : tr("WebRTC 视频已连接（%1）。").arg(codec));
@@ -1897,6 +1924,8 @@ void Session::receiveHello(const QJsonObject &message)
             if (videoFactory_.canRecover() && message.value("video_recovery").toInt() == 1) {
                 recovery_.phase = Recovery::Armed;
                 recovery_.qualityV4 = message.value("quality_tiers_version").toInt() == 4;
+                recovery_.qualityV5 = recovery_.qualityV4 && videoFactory_.softwareQuality &&
+                                      message.value("software_tiers_version").toInt() == 5;
                 recovery_.extendedHevc = recovery_.qualityV4 || message.value("hevc_tiers_version").toInt() == 1;
                 request.insert("video_recovery", 1);
             }
@@ -1908,7 +1937,7 @@ void Session::receiveHello(const QJsonObject &message)
                 recovery_.plan = plan;
                 nativeDecoders_ = plan.offer;
                 requestedDecoders_ = nativeDecoders_.codecs();
-                request.insert(nativeDecoders_.qualityV4 ? "native_decoders_v4" : "native_decoders_v3",
+                request.insert(nativeDecoders_.qualityV5 ? "native_decoders_v5" : nativeDecoders_.qualityV4 ? "native_decoders_v4" : "native_decoders_v3",
                                nativeOfferFields(nativeDecoders_));
                 sendRequest(request);
             });
@@ -1975,20 +2004,23 @@ void Session::receiveRequest(const QJsonObject &message)
     const auto signature = field(message, "signature", 1, MaxSignatureBytes);
     const auto proof = field(message, "proof", PinBytes, PinBytes);
     const bool fallback = message.contains("h264_decoders_v2");
-    const bool v4 = message.contains("native_decoders_v4");
+    const bool v5 = message.contains("native_decoders_v5");
+    const bool v4 = v5 || message.contains("native_decoders_v4");
     const bool native = v4 || message.contains("native_decoders_v3");
-    const auto nativeDecoders = readNativeOffer(message.value(v4 ? "native_decoders_v4" : "native_decoders_v3"));
+    const auto nativeDecoders = readNativeOffer(message.value(v5 ? "native_decoders_v5" : v4 ? "native_decoders_v4" : "native_decoders_v3"));
     const auto decoders = native ? nativeDecoders.codecs()
         : readVideoCodecs(message.value(fallback ? "h264_decoders_v2" : "video_decoders"), fallback);
     const bool recovery = message.contains("video_recovery");
     const auto requestDomain = native ? nativeRequestPurpose(nativeDecoders, recovery) : requestPurpose(decoders, fallback);
     if (!validPasswordProof(proof) || transcript_.viewerNonce.isEmpty() ||
         (siteMode() && fingerprint(transcript_.viewerKey) != sitePeers_.value(socket_->peerAddress().toString()).fingerprint) ||
+        (v5 && (!videoFactory_.softwareQuality || message.contains("native_decoders_v4"))) ||
+        v5 != nativeDecoders.qualityV5 || (nativeDecoders.softwareTiers & ~FFmpegSizes) ||
         (v4 && message.contains("native_decoders_v3")) || v4 != nativeDecoders.qualityV4 ||
         ((v4 || nativeDecoders.hevcTiers) && !recovery) ||
         (recovery && (!native || !videoFactory_.canRecover() || message.value("video_recovery").toInt() != 1)) ||
         (native && (!videoFactory_.nativeOffer || !nativeDecoders.valid() || fallback || message.contains("video_decoders"))) ||
-        message.contains("native_encoders_v3") || message.contains("native_encoders_v4") ||
+        message.contains("native_encoders_v3") || message.contains("native_encoders_v4") || message.contains("native_encoders_v5") ||
         (fallback && (!videoFactory_.h264Fallback || message.contains("video_decoders"))) ||
         ((native || fallback || message.contains("video_decoders")) && (!decoders || !previewEnabled_ || !usesVideo())) ||
         !Identity::verify(transcript_.viewerKey, transcript_.bytes(requestDomain), signature)) {
@@ -1999,6 +2031,7 @@ void Session::receiveRequest(const QJsonObject &message)
         if (recovery)
             recovery_.phase = Recovery::Armed;
         recovery_.qualityV4 = v4;
+        recovery_.qualityV5 = v5;
         recovery_.extendedHevc = v4 || nativeDecoders.hevcTiers != 0;
         recovery_.remote = nativeDecoders;
         probeVideo([this, proof, nativeDecoders](NativePlan plan) {
@@ -2046,12 +2079,13 @@ void Session::approveRequest(VideoCodecs decoders, bool fallback, VideoOffer nat
             encoders.setFlag(VideoCodec::H264High51, false);
         videoProfile_.codec = native ? selectNativeCodec(nativeEncoders, nativeDecoders)
             : selectVideoCodec(encoders, decoders ? decoders : VideoCodecs(VideoCodec::Vp8Libvpx));
+        videoProfile_.softwareLevel = softwareRouteLevel(videoProfile_.codec, nativeEncoders, nativeDecoders);
         if (videoProfile_.codec == VideoCodec::None) {
             finish(tr("两端没有共同可用的视频编解码器。"), decoders ? "codec_mismatch" : "denied");
             return;
         }
         if (native)
-            authorization.insert(nativeEncoders.qualityV4 ? "native_encoders_v4" : "native_encoders_v3",
+            authorization.insert(nativeEncoders.qualityV5 ? "native_encoders_v5" : nativeEncoders.qualityV4 ? "native_encoders_v4" : "native_encoders_v3",
                                  nativeOfferFields(nativeEncoders));
         else if (decoders)
             authorization.insert(fallback ? "h264_encoders_v2" : "video_encoders", encoders.toInt());
@@ -2069,7 +2103,7 @@ void Session::approveRequest(VideoCodecs decoders, bool fallback, VideoOffer nat
     }
     QJsonObject info{{"system", QSysInfo::prettyProductName().left(96)},
                      {"performance_version", previewEnabled_ && usesVideo() ? 1 : 0},
-                     {"quality_version", previewEnabled_ && usesVideo() && !softwareH264(videoProfile_.codec) ? 1 : 0},
+                     {"quality_version", previewEnabled_ && usesVideo() && (recovery_.qualityV5 || !softwareH264(videoProfile_.codec)) ? 1 : 0},
                      {"version", QCoreApplication::applicationVersion().left(32)},
                      {"capture", previewEnabled_ ? captureMethod_ : QString{}}};
     if (videoProfile_.input)
@@ -2100,8 +2134,9 @@ void Session::receiveAuthorization(const QJsonObject &message)
     const bool recovery = recovery_.phase == Recovery::Armed;
     if (message.contains("video_recovery") != recovery || (recovery && message.value("video_recovery").toInt() != 1) ||
         message.contains("native_encoders_v3") != (native && !nativeDecoders_.qualityV4) ||
-        message.contains("native_encoders_v4") != nativeDecoders_.qualityV4 ||
-        message.contains("native_decoders_v3") || message.contains("native_decoders_v4") ||
+        message.contains("native_encoders_v4") != (nativeDecoders_.qualityV4 && !nativeDecoders_.qualityV5) ||
+        message.contains("native_encoders_v5") != nativeDecoders_.qualityV5 ||
+        message.contains("native_decoders_v3") || message.contains("native_decoders_v4") || message.contains("native_decoders_v5") ||
         (native && message.contains("video_encoders")) ||
         message.contains("h264_encoders_v2") != h264Fallback_ ||
         (h264Fallback_ && message.contains("video_encoders")) ||
@@ -2114,8 +2149,8 @@ void Session::receiveAuthorization(const QJsonObject &message)
     VideoProfile profile;
     if (rtc) {
         const auto offered = message.value(h264Fallback_ ? "h264_encoders_v2" : "video_encoders");
-        const auto nativeEncoders = readNativeOffer(message.value(nativeDecoders_.qualityV4
-            ? "native_encoders_v4" : "native_encoders_v3"));
+        const auto nativeEncoders = readNativeOffer(message.value(nativeDecoders_.qualityV5
+            ? "native_encoders_v5" : nativeDecoders_.qualityV4 ? "native_encoders_v4" : "native_encoders_v3"));
         if (!nativeDecoders_.qualityV4 && nativeEncoders.hevcTiers && (!recovery || !nativeDecoders_.hevcTiers)) {
             finish(tr("视频编解码能力或协商结果不匹配。"), "close");
             return;
@@ -2128,7 +2163,8 @@ void Session::receiveAuthorization(const QJsonObject &message)
         const auto decoders = requestedDecoders_ ? requestedDecoders_ : videoFactory_.capabilities(false);
         const auto selected = native ? selectNativeCodec(nativeEncoders, nativeDecoders_)
                                      : selectVideoCodec(encoders, decoders);
-        profile = VideoProfile::parse(message.value("video").toString(), selected);
+        profile = VideoProfile::parse(message.value("video").toString(), selected,
+                                      softwareRouteLevel(selected, nativeEncoders, nativeDecoders_));
         if (profile.codec == VideoCodec::None) {
             finish(tr("视频编解码能力或协商结果不匹配。"), "close");
             return;
@@ -2154,7 +2190,7 @@ void Session::receiveAuthorization(const QJsonObject &message)
         hostDetails_.hostVersion = info.value("version").toString().left(32).toStdString();
         hostDetails_.captureMethod = info.value("capture").toString().left(16).toStdString();
         hostDetails_.relativeMouse = rtc && profile.input && info.value("relative_mouse_version").toInt() == 1;
-        hostDetails_.qualitySupported = rtc && !softwareH264(profile.codec) && info.value("quality_version").toInt() == 1;
+        hostDetails_.qualitySupported = rtc && (recovery_.qualityV5 || !softwareH264(profile.codec)) && info.value("quality_version").toInt() == 1;
     }
     videoProfile_ = profile;
     authorizationMonotonicUs_ = rtc && role_ == Viewer

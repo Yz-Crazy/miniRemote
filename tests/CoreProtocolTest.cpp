@@ -148,6 +148,53 @@ private slots:
             QVERIFY(!readNativeOffer(bad).valid());
     }
 
+    void softwareQualityBindsDirectionSizeAndLevel()
+    {
+        const VideoOffer swTx{-1, -1, false, true, 0, 0, true, OpenH264Tiers, true};
+        const VideoOffer swRx{-1, -1, false, true, 0, 0, true, FFmpegSizes, true};
+        const VideoOffer gpu{0, -1, true, false, 0, AvcExtraTiers, true, 0, true};
+        const VideoOffer hd{0, -1, false, false, 0, 1 << Saver60Tier, true, 0, true};
+        const auto request = nativeRequestPurpose(swRx, true);
+        QVERIFY(request.startsWith("request/native-v5/"));
+        QCOMPARE(nativeOfferFields(swTx).size(), 7);
+        const auto parsed = readNativeOffer(nativeOfferFields(swTx));
+        QVERIFY(parsed.qualityV5 && parsed.softwareTiers == OpenH264Tiers);
+        const auto check = [](VideoOffer tx, VideoOffer rx, VideoCodec expected, int tiers, int level) {
+            const auto codec = selectNativeCodec(tx, rx);
+            QCOMPARE(codec, expected);
+            QCOMPARE(softwareRouteTiers(codec, tx, rx), tiers);
+            QCOMPARE(softwareRouteLevel(codec, tx, rx), level);
+            const VideoProfile profile{codec, true, true, true, level};
+            const QString name = QString::fromLatin1(profile.name());
+            QCOMPARE(VideoProfile::parse(name, codec, level).softwareLevel, level);
+            QCOMPARE(VideoProfile::parse(name, codec).codec, VideoCodec::None);
+            QCOMPARE(VideoProfile::parse(name, codec, level == 52 ? 51 : 52).codec, VideoCodec::None);
+        };
+        check(swTx, swRx, VideoCodec::H264Software, OpenH264Tiers, 52);
+        check(swTx, gpu, VideoCodec::H264SoftwareEncode, OpenH264Tiers, 52);
+        check(gpu, swRx, VideoCodec::H264SoftwareDecode, BaseTiers | (1 << GameTier) | AvcExtraTiers, 52);
+        check(swTx, hd, VideoCodec::H264SoftwareEncode, BaseTiers | (1 << Saver60Tier), 42);
+        check(hd, swRx, VideoCodec::H264SoftwareDecode, BaseTiers | (1 << Saver60Tier), 42);
+        auto sparse = swRx;
+        sparse.softwareTiers = 1 | (1 << Qhd30Tier);
+        check(swTx, sparse, VideoCodec::H264Software, 1 | (1 << Saver60Tier) | (1 << Qhd30Tier) | (1 << Qhd60Tier), 51);
+        QVERIFY(nativeRequestPurpose(sparse, true) != request);
+        QVERIFY(!VideoQualityState::available(2, 0, 1));
+        auto invalid = swTx;
+        invalid.softwareTiers |= 1 << Hd144Tier;
+        QVERIFY(!readNativeOffer(nativeOfferFields(invalid)).valid());
+        QCOMPARE(selectNativeCodec(gpu, swTx), VideoCodec::None);
+        invalid = swRx;
+        invalid.setQualityVersion(true, true);
+        QVERIFY(!invalid.qualityV5 && !invalid.softwareTiers);
+        QCOMPARE(nativeOfferFields(invalid).size(), 6);
+        QCOMPARE(selectNativeCodec(swTx, invalid), VideoCodec::None);
+        auto old = swTx;
+        old.setQualityVersion(true, true);
+        QCOMPARE(softwareRouteTiers(VideoCodec::H264Software, old, invalid), 1);
+        QCOMPARE(softwareRouteLevel(VideoCodec::H264Software, old, invalid), 0);
+    }
+
     void currentAdaptersBeforeOtherHevcDevices()
     {
         using B = VideoBackend;

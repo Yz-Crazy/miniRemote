@@ -199,15 +199,17 @@ void PerformanceTest::load(QJsonObject &fields, VideoPath path)
 #endif
 }
 
-void PerformanceTest::sample(QJsonObject fields, VideoCodec codec, VideoPath path, int quality, int round)
+void PerformanceTest::sample(QJsonObject fields, const VideoProfile &profile, VideoPath path, int quality, int round)
 {
+    const auto codec = profile.codec;
     if (!active())
         return;
     fields.insert("elapsed_ms", clock_.elapsed());
     fields.insert("monotonic_us", QDeadlineTimer::current(Qt::PreciseTimer).deadlineNSecs() / 1000);
     fields.insert("quality_index", quality);
     fields.insert("media_round", round);
-    fields.insert("codec", format(codec));
+    fields.insert("codec", profile.softwareLevel == 52 ? "H.264 High 5.2" :
+                           profile.softwareLevel == 51 ? "H.264 High 5.1" : format(codec));
     load(fields, path);
     // The live counter interval already in progress includes time before Start.
     if (firstInterval_) {

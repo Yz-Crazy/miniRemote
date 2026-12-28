@@ -470,7 +470,7 @@ bool remoteVideoSupportsVp8(bool sending)
 static RemoteVideo *createVideo(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
                                 const RemoteH264 *hardware, bool high51, bool hevc = false,
                                 const RemoteVideoRoute *route = nullptr, int hevcLevel = 123, int highRateLevel = 0,
-                                bool avcUhd = false)
+                                bool avcUhd = false, bool software = false)
 {
     auto video = std::make_unique<RemoteVideo>(sending, localIp, peerIp, audio, input);
     if (hardware) {
@@ -486,6 +486,7 @@ static RemoteVideo *createVideo(bool sending, uint32_t localIp, uint32_t peerIp,
         video->hardware->hevcLevel = hevcLevel;
         video->hardware->highRate = highRateLevel != 0;
         video->hardware->avcUhd = avcUhd;
+        video->hardware->software = software;
     }
 #ifdef WEBRTC_WIN
     if (video->winsock.error())
@@ -559,6 +560,16 @@ RemoteVideo *remoteVideoCreateAvcUhdV1(bool sending, uint32_t localIp, uint32_t 
     return createVideo(sending, localIp, peerIp, audio, input, &route->api, true, false, route, 123, levelIdc, true);
 }
 
+RemoteVideo *remoteVideoCreateSoftwareV1(bool sending, uint32_t localIp, uint32_t peerIp,
+                                          bool audio, bool input, const RemoteH264 *api, int levelIdc)
+{
+    if (!api || api->openTextureEncoder || api->encodeTexture ||
+        (levelIdc != 42 && levelIdc != 51 && levelIdc != 52))
+        return nullptr;
+    return createVideo(sending, localIp, peerIp, audio, input, api, levelIdc >= 51, false, nullptr,
+                       123, levelIdc, levelIdc >= 51, true);
+}
+
 bool remoteVideoCodecFailed(const RemoteVideo *video)
 {
     return video && video->hardware && video->hardware->failed.load();
@@ -624,7 +635,7 @@ int remoteVideoPoll(RemoteVideo *video, const char **description)
 bool remoteVideoSetQuality(RemoteVideo *video, int fps, int maxBitrate)
 {
     const bool extended = video->hardware && video->hardware->extended();
-    const bool game = video->hardware && (extended || video->hardware->avcLevel >= 51) &&
+    const bool game = video->hardware && !video->hardware->software && (extended || video->hardware->avcLevel >= 51) &&
                       (fps == 120 || (video->hardware->highRate && (fps == 90 || fps == 144)));
     if (!video->sending || !video->ready || (fps != 30 && fps != 60 && !game) ||
         maxBitrate <= 0 || maxBitrate > (extended ? (game ? 30'000'000 : fps == 30 ? 20'000'000 : 40'000'000) : game ? 16'000'000 : 8'000'000))
@@ -651,7 +662,7 @@ bool remoteVideoSetQuality(RemoteVideo *video, int fps, int maxBitrate)
             applied.degradation_preference != parameters.degradation_preference)
             return false;
         if (video->hardware)
-            video->hardware->targetFps = (extended || game) ? fps : 0;
+            video->hardware->targetFps = (extended || game || video->hardware->software) ? fps : 0;
         return true;
     });
 }

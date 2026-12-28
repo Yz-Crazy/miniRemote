@@ -89,7 +89,8 @@ inline auto adapterPriority(int sender, int receiver, bool hevc)
 
 inline VideoCodec selectNativeCodec(const VideoOffer &encoders, const VideoOffer &decoders)
 {
-    if (encoders.qualityV4 != decoders.qualityV4 || !encoders.valid() || !decoders.valid())
+    if (encoders.qualityV5 != decoders.qualityV5 || encoders.qualityV4 != decoders.qualityV4 ||
+        (decoders.softwareTiers & ~FFmpegSizes) || !encoders.valid() || !decoders.valid())
         return VideoCodec::None;
     if (encoders.hevc >= 0 && decoders.hevc >= 0 &&
         (encoders.avc < 0 || decoders.avc < 0 ||
@@ -105,6 +106,40 @@ inline VideoCodec selectNativeCodec(const VideoOffer &encoders, const VideoOffer
     if (selected == VideoCodec::H264High51 && (encoders.avcTiers & decoders.avcTiers & Avc52Tiers))
         return VideoCodec::H264High52;
     return selected;
+}
+
+// Only v5 software routes carry explicit base tiers. Hardware offers keep
+// the original three implicit tiers and their independently probed extensions.
+inline int softwareRouteTiers(VideoCodec codec, const VideoOffer &encoders, const VideoOffer &decoders)
+{
+    if (!softwareH264(codec) || !encoders.qualityV5 || !decoders.qualityV5)
+        return 1;
+    const auto hardware = [](const VideoOffer &offer) {
+        return BaseTiers | (offer.game ? offer.avcTiers | (1 << GameTier) : offer.avcTiers & (1 << Saver60Tier));
+    };
+    const int sent = softwareEncoder(codec) ? encoders.softwareTiers : hardware(encoders);
+    if (!softwareDecoder(codec))
+        return sent & hardware(decoders);
+    int accepted = 0;
+    for (int size = 0; size <= LastTier; ++size) {
+        if (!(decoders.softwareTiers & (1 << size)))
+            continue;
+        for (int tier = 0; tier <= LastTier; ++tier) {
+            if (VideoQualities[tier].limit == VideoQualities[size].limit)
+                accepted |= 1 << tier;
+        }
+    }
+    return sent & accepted;
+}
+
+inline int softwareRouteLevel(VideoCodec codec, const VideoOffer &encoders, const VideoOffer &decoders)
+{
+    if (!softwareH264(codec) || !encoders.qualityV5 || !decoders.qualityV5)
+        return 0;
+    const int tiers = softwareRouteTiers(codec, encoders, decoders);
+    if (tiers & Avc52Tiers)
+        return 52;
+    return tiers & ~(BaseTiers | (1 << Saver60Tier)) ? 51 : 42;
 }
 
 inline int commonExtraTiers(VideoCodec codec, const VideoOffer &local, const VideoOffer &remote)

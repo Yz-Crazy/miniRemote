@@ -66,6 +66,10 @@ MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateHighRateV1(bool sending, uint
 MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateAvcUhdV1(bool sending, uint32_t localIp, uint32_t peerIp,
                                                           bool audio, bool input, const RemoteVideoRoute *route,
                                                           int levelIdc);
+// OpenH264 sends at the configured 30/60 fps. FFmpeg receives at sender cadence.
+MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateSoftwareV1(bool sending, uint32_t localIp, uint32_t peerIp,
+                                                              bool audio, bool input, const RemoteH264 *api,
+                                                              int levelIdc);
 MINIREMOTE_VIDEO_API bool remoteVideoCodecFailed(const RemoteVideo *video);
 MINIREMOTE_VIDEO_API bool remoteInputSend(RemoteVideo *video, const RemoteInputPacket *packet);
 MINIREMOTE_VIDEO_API bool remoteInputRead(RemoteVideo *video, RemoteInputPacket *packet);

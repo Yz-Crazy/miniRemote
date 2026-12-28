@@ -5,7 +5,7 @@
 #include "media/CaptureFrame.h"
 #include "media/PreviewFrame.h"
 #include "api/VideoQuality.h"
-#include "rtc/VideoCodec.h"
+#include "core/Protocol.h"
 #include "webrtc-m0/VideoStats.h"
 
 #include <QHostAddress>
@@ -34,12 +34,12 @@ struct NativePlan {
     VideoPath hevc;
     int cacheHits = 0;
 
-    VideoPath path(VideoCodec codec, bool sending) const
+    VideoPath path(VideoCodec codec, bool sending, int softwareLevel = 0) const
     {
         if (sending ? softwareEncoder(codec) : softwareDecoder(codec))
             return {0, VideoPath::Software};
         auto selected = isHevc(codec) ? hevc : avc;
-        selected.high51 = highRateAvc(codec);
+        selected.high51 = highRateAvc(codec) || softwareLevel >= 51;
         return selected;
     }
 };
@@ -58,8 +58,9 @@ public:
         std::function<VideoOffer(bool sending)> nativeOffer;
         std::function<NativePlan(bool sending, std::span<const VideoPath> excluded, bool allowCache)> probe;
         std::unique_ptr<VideoPeer> (*createRouted)(bool sending, const QHostAddress &local, const QHostAddress &remote,
-                                                   bool audio, bool input, VideoCodec codec, VideoPath path,
+                                                   const VideoProfile &profile, VideoPath path,
                                                    bool &deviceMissing) = nullptr;
+        bool softwareQuality = false;
         bool canRecover() const { return nativeOffer && probe && createRouted; }
     };
 

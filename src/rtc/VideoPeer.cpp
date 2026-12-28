@@ -28,6 +28,8 @@ const auto highRateFactory = reinterpret_cast<decltype(&remoteVideoCreateHighRat
     GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCreateHighRateV1"));
 const auto avcUhdFactory = reinterpret_cast<decltype(&remoteVideoCreateAvcUhdV1)>(
     GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCreateAvcUhdV1"));
+const auto softwareFactory = reinterpret_cast<decltype(&remoteVideoCreateSoftwareV1)>(
+    GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCreateSoftwareV1"));
 const auto codecFailed = reinterpret_cast<decltype(&remoteVideoCodecFailed)>(
     GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCodecFailed"));
 
@@ -289,6 +291,7 @@ NativePlan probeNative(bool sending, std::span<const VideoPath> excluded, bool a
     };
     auto &offer = plan.offer;
     offer.qualityV4 = true;
+    offer.qualityV5 = softwareFactory != nullptr;
     const auto skip = [excluded](VideoPath path) {
         return std::find(excluded.begin(), excluded.end(), path) != excluded.end();
     };
@@ -354,8 +357,16 @@ NativePlan probeNative(bool sending, std::span<const VideoPath> excluded, bool a
             break;
     }
 #ifdef MINIREMOTE_SOFTWARE_H264
-    if (offer.avc < 0 && !skip({0, VideoPath::Software}))
-        offer.software = supportsSoftwareH264(sending);
+    if (offer.avc < 0 && !skip({0, VideoPath::Software})) {
+        if (offer.qualityV5) {
+            offer.softwareTiers = probeSoftwareTiers(sending);
+            offer.software = offer.softwareTiers & 1;
+            if (!offer.software)
+                offer.softwareTiers = 0;
+        } else {
+            offer.software = supportsSoftwareH264(sending);
+        }
+    }
 #endif
     // Never extend a cached success by replaying it. A fault invalidates
     // even a probe that began before the failure and finished afterwards.
@@ -464,18 +475,31 @@ std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &loc
 
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
 std::unique_ptr<VideoPeer> createRouted(bool sending, const QHostAddress &local, const QHostAddress &remote,
-                                       bool audio, bool input, VideoCodec codec, VideoPath path, bool &deviceMissing)
+                                       const VideoProfile &profile, VideoPath path, bool &deviceMissing)
 {
     deviceMissing = false;
-    if (sending ? softwareEncoder(codec) : softwareDecoder(codec))
-        return createVideoPeer(sending, local, remote, audio, input, codec);
+    const auto &[codec, audio, input, keyboard, softwareLevel] = profile;
+    if (local.protocol() != QAbstractSocket::IPv4Protocol || remote.protocol() != QAbstractSocket::IPv4Protocol)
+        return {};
+    if (sending ? softwareEncoder(codec) : softwareDecoder(codec)) {
+        if (!softwareLevel)
+            return createVideoPeer(sending, local, remote, audio, input, codec);
+#ifdef MINIREMOTE_SOFTWARE_H264
+        if (softwareFactory && path.kind == VideoPath::Software) {
+            auto *peer = softwareFactory(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input,
+                                         &softwareVideo(softwareLevel), softwareLevel);
+            if (peer)
+                return std::make_unique<NativeVideoPeer>(peer);
+        }
+#endif
+        return {};
+    }
     const auto create = codec == VideoCodec::H265Main51 ? hevc51Factory : routedFactory;
     const int level = codec == VideoCodec::H265Main61 ? 183 : codec == VideoCodec::H265Main52 ? 156
                     : codec == VideoCodec::H265Main51 ? 153 : codec == VideoCodec::H264High52 ? 52
-                    : codec == VideoCodec::H264High51 ? 51 : 0;
+                    : codec == VideoCodec::H264High51 ? 51 : softwareLevel >= 51 ? softwareLevel : 0;
     const bool requireNewBridge = level == 183 || level == 156 || level == 52;
-    if (!create || (requireNewBridge && !highRateFactory) || local.protocol() != QAbstractSocket::IPv4Protocol ||
-        remote.protocol() != QAbstractSocket::IPv4Protocol || path.kind == VideoPath::Software ||
+    if (!create || (requireNewBridge && !highRateFactory) || path.kind == VideoPath::Software ||
         path.hevc != isHevc(codec))
         return {};
     const auto devices = videoAdapters();
@@ -486,7 +510,7 @@ std::unique_ptr<VideoPeer> createRouted(bool sending, const QHostAddress &local,
         RemoteVideoRoute route{};
         route.api = sending ? windowsH264Sender(path.hevc) : windowsH264Receiver(path.hevc);
         route.hevc = path.hevc;
-        route.high51 = highRateAvc(codec);
+        route.high51 = highRateAvc(codec) || softwareLevel >= 51;
         route.context = context.get();
         // A texture belongs to the capture device. A different adapter needs CPU staging.
         if (adapter.desc.VendorId != 0x10de || &adapter != &devices.front()) {
@@ -527,7 +551,7 @@ const VideoPeer::Factory nativeVideoFactory{
 #endif
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
     hevcFactory() ? nativeOffer : nullptr,
-    routedFactory && codecFailed ? probeNative : nullptr, createRouted
+    routedFactory && codecFailed ? probeNative : nullptr, createRouted, softwareFactory != nullptr
 #endif
 };
 

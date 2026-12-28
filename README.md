@@ -62,7 +62,7 @@ Windows CI 的 `full` 构建启用 AMD AMF H.264 编解码。本地检出 `third
 
 Windows CI 的 `full` 包也启用 Intel QSV 编码与 oneVPL 解码。本地构建可检出 `third_party/versions.lock` 固定的 Intel libvpl v2.13.0，在上述配置中增加 `-DMINIREMOTE_VPL_HEADERS=<libvpl>/api`。只使用头文件，运行时动态加载系统目录的 `libvpl.dll`。未配置头文件或驱动不支持时仍可使用 NVIDIA 和 DXVA。详见[核显验证](docs/lab.md#Windows-Intel-H264-编解码)。
 
-Windows `full` 本地构建可选启用 [OpenH264 与 FFmpeg 软件回退](docs/lab.md#Windows-H264-软件回退)。双方都启用该扩展时，缺少硬编的被控端可用 OpenH264，缺少硬解的主控端可用 FFmpeg。使用软件的一侧需要相应 DLL。软件参与的会话固定为 720p30 上限，主控仍需要 D3D11 设备。默认 CI 包尚未启用这组选项，也不分发这些 DLL。
+Windows `full` 本地构建可选启用 [OpenH264 与 FFmpeg 软件回退](docs/lab.md#Windows-H264-软件回退)。缺少硬编的被控端可用 OpenH264，缺少硬解的主控端可用 FFmpeg。使用软件的一侧需要启用对应后端并提供相应 DLL。主控仍需要 D3D11 设备。默认 CI 包尚未启用这组选项，也不分发这些 DLL。
 
 开发版 Windows 身份使用当前用户应用数据目录内的 PEM 文件，安全性依赖该用户目录的 ACL。正式 CNG 存储尚未接入。
 
@@ -78,7 +78,7 @@ M0 的固定版本 WebRTC 构建入口、Qt 探针和验收步骤见 [实验手�
 
 新版 Windows `full` 包在 `bin` 中提供 DXGI 和 H.264 探针。用 Python 3.9 或更高版本在包根目录执行 `python scripts/run-video-m1.py --seconds 30` 检查本机采集、硬编和硬解。排查双机卡顿时，按[对照步骤](docs/lab.md#Windows-双机卡顿复测)用 `scripts/compare-video-m1.py` 启动两端并汇总 CPU 回读与 GPU 直通的分段耗时。
 
-每次连接时，被控端检查编码器、主控端检查解码器。两端 Windows `full` 的 RTC DLL 都导出 `remoteVideoCreateHevcV1` 时，同一显卡组合先试 H.265 Main 硬编硬解，再试 H.264，随后换卡。硬件组合均不可用时可按方向使用 OpenH264 编码或 FFmpeg 解码，限制为 H.264 720p30。旧 DLL 沿用 H.264 协商。发送端按主屏优先选择 NVENC、AMD AMF 或 Intel QSV。接收端逐卡尝试，NVIDIA 先试 NVDEC，AMD 先试 AMF，Intel 先试 oneVPL，厂商硬解不可用时试本卡 DXVA，其他显卡直接试 DXVA。macOS 可用 VideoToolbox 硬解。双方均支持 Windows 游戏档时 v1 优先协商 High 5.1，仍使用 NVENC 和 NVDEC。Windows `clients` 和 macOS 保留各自既有的兼容协商。纯硬件路径无需安装 FFmpeg。
+每次连接时，被控端检查编码器、主控端检查解码器。两端 Windows `full` 的 RTC DLL 都导出 `remoteVideoCreateHevcV1` 时，同一显卡组合先试 H.265 Main 硬编硬解，再试 H.264，随后换卡。硬件组合均不可用时可按方向使用 OpenH264 编码或 FFmpeg 解码，初始档位为 H.264 720p30。旧 DLL 沿用 H.264 协商。发送端按主屏优先选择 NVENC、AMD AMF 或 Intel QSV。接收端逐卡尝试，NVIDIA 先试 NVDEC，AMD 先试 AMF，Intel 先试 oneVPL，厂商硬解不可用时试本卡 DXVA，其他显卡直接试 DXVA。macOS 可用 VideoToolbox 硬解。双方均支持 Windows 游戏档时 v1 优先协商 High 5.1，仍使用 NVENC 和 NVDEC。Windows `clients` 和 macOS 保留各自既有的兼容协商。纯硬件路径无需安装 FFmpeg。
 
 Windows 被控端协商到硬编且主屏直连 NVIDIA 显卡、未旋转时，默认尝试用 D3D11 缩放桌面纹理并转换为 NV12，直接交给 NVENC。纹理路径不可用时，回到 CPU 回读并保持原格式硬编。AMF 和 QSV 目前使用系统内存 NV12 输入。可在启动被控端前设置 `MINIREMOTE_FORCE_CPU_CAPTURE=1` 做对照。被控端日志的 `capture_path` 记录实际路径，主控端的「画面传递」只描述接收端呈现。详见[双机复测](docs/lab.md#Windows-双机卡顿复测)。
 
@@ -99,7 +99,9 @@ Windows 被控端协商到硬编且主屏直连 NVIDIA 显卡、未旋转时，�
 
 两端使用画质协商 v4 和导出 `remoteVideoCreateHighRateV1` 的 Windows WebRTC 库时，H.265 硬件路径逐档探测表中 20 个组合。4K90/120 使用 Main 5.2 或更高级别，4K144 需要 Main 6.1。
 
-H.264 超过 60 fps 或 1080p 时，双方均需选中支持游戏档的 NVIDIA 路径。两端的库还导出 `remoteVideoCreateAvcUhdV1` 时，H.264 可探测 720p、1080p、2K 的全部五档帧率和 4K30/60。1080p144、2K90/120/144 和 4K60 需要 High 5.2。缺少该导出时，H.264 最高仍为 1080p。软件参与的会话仍限于 720p30。传输上限保留历史档位值，切换帧率时标称码率不变。
+H.264 纯硬件组合超过 60 fps 或 1080p 时，双方均需选中支持游戏档的 NVIDIA 路径。两端的库还导出 `remoteVideoCreateAvcUhdV1` 时，H.264 可探测 720p、1080p、2K 的全部五档帧率和 4K30/60。1080p144、2K90/120/144 和 4K60 需要 High 5.2。缺少该导出时，H.264 最高仍为 1080p。传输上限保留历史档位值，切换帧率时标称码率不变。
+
+两端支持[画质协商 v5](docs/Windows多显卡编解码与自动降级.md#Windows-软件与混合画质协商-v5) 且 WebRTC 库导出 `remoteVideoCreateSoftwareV1` 时，OpenH264 可尝试四种分辨率各 30/60 fps，FFmpeg 解码跟随被控端的 H.264 发送帧率。两端按实际交集启用档位，旧协议的软件会话保持 720p30。可选档位表示通过了配置与能力检查，持续帧率受 CPU、显卡和网络影响。
 
 旧库仍按原能力协商。仅支持 V6 或 Main 4.1 时，硬件基础档位为 720p30、1080p30 和 1080p60。High 5.1 可增加 1080p120，Main 5.1 可增加 1080p120、2K30/60/120 和 4K30/60。双方支持画质协商 v4 时还可按能力增加 720p60/120。
 

@@ -24,9 +24,11 @@ using Microsoft::WRL::ComPtr;
 constexpr auto Base = VideoQualities[0];
 static_assert(OPENH264_MAJOR == 2 && OPENH264_MINOR == 6 && OPENH264_REVISION == 0);
 
-bool validSize(int w, int h)
+bool validSize(int w, int h, int level)
 {
-    return validH264Size(w, h) && w <= Base.limit.width && h <= Base.limit.height;
+    if (!level)
+        return validH264Size(w, h) && w <= Base.limit.width && h <= Base.limit.height;
+    return validVideoSize(w, h, level >= 51);
 }
 
 // Never resolve optional codecs from the working directory or PATH.
@@ -47,7 +49,8 @@ class Encoder {
     decltype(&WelsDestroySVCEncoder) destroy_ = module_.load<decltype(destroy_)>("WelsDestroySVCEncoder");
     ISVCEncoder *encoder_ = nullptr;
     SSourcePicture picture_{};
-    int fps_ = 0;
+    int fps_ = 0, level_ = 42, maxFps_ = 30;
+    uint32_t maxBitrate_ = Base.maxBitrate;
     uint32_t bitrate_ = 0;
     std::vector<uint8_t> planes_, packet_;
 
@@ -57,7 +60,7 @@ class Encoder {
             bits.iFrameSizeInBytes < 1 || size_t(bits.iFrameSizeInBytes) > MaxH264FrameBytes)
             return false;
         packet_.clear();
-        bool high42 = false, pps = false, idr = false;
+        bool sps = false, pps = false, idr = false;
         for (int n = 0; n < bits.iLayerNum; ++n) {
             const auto &layer = bits.sLayerInfo[n];
             if (!layer.pBsBuf || !layer.pNalLengthInByte || layer.iNalCount < 1 ||
@@ -71,10 +74,10 @@ class Encoder {
                     return false;
                 const int type = nal[4] & 31;
                 if (type == 7) {
-                    // Constrained High is a subset of the High 4.2 decode envelope.
-                    if (len < 8 || nal[5] != 100 || nal[6] != 0x0c || nal[7] != 42)
+                    // Check the emitted Constrained High SPS, not just the requested level.
+                    if (len < 8 || nal[5] != 100 || nal[6] != 0x0c || nal[7] != level_)
                         return false;
-                    high42 = true;
+                    sps = true;
                 }
                 pps |= type == 8;
                 idr |= type == 5;
@@ -82,7 +85,7 @@ class Encoder {
                 nal += len;
             }
         }
-        return packet_.size() == size_t(bits.iFrameSizeInBytes) && key == idr && (!key || (high42 && pps));
+        return packet_.size() == size_t(bits.iFrameSizeInBytes) && key == idr && (!key || (sps && pps));
     }
 
 public:
@@ -95,8 +98,17 @@ public:
         }
     }
 
-    bool open(int w, int h, int fps, uint32_t rate)
+    bool open(int w, int h, int fps, uint32_t rate, int level = 0)
     {
+        if (level) {
+            if (fps != 30 && fps != 60)
+                return false;
+            level_ = avcLevelIdc(w, h, fps);
+            if (!level_ || level_ > level)
+                return false;
+            maxFps_ = fps;
+            maxBitrate_ = validH264Size(w, h) ? 8'000'000u : 40'000'000u;
+        }
         const auto version = module_.load<decltype(&WelsGetCodecVersion)>("WelsGetCodecVersion");
         if (!version)
             return false;
@@ -105,7 +117,7 @@ public:
             loaded.uRevision != OPENH264_REVISION)
             return false;
         auto create = module_.load<decltype(&WelsCreateSVCEncoder)>("WelsCreateSVCEncoder");
-        if (!validSize(w, h) || fps < 1 || fps > Base.fps || !rate || rate > unsigned(Base.maxBitrate) ||
+        if (!validSize(w, h, level) || fps < 1 || fps > maxFps_ || !rate || rate > maxBitrate_ ||
             !create || !destroy_ || create(&encoder_) || !encoder_)
             return false;
         SEncParamExt opts{};
@@ -115,7 +127,7 @@ public:
         opts.iPicWidth = w;
         opts.iPicHeight = h;
         opts.iTargetBitrate = int(rate);
-        opts.iMaxBitrate = Base.maxBitrate;
+        opts.iMaxBitrate = int(maxBitrate_);
         opts.fMaxFrameRate = float(fps);
         opts.iRCMode = RC_BITRATE_MODE;
         // The V6 bridge requires a complete access unit for each accepted input.
@@ -128,13 +140,18 @@ public:
         layer.iVideoWidth = w;
         layer.iVideoHeight = h;
         layer.iSpatialBitrate = int(rate);
-        layer.iMaxSpatialBitrate = Base.maxBitrate;
+        layer.iMaxSpatialBitrate = int(maxBitrate_);
         layer.fFrameRate = float(fps);
         layer.uiProfileIdc = PRO_HIGH;
-        layer.uiLevelIdc = LEVEL_4_2;
+        layer.uiLevelIdc = static_cast<ELevelIdc>(level_);
         if (encoder_->InitializeExt(&opts))
             return false;
         fps_ = fps;
+        SEncParamExt actual{};
+        if (encoder_->GetOption(ENCODER_OPTION_SVC_ENCODE_PARAM_EXT, &actual) ||
+            actual.iPicWidth != w || actual.iPicHeight != h || actual.fMaxFrameRate != float(fps) ||
+            actual.sSpatialLayers[0].fFrameRate != float(fps) || actual.sSpatialLayers[0].uiLevelIdc != level_)
+            return false;
         bitrate_ = rate;
         const int area = w * h;
         // FillNv12 writes Y directly into the I420 input. Only chroma needs splitting.
@@ -154,9 +171,9 @@ public:
     {
         // WebRTC reports measured input cadence here (occasionally 32 for a
         // 30 fps stream). This is not a request to raise the negotiated tier.
-        if (!fill || !write || fps < 1 || fps > 60 || !rate || rate > unsigned(Base.maxBitrate))
+        if (!fill || !write || fps < 1 || fps > 60 || !rate || rate > maxBitrate_)
             return false;
-        fps = std::min(fps, Base.fps);
+        fps = std::min(fps, maxFps_);
         if (fps != fps_) {
             float value = float(fps);
             if (encoder_->SetOption(ENCODER_OPTION_FRAME_RATE, &value))
@@ -220,6 +237,7 @@ class Decoder {
     ENTRY(scale_, sws_getCoefficients);
     ENTRY(scale_, sws_scale);
 #undef ENTRY
+    int level_ = 0;
     AVCodecContext *context_ = nullptr;
     AVPacket *packet_ = nullptr;
     AVFrame *frame_ = nullptr;
@@ -296,8 +314,9 @@ public:
         if (context_) avcodec_free_context(&context_);
     }
 
-    bool open()
+    bool open(int level = 0)
     {
+        level_ = level;
         if (!avcodec_find_decoder || !avcodec_alloc_context3 || !avcodec_open2 || !avcodec_free_context ||
             !avcodec_send_packet || !avcodec_receive_frame || !avcodec_flush_buffers || !av_packet_alloc ||
             !av_new_packet || !av_packet_unref || !av_packet_free || !av_frame_alloc || !av_frame_free ||
@@ -314,7 +333,8 @@ public:
             !(frame_ = av_frame_alloc()) || !display())
             return false;
         context_->thread_count = 1;
-        context_->max_pixels = Base.limit.width * (Base.limit.height + 32);
+        const auto limit = level >= 51 ? VideoQualities[Uhd30Tier].limit : level ? VideoQualities[2].limit : Base.limit;
+        context_->max_pixels = limit.width * (limit.height + 32);
         context_->flags |= AV_CODEC_FLAG_LOW_DELAY;
         context_->err_recognition = AV_EF_EXPLODE;
         if (avcodec_open2(context_, decoder, nullptr) < 0)
@@ -328,6 +348,26 @@ public:
         return valid;
     }
 
+    int probeSizes()
+    {
+        int sizes = 0;
+        for (int tier = 0; tier <= LastTier; ++tier) {
+            const auto &q = VideoQualities[tier];
+            if (q.fps != 30)
+                continue;
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width = q.limit.width;
+            desc.Height = q.limit.height;
+            desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+            desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            ComPtr<ID3D11Texture2D> texture;
+            if (SUCCEEDED(device_->CreateTexture2D(&desc, nullptr, &texture)))
+                sizes |= 1 << tier;
+        }
+        return sizes;
+    }
+
     bool decode(const uint8_t *data, size_t size, RemoteSurface *out)
     {
         if (!out || !data || size < 5 || size > MaxH264FrameBytes)
@@ -339,7 +379,8 @@ public:
         std::memcpy(packet_->data, data, size);
         const int sent = avcodec_send_packet(context_, packet_);
         av_packet_unref(packet_);
-        if (sent < 0 || avcodec_receive_frame(context_, frame_) < 0 || !validSize(frame_->width, frame_->height) ||
+        if (sent < 0 || avcodec_receive_frame(context_, frame_) < 0 || !validSize(frame_->width, frame_->height, level_) ||
+            (level_ && (context_->profile != AV_PROFILE_H264_HIGH || context_->level <= 0 || context_->level > level_)) ||
             (frame_->format != AV_PIX_FMT_YUV420P && frame_->format != AV_PIX_FMT_YUVJ420P) ||
             (frame_->flags & (AV_FRAME_FLAG_CORRUPT | AV_FRAME_FLAG_INTERLACED)) || frame_->decode_error_flags)
             return false;
@@ -373,12 +414,13 @@ public:
 
 } // namespace
 
-const RemoteH264 &softwareVideo()
+template<int Level>
+static const RemoteH264 &softwareApi()
 {
     static const RemoteH264 api{
         [](int w, int h, int fps, uint32_t rate) -> void * {
             auto encoder = std::make_unique<Encoder>();
-            return encoder->open(w, h, fps, rate) ? encoder.release() : nullptr;
+            return encoder->open(w, h, fps, rate, Level) ? encoder.release() : nullptr;
         },
         [](void *p) { delete static_cast<Encoder *>(p); },
         [](void *p, int fps, uint32_t rate, bool key, void *context, FillNv12 fill, WriteH264 write) {
@@ -386,13 +428,46 @@ const RemoteH264 &softwareVideo()
         },
         []() -> void * {
             auto decoder = std::make_unique<Decoder>();
-            return decoder->open() ? decoder.release() : nullptr;
+            return decoder->open(Level) ? decoder.release() : nullptr;
         },
         [](void *p) { delete static_cast<Decoder *>(p); },
         [](void *p, const uint8_t *data, size_t size, RemoteSurface *out) {
             return p && static_cast<Decoder *>(p)->decode(data, size, out);
         }};
     return api;
+}
+
+const RemoteH264 &softwareVideo(int level)
+{
+    switch (level) {
+    case 52: return softwareApi<52>();
+    case 51: return softwareApi<51>();
+    case 42: return softwareApi<42>();
+    default: return softwareApi<0>();
+    }
+}
+
+int probeSoftwareTiers(bool sending)
+{
+    int tiers = 0;
+    if (!sending) {
+        Decoder decoder;
+        return decoder.open(52) ? decoder.probeSizes() : 0;
+    }
+    for (int tier = 0; tier <= LastTier; ++tier) {
+        const auto &q = VideoQualities[tier];
+        if (q.fps > 60)
+            continue;
+        Encoder encoder;
+        if (encoder.open(q.limit.width, q.limit.height, q.fps, q.maxBitrate, 52) &&
+            encoder.encode(q.fps, q.maxBitrate, true, nullptr,
+                           [](void *, uint8_t *, int, uint8_t *, int) { return true; },
+                           [](void *, const uint8_t *, size_t, bool key) { return key; }))
+            tiers |= 1 << tier;
+        if (!(tiers & 1))
+            break;
+    }
+    return tiers;
 }
 
 bool supportsSoftwareH264(bool sending)

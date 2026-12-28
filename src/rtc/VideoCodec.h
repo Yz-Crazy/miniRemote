@@ -22,6 +22,12 @@ inline constexpr int Avc52Tiers = (1 << Hd144Tier) | (1 << Qhd90Tier) | (1 << Qh
 inline constexpr int AvcExtraTiers = AvcUhdTiers | (1 << Saver60Tier) | (1 << Saver90Tier) |
                                      (1 << Saver120Tier) | (1 << Saver144Tier) | (1 << Hd90Tier) | (1 << Hd144Tier);
 
+inline constexpr int BaseTiers = (1 << GameTier) - 1;
+inline constexpr int OpenH264Tiers = BaseTiers | (1 << Saver60Tier) | (1 << Qhd30Tier) |
+                                     (1 << Qhd60Tier) | (1 << Uhd30Tier) | (1 << Uhd60Tier);
+// FFmpeg advertises one bit per size, using its 30 fps wire ID as the key.
+inline constexpr int FFmpegSizes = 1 | (1 << 1) | (1 << Qhd30Tier) | (1 << Uhd30Tier);
+
 // Native offers advertise only the first working adapter per fixed profile.
 // No other adapter can improve the rank of that profile for either peer.
 struct VideoOffer {
@@ -32,10 +38,15 @@ struct VideoOffer {
     int hevcTiers = 0;
     int avcTiers = 0; // V4 only. The original 1080p120 bit is still carried by game.
     bool qualityV4 = false;
+    int softwareTiers = 0;
+    bool qualityV5 = false;
 
-    constexpr void setQualityVersion(bool v4, bool extendedHevc)
+    constexpr void setQualityVersion(bool v4, bool extendedHevc, bool v5 = false)
     {
         qualityV4 = v4;
+        qualityV5 = v4 && v5;
+        if (!qualityV5)
+            softwareTiers = 0;
         if (!v4) {
             avcTiers = 0;
             hevcTiers &= extendedHevc ? ExtendedHevcTiers : 0;
@@ -44,7 +55,10 @@ struct VideoOffer {
 
     constexpr bool valid() const
     {
-        return avc >= -1 && avc < 16 && hevc >= -1 && hevc < 16 &&
+        return (!qualityV5 || qualityV4) &&
+               (qualityV5 && software ? ((softwareTiers & 1) && !(softwareTiers & ~OpenH264Tiers))
+                                      : softwareTiers == 0) &&
+               avc >= -1 && avc < 16 && hevc >= -1 && hevc < 16 &&
                (!hevcTiers || (hevc >= 0 && !(hevcTiers & ~(qualityV4 ? V4ExtraTiers : ExtendedHevcTiers)))) &&
                (!avcTiers || (qualityV4 && avc >= 0 && !(avcTiers & ~AvcExtraTiers))) &&
                (!game || avc >= 0) && (avc >= 0 || hevc >= 0 || software);

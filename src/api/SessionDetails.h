@@ -20,6 +20,7 @@ struct SessionDetails {
     bool qualitySupported = false;
     bool gameSupported = false;
     int extraQualityTiers = 0;
+    int baseQualityTiers = 7; // 720p30, 1080p30/60 unless explicitly restricted
     bool rtc = false;
     bool videoReady = false;
     bool qualityPending = false;

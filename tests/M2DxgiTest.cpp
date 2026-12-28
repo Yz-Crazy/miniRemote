@@ -278,8 +278,8 @@ private slots:
 
         const QHostAddress ip(QHostAddress::LocalHost);
         bool missing = false;
-        auto sender = nativeVideoFactory.createRouted(true, ip, ip, false, false, codec, tx.path(codec, true), missing);
-        auto receiver = nativeVideoFactory.createRouted(false, ip, ip, false, false, codec, rx.path(codec, false), missing);
+        auto sender = nativeVideoFactory.createRouted(true, ip, ip, {codec}, tx.path(codec, true), missing);
+        auto receiver = nativeVideoFactory.createRouted(false, ip, ip, {codec}, rx.path(codec, false), missing);
         QVERIFY(sender && receiver);
         sender->setWakeup([] {}, [] {});
         receiver->setWakeup([] {}, [] {});
@@ -399,10 +399,10 @@ private slots:
                 }
                 return plan;
             };
-            factory.createRouted = [](bool sending, const QHostAddress &local, const QHostAddress &peer, bool audio,
-                                      bool input, VideoCodec codec, VideoPath path, bool &missing) -> std::unique_ptr<VideoPeer> {
-                auto rtc = nativeVideoFactory.createRouted(sending, local, peer, audio, input, codec, path, missing);
-                if (rtc && isHevc(codec))
+            factory.createRouted = [](bool sending, const QHostAddress &local, const QHostAddress &peer,
+                                      const VideoProfile &profile, VideoPath path, bool &missing) -> std::unique_ptr<VideoPeer> {
+                auto rtc = nativeVideoFactory.createRouted(sending, local, peer, profile, path, missing);
+                if (rtc && isHevc(profile.codec))
                     return std::make_unique<FailingEncoder>(std::move(rtc));
                 return rtc;
             };
@@ -671,6 +671,119 @@ private slots:
     }
 
 #ifdef MINIREMOTE_SOFTWARE_H264
+    void softwareQuality_data()
+    {
+        QTest::addColumn<bool>("softEncode");
+        QTest::addColumn<bool>("softDecode");
+        QTest::addColumn<int>("vendor");
+        QTest::newRow("openh264-ffmpeg") << true << true << 0;
+        QTest::newRow("openh264-nvdec") << true << false << 0x10de;
+        QTest::newRow("nvenc-ffmpeg") << false << true << 0x10de;
+#ifdef MINIREMOTE_HAS_VPL
+        QTest::newRow("openh264-onevpl") << true << false << 0x8086;
+        QTest::newRow("qsv-ffmpeg") << false << true << 0x8086;
+#endif
+    }
+
+    void softwareQuality()
+    {
+        QFETCH(bool, softEncode);
+        QFETCH(bool, softDecode);
+        QFETCH(int, vendor);
+        if (!nativeVideoFactory.canRecover() || !nativeVideoFactory.softwareQuality)
+            QSKIP("Requires the software tier bridge");
+        if ((softEncode && !supportsSoftwareH264(true)) || (softDecode && !supportsSoftwareH264(false)))
+            QSKIP("Requires optional software runtime");
+        auto factory = nativeVideoFactory;
+        // Filter only the available devices. Keep the actual probes, signed
+        // session, D3D11 surfaces, codec opening and SDP negotiation intact.
+        std::vector<VideoPath> softwareOnly, vendorOnly;
+        for (const auto &item : videoAdapters()) {
+            const auto luid = item.desc.AdapterLuid;
+            const auto id = (std::uint64_t(std::uint32_t(luid.HighPart)) << 32) | luid.LowPart;
+            for (auto kind : {VideoPath::Vendor, VideoPath::Dxva}) {
+                softwareOnly.push_back({id, kind, true});
+                softwareOnly.push_back({id, kind});
+                vendorOnly.push_back({id, kind, true});
+                if (item.desc.VendorId != UINT(vendor) || kind == VideoPath::Dxva)
+                    vendorOnly.push_back({id, kind});
+            }
+        }
+        if (vendor && vendorOnly.size() == softwareOnly.size())
+            QSKIP("Requires the selected adapter");
+        auto offers = std::make_shared<std::array<VideoOffer, 2>>();
+        factory.probe = [=](bool sending, std::span<const VideoPath> excluded, bool initial) {
+            auto filter = (sending ? softEncode : softDecode) ? softwareOnly : vendorOnly;
+            filter.insert(filter.end(), excluded.begin(), excluded.end());
+            auto plan = nativeVideoFactory.probe(sending, filter, initial);
+            if (initial)
+                (*offers)[sending] = plan.offer;
+            return plan;
+        };
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(factory);
+        viewer.setVideoFactory(factory, Session::ViewerVideo::NativeOnly);
+        SessionPresentation presentation(viewer);
+        QImage pixels;
+        PreviewSource source(host, [&] {
+            const auto size = host.videoQuality().limit;
+            if (pixels.size() != QSize(size.width, size.height)) {
+                pixels = QImage(size.width, size.height, QImage::Format_RGB32);
+                pixels.fill(Qt::red);
+            }
+            return pixels;
+        });
+        QVERIFY(host.startListening(0));
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY_WITH_TIMEOUT(viewer.hasPreviewFrame() || viewer.state() == Session::Idle, 10000);
+        QVERIFY2(viewer.hasPreviewFrame(), qPrintable(host.status() + " / " + viewer.status()));
+        const auto &[rx, tx] = *offers;
+        QVERIFY(tx.qualityV5 && rx.qualityV5);
+        QCOMPARE(viewer.details().openH264Encoder, softEncode);
+        QCOMPARE(viewer.details().ffmpegDecoder, softDecode);
+        QCOMPARE(host.hardwareEncoding(), !softEncode);
+        QVERIFY(viewer.details().qualitySupported);
+        const auto presets = presentation.sessionInfo().value("qualityPresets").toList();
+        QCOMPARE(presets.size(), 4);
+        const auto codec = selectNativeCodec(tx, rx);
+        const int mask = softwareRouteTiers(codec, tx, rx);
+        qInfo() << "AVC negotiated level" << softwareRouteLevel(codec, tx, rx) << "tiers" << mask;
+        if (softEncode && softDecode)
+            QCOMPARE(mask, OpenH264Tiers);
+        QCOMPARE(viewer.details().baseQualityTiers | viewer.details().extraQualityTiers, mask);
+        for (int tier = 0; tier <= LastTier; ++tier) {
+            const auto &q = VideoQualities[tier];
+            const auto preset = std::find_if(VideoPresets.begin(), VideoPresets.end(),
+                                             [&](auto p) { return p.limit == q.limit; });
+            QVERIFY(preset != VideoPresets.end());
+            const auto rates = presets[int(preset->id)].toMap().value("rates").toList();
+            QCOMPARE(rates.contains(q.fps), bool(mask & (1 << tier)));
+            if (softEncode && q.fps > 60)
+                QVERIFY(!rates.contains(q.fps));
+            if (!(mask & (1 << tier)))
+                QVERIFY(!viewer.requestQuality(tier));
+        }
+        for (int tier : {1, Qhd30Tier, Uhd30Tier, Qhd60Tier, Uhd60Tier, Saver60Tier, 2, Qhd90Tier,
+                         GameTier, Saver90Tier, Hd144Tier, Qhd144Tier, Saver120Tier, Hd90Tier,
+                         Qhd120Tier, Saver144Tier, 0}) {
+            if (!(mask & (1 << tier)))
+                continue;
+            const auto &q = VideoQualities[tier];
+            QVERIFY(viewer.requestQuality(tier));
+            QTRY_COMPARE(viewer.details().qualityIndex, tier);
+            QCOMPARE(host.videoQuality().fps, q.fps);
+            QTRY_COMPARE(viewer.videoFrame().width, q.limit.width);
+            QCOMPARE(viewer.videoFrame().height, q.limit.height);
+            QVERIFY(viewer.previewFrame().pixelColor(10, 10).red() > 200);
+            qInfo() << "RTC tier" << tier << q.limit.width << q.limit.height << q.fps;
+        }
+        viewer.disconnectPeer();
+        QTRY_COMPARE(host.state(), Session::Idle);
+    }
+
     void softwareSession_data()
     {
         QTest::addColumn<bool>("softEncode");
@@ -700,6 +813,7 @@ private slots:
         auto software = nativeVideoFactory;
         // Remove only hardware availability. Exercise the production runtime
         // probe, signed negotiation, RTC factories and presentation unchanged.
+        software.softwareQuality = false; // Exercise the old signed v4 fallback.
         software.probe = [](bool sending, std::span<const VideoPath>, bool) {
             NativePlan plan;
             plan.offer.software = supportsSoftwareH264(sending);

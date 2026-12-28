@@ -18,9 +18,10 @@ struct VideoProfile {
     bool audio = false;
     bool input = false;
     bool keyboard = false;
+    int softwareLevel = 0; // v5 AVC with at least one software endpoint
 
     QByteArray name() const;
-    static VideoProfile parse(const QString &name, VideoCodec codec);
+    static VideoProfile parse(const QString &name, VideoCodec codec, int softwareLevel = 0);
 };
 
 QJsonArray nativeOfferFields(const VideoOffer &offer);

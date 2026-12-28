@@ -51,13 +51,13 @@ bool loseDecoder = false;
 bool failRtc = false;
 
 std::unique_ptr<VideoPeer> create(bool sending, const QHostAddress &local, const QHostAddress &peer,
-                                  bool audio, bool input, VideoCodec codec, VideoPath path, bool &missing)
+                                  const VideoProfile &profile, VideoPath path, bool &missing)
 {
     (sending ? encoderPaths : decoderPaths).push_back(path);
     missing = !sending && loseDecoder && decoderPaths.size() == 2;
     if (missing || (failRtc && sending && encoderPaths.size() == 2))
         return {};
-    return TestPeer::create(sending, local, peer, audio, input, codec);
+    return TestPeer::create(sending, local, peer, profile.audio, profile.input, profile.codec);
 }
 
 const VideoPeer::Factory factory{TestPeer::capabilities, TestPeer::create, nullptr,
@@ -178,7 +178,7 @@ private slots:
     void negotiatedQuality_data()
     {
         QTest::addColumn<QString>("scenario");
-        for (const auto name : {"avc", "hevc", "sparse", "legacy-host", "legacy-viewer"})
+        for (const auto name : {"avc", "hevc", "sparse", "legacy-host", "legacy-viewer", "mixed-recovery", "sparse-software"})
             QTest::newRow(name) << QString::fromLatin1(name);
     }
 
@@ -186,18 +186,24 @@ private slots:
     {
         QFETCH(QString, scenario);
         const bool legacy = scenario.startsWith("legacy");
-        const bool avc = scenario == "avc";
+        const bool avc = scenario == "avc" || scenario == "mixed-recovery";
+        const bool sparseSoftware = scenario == "sparse-software";
         const auto codecs = VideoCodec::H265Main41 | VideoCodec::H265Main51 | VideoCodec::H265Main61 |
-                            VideoCodec::H264High51 | VideoCodec::H264High52;
+                            VideoCodec::H264High51 | VideoCodec::H264High52 | VideoCodec::H264Software |
+                            VideoCodec::H264SoftwareEncode | VideoCodec::H264SoftwareDecode;
         QScopedValueRollback<VideoCodecs> encoders(TestPeer::encoders, codecs);
         QScopedValueRollback<VideoCodecs> decoders(TestPeer::decoders, codecs);
         QScopedValueRollback<int> failures(TestPeer::encoderFailures, 0);
         encoderPaths.clear();
         decoderPaths.clear();
         auto tx = factory;
-        tx.probe = [avc, scenario](bool sending, std::span<const VideoPath> excluded, bool initial) {
+        tx.softwareQuality = sparseSoftware || scenario == "mixed-recovery";
+        tx.probe = [avc, scenario, sparseSoftware](bool sending, std::span<const VideoPath> excluded, bool initial) {
             auto plan = probe(sending, excluded);
-            if (avc) {
+            if (sparseSoftware || (scenario == "mixed-recovery" && !initial && sending)) {
+                plan.offer = {-1, -1, false, true};
+                plan.offer.softwareTiers = sending ? OpenH264Tiers : 1 | (1 << Qhd30Tier);
+            } else if (avc) {
                 plan.offer.hevc = -1;
                 plan.offer.game = true;
                 plan.offer.avcTiers = AvcExtraTiers;
@@ -226,16 +232,30 @@ private slots:
         viewer.connectTo(host.deviceId(), host.temporaryPassword());
         QTRY_VERIFY(viewer.hasPreviewFrame());
         const int extras = legacy ? 0 : scenario == "sparse" ? 1 << Saver120Tier
+                         : sparseSoftware ? (1 << Saver60Tier) | (1 << Qhd30Tier) | (1 << Qhd60Tier)
                          : avc ? AvcExtraTiers | (1 << GameTier) : V4ExtraTiers;
         QCOMPARE(viewer.details().extraQualityTiers, extras);
+        QCOMPARE(viewer.details().baseQualityTiers, sparseSoftware ? 1 : BaseTiers);
         for (int tier = 1; tier <= LastTier; ++tier) {
-            const bool available = tier < GameTier || (extras & (1 << tier));
+            const bool available = (!sparseSoftware && tier < GameTier) || (extras & (1 << tier));
             QCOMPARE(viewer.requestQuality(tier), available);
             if (!available)
                 continue;
             QTRY_COMPARE(viewer.details().qualityIndex, tier);
             QCOMPARE(host.videoQuality().fps, VideoQualities[tier].fps);
             QVERIFY(host.videoQuality().limit == VideoQualities[tier].limit);
+        }
+        if (scenario == "mixed-recovery") {
+            TestPeer::encoderFailures = 1;
+            QTRY_VERIFY(viewer.recoveringVideo() && viewer.hasPreviewFrame() && decoderPaths.size() == 2);
+            viewer.framePresented();
+            QTRY_VERIFY(!viewer.recoveringVideo());
+            QVERIFY(viewer.details().openH264Encoder && !viewer.details().ffmpegDecoder);
+            QCOMPARE(viewer.details().qualityIndex, 0);
+            QCOMPARE(viewer.details().extraQualityTiers, OpenH264Tiers & ~BaseTiers);
+            QVERIFY(!viewer.requestQuality(Hd144Tier));
+            QVERIFY(viewer.requestQuality(Uhd60Tier));
+            QTRY_COMPARE(viewer.details().qualityIndex, Uhd60Tier);
         }
         if (scenario == "sparse") {
             TestPeer::encoderFailures = 1;

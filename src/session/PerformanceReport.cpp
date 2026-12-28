@@ -166,7 +166,7 @@ QByteArray renderPerformanceReport(QJsonObject &report)
     if (recovered)
         notes << "会话发生过视频恢复，具体媒体轮次见 JSON。";
     if (software)
-        notes << "使用 H.264 软件回退，画质上限为 720p30。";
+        notes << "本次使用了 H.264 软件编解码，实际档位见各端采样记录。";
     if (!summary.contains("host_gpu_percent") || !summary.contains("viewer_gpu_percent"))
         notes << "部分 GPU 负载不可用，请检查 GPU 性能计数器或延长采样时间。";
     if (notes.isEmpty())

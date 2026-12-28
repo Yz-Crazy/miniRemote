@@ -616,6 +616,38 @@ int softwareLoopback()
     decoder.reset();
     if (!check())
         return 1;
+    const int tx = remote::probeSoftwareTiers(true), rx = remote::probeSoftwareTiers(false);
+    qInfo() << "Software masks" << tx << rx;
+    const auto &extended = remote::softwareVideo(52);
+    decoder.reset(extended.openDecoder());
+    if (!decoder)
+        return 1;
+    for (int tier = 0; tier <= remote::LastTier; ++tier) {
+        const auto &q = remote::VideoQualities[tier];
+        const auto [w, h] = q.limit;
+        Handle large(extended.openEncoder(w, h, q.fps, q.maxBitrate), extended.closeEncoder);
+        if (q.fps > 60) {
+            if (large || (tx & (1 << tier)))
+                return 1;
+            continue;
+        }
+        size = {w, h};
+        struct Sample { QSize size; QByteArray packet; } sample{size};
+        if (!large || !(tx & (1 << tier)) || (q.fps == 30 && !(rx & (1 << tier))) ||
+            !extended.encode(large.get(), q.fps, q.maxBitrate, true, &sample,
+                [](void *ctx, uint8_t *y, int sy, uint8_t *uv, int suv) {
+                    return fillSize(static_cast<Sample *>(ctx)->size, y, sy, uv, suv);
+                }, [](void *ctx, const uint8_t *data, size_t len, bool key) {
+                    return saveKey(&static_cast<Sample *>(ctx)->packet, data, len, key);
+                }) || !decode(sample.packet) || !frame.handle) {
+            qCritical() << "Software tier failed" << tier << size << q.fps;
+            return 1;
+        }
+        Handle lease(frame.handle, frame.release);
+        if (!check())
+            return 1;
+        qInfo() << "PASS software tier" << tier << size << q.fps << avcLevelIdc(w, h, q.fps);
+    }
     qInfo() << "PASS OpenH264 constrained High 4.2 -> FFmpeg, IDR, P, rate, texture pool and retained frame";
     return 0;
 }

@@ -26,7 +26,7 @@ public:
     void finish(const QString &reason);
     QJsonObject heartbeat() const;
     void receive(const QJsonObject &data, bool ready);
-    void sample(QJsonObject fields, VideoCodec codec, VideoPath path, int quality, int round);
+    void sample(QJsonObject fields, const VideoProfile &profile, VideoPath path, int quality, int round);
     void presented();
     void presentation(double fps, double delayMs, bool gpu, bool dxgi);
 

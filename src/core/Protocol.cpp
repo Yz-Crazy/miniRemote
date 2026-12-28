@@ -18,6 +18,11 @@ QByteArray VideoProfile::name() const
                       : codec == VideoCodec::H265Main52 ? "rtc-h265-main52"
                       : codec == VideoCodec::H265Main51 ? "rtc-h265-main51"
                       : codec == VideoCodec::H265Main41 ? "rtc-h265-main41" : "rtc-h264";
+    if (softwareLevel) {
+        if (!softwareH264(codec) || (softwareLevel != 42 && softwareLevel != 51 && softwareLevel != 52))
+            return {};
+        result += "-high" + QByteArray::number(softwareLevel);
+    }
     if (codec == VideoCodec::H264High52)
         result += "-high52";
     if (codec == VideoCodec::H264High51)
@@ -32,16 +37,18 @@ QByteArray VideoProfile::name() const
         result += keyboard ? "-keyboard-mouse" : "-input";
     if (isHevc(codec))
         return result + "-v3";
+    if (softwareLevel)
+        return result + "-v5";
     return result + (softwareH264(codec) ? "-v2" : "-v1");
 }
 
-VideoProfile VideoProfile::parse(const QString &name, VideoCodec codec)
+VideoProfile VideoProfile::parse(const QString &name, VideoCodec codec, int softwareLevel)
 {
     if (name.isEmpty() || codec == VideoCodec::None)
         return {};
     for (const bool audio : {false, true}) {
         for (int control = 0; control <= 2; ++control) {
-            const VideoProfile candidate{codec, audio, control > 0, control == 2};
+            const VideoProfile candidate{codec, audio, control > 0, control == 2, softwareLevel};
             if (name == QString::fromLatin1(candidate.name()))
                 return candidate;
         }
@@ -56,20 +63,23 @@ QJsonArray nativeOfferFields(const VideoOffer &offer)
         fields.append(offer.hevcTiers);
     if (offer.qualityV4)
         fields.append(offer.avcTiers);
+    if (offer.qualityV5)
+        fields.append(offer.softwareTiers);
     return fields;
 }
 
 VideoOffer readNativeOffer(const QJsonValue &value)
 {
     const auto fields = value.toArray();
-    if ((fields.size() < 4 || fields.size() > 6) || !fields[2].isBool() || !fields[3].isBool())
+    if ((fields.size() < 4 || fields.size() > 7) || !fields[2].isBool() || !fields[3].isBool())
         return {};
-    const bool v4 = fields.size() == 6;
+    const bool v4 = fields.size() >= 6;
+    const bool v5 = fields.size() == 7;
     const int tiers = fields.size() >= 5 ? fields[4].toInt(-1) : 0;
     if (fields.size() == 5 && tiers <= 0)
         return {};
     const VideoOffer offer{fields[0].toInt(-2), fields[1].toInt(-2), fields[2].toBool(), fields[3].toBool(),
-                           tiers, v4 ? fields[5].toInt(-1) : 0, v4};
+                           tiers, v4 ? fields[5].toInt(-1) : 0, v4, v5 ? fields[6].toInt(-1) : 0, v5};
     return offer.valid() ? offer : VideoOffer{};
 }
 
@@ -80,13 +90,13 @@ static QByteArray nativeBytes(const VideoOffer &offer)
 
 QByteArray nativeRequestPurpose(const VideoOffer &decoders, bool recovery)
 {
-    return (decoders.qualityV4 ? "request/native-v4/" : "request/native-v3/") + nativeBytes(decoders)
+    return (decoders.qualityV5 ? "request/native-v5/" : decoders.qualityV4 ? "request/native-v4/" : "request/native-v3/") + nativeBytes(decoders)
            + (recovery ? "/recovery-v1" : "");
 }
 
 QByteArray nativeApprovalPurpose(const VideoProfile &profile, const VideoOffer &decoders, const VideoOffer &encoders, bool recovery)
 {
-    return "approve/" + profile.name() + (decoders.qualityV4 ? "/native-v4/" : "/native-v3/")
+    return "approve/" + profile.name() + (decoders.qualityV5 ? "/native-v5/" : decoders.qualityV4 ? "/native-v4/" : "/native-v3/")
            + nativeBytes(decoders) + '/' + nativeBytes(encoders)
            + (recovery ? "/recovery-v1" : "");
 }

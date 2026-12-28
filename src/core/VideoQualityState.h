@@ -10,21 +10,21 @@ class VideoQualityState final {
 public:
     static bool validTier(int tier) { return tier >= 0 && tier < int(VideoQualities.size()); }
 
-    static bool available(int tier, int extraTiers)
+    static bool available(int tier, int extraTiers, int baseTiers = 7)
     {
-        return validTier(tier) && (tier < GameTier || (extraTiers & (1 << tier)));
+        return validTier(tier) && ((tier < GameTier ? baseTiers : extraTiers) & (1 << tier));
     }
 
     // Preserve signed tier IDs, including sparse hardware offers. Never derive
     // a supported combination from separate resolution and frame-rate maxima.
-    static int tierFor(VideoPresetId preset, int fps, int extraTiers)
+    static int tierFor(VideoPresetId preset, int fps, int extraTiers, int baseTiers = 7)
     {
         for (const auto &item : VideoPresets) {
             if (item.id != preset)
                 continue;
             for (int tier = 0; tier <= LastTier; ++tier) {
                 const auto &q = VideoQualities[tier];
-                if (q.limit == item.limit && q.fps == fps && available(tier, extraTiers))
+                if (q.limit == item.limit && q.fps == fps && available(tier, extraTiers, baseTiers))
                     return tier;
             }
         }

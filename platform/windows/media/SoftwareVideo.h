@@ -6,6 +6,8 @@ namespace remote {
 
 // Probe each direction independently. The decoder also needs an RGBA display device.
 bool supportsSoftwareH264(bool sending);
-const RemoteH264 &softwareVideo();
+// Sender bits are exact quality IDs. Receiver bits identify sizes by their 30 fps ID.
+int probeSoftwareTiers(bool sending);
+const RemoteH264 &softwareVideo(int level = 0);
 
 } // namespace remote

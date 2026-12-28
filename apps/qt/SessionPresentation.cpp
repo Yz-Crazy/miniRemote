@@ -46,7 +46,7 @@ bool SessionPresentation::requestVideoTarget(int preset, int fps)
     if (!details.qualitySupported || !details.videoReady)
         return false;
     const auto tier = remote::VideoQualityState::tierFor(static_cast<remote::VideoPresetId>(preset), fps,
-                                                         details.extraQualityTiers);
+                                                         details.extraQualityTiers, details.baseQualityTiers);
     return tier >= 0 && session_.requestQuality(tier);
 }
 
@@ -94,7 +94,7 @@ QVariantMap SessionPresentation::sessionInfo() const
                                : QString::number(preset.limit.height) + 'p';
             QVariantList rates;
             for (int fps : VideoFrameRates) {
-                if (VideoQualityState::tierFor(preset.id, fps, details.extraQualityTiers) >= 0)
+                if (VideoQualityState::tierFor(preset.id, fps, details.extraQualityTiers, details.baseQualityTiers) >= 0)
                     rates.append(fps);
             }
             presets.append(QVariantMap{{"id", int(preset.id)}, {"name", name}, {"size", size}, {"rates", rates},
