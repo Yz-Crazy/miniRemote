@@ -10,6 +10,27 @@ class VideoQualityState final {
 public:
     static bool validTier(int tier) { return tier >= 0 && tier < int(VideoQualities.size()); }
 
+    static bool available(int tier, int extraTiers)
+    {
+        return validTier(tier) && (tier < GameTier || (extraTiers & (1 << tier)));
+    }
+
+    // Preserve signed v3 indices, including sparse HEVC offers. Never derive
+    // a supported combination from separate resolution and frame-rate maxima.
+    static int tierFor(VideoPresetId preset, int fps, int extraTiers)
+    {
+        for (const auto &item : VideoPresets) {
+            if (item.id != preset)
+                continue;
+            for (int tier = 0; tier <= LastTier; ++tier) {
+                const auto &q = VideoQualities[tier];
+                if (q.limit == item.limit && q.fps == fps && available(tier, extraTiers))
+                    return tier;
+            }
+        }
+        return -1;
+    }
+
     bool canRequest(int tier) const
     {
         return validTier(tier) && tier != current_ && pending_ < 0 && sequence_ < std::numeric_limits<int>::max();

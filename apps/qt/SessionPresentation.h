@@ -119,7 +119,7 @@ public:
     {
         return session_.setRefreshPolicy(static_cast<remote::Session::RefreshPolicy>(policy));
     }
-    Q_INVOKABLE bool requestQuality(int index) { return session_.requestQuality(index); }
+    Q_INVOKABLE bool requestVideoTarget(int preset, int fps);
     Q_INVOKABLE void tracePresentation(double fps, double swapMs, bool gpuTexture, bool dxgi) const
     {
         session_.tracePresentation(fps, swapMs, gpuTexture, dxgi);

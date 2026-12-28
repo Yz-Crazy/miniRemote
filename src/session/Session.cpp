@@ -1638,7 +1638,7 @@ bool Session::requestQuality(int index)
     if (role_ != Viewer || recoveringVideo() || softwareH264(videoProfile_.codec) ||
         state() != Connected || !videoReady_ || !hasPreviewFrame() ||
         !hostDetails_.qualitySupported || heartbeatDeadline_.hasExpired() ||
-        !qualityState_.canRequest(index) || (index >= GameTier && !(extraQualityTiers() & (1 << index))))
+        !qualityState_.canRequest(index) || !VideoQualityState::available(index, extraQualityTiers()))
         return false;
     qualityState_.beginRequest(index);
     if (!sendQuality("video_quality", index)) {
@@ -1663,8 +1663,8 @@ bool Session::receiveQuality(const QJsonObject &message)
 {
     const int index = message.value("tier").toInt(-1);
     const int sequence = message.value("seq").toInt();
-    if (softwareH264(videoProfile_.codec) || !VideoQualityState::validTier(index) || sequence <= 0 ||
-        (index >= GameTier && !(extraQualityTiers() & (1 << index))))
+    if (softwareH264(videoProfile_.codec) || sequence <= 0 ||
+        !VideoQualityState::available(index, extraQualityTiers()))
         return false;
     const auto purpose = qualityPurpose(message.value("type").toString(), sequence, index)
         + (recovery_.round ? "/" + mediaTranscript().attempt.toHex() : QByteArray{});

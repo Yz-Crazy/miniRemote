@@ -21,6 +21,7 @@
 #include <QSslSocket>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <algorithm>
 #include <array>
 #include <d3d11.h>
 
@@ -453,25 +454,37 @@ private slots:
         const auto panel = preview->property("panelArea").toRectF();
         click(quality);
         QTRY_VERIFY(menu->property("visible").toBool());
+        auto *presets = menu->findChild<QObject *>("qualityPresets");
+        auto *apply = menu->findChild<QQuickItem *>("qualityApply");
+        QVERIFY(presets && apply);
         QQuickItem *standard = nullptr;
-        QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, standard), Q_ARG(int, 1)));
+        QVERIFY(QMetaObject::invokeMethod(presets, "itemAt", Q_RETURN_ARG(QQuickItem *, standard), Q_ARG(int, 1)));
         QTRY_VERIFY(standard && standard->isVisible() && standard->width() > 0);
         const auto menuArea = preview->property("menuArea").toRectF();
         QVERIFY(!menuArea.isEmpty());
         const int tiers = viewer.details().extraQualityTiers;
-        int count = 3;
+        const auto options = presentation.sessionInfo().value("qualityPresets").toList();
+        QCOMPARE(options.size(), 4);
+        int count = 0;
+        for (const auto &option : options)
+            count += option.toMap().value("rates").toList().size();
+        int expectedCount = 3;
         for (int index = GameTier; index <= LastTier; ++index) {
-            if (!(tiers & (1 << index))) {
+            const auto &target = VideoQualities[index];
+            const auto preset = std::find_if(VideoPresets.begin(), VideoPresets.end(),
+                                             [&](const auto &p) { return p.limit == target.limit; });
+            QVERIFY(preset != VideoPresets.end());
+            const auto rates = options[int(preset->id)].toMap().value("rates").toList();
+            QCOMPARE(rates.contains(target.fps), bool(tiers & (1 << index)));
+            if (!(tiers & (1 << index)))
                 QVERIFY(!viewer.requestQuality(index));
-                continue;
-            }
-            QQuickItem *option = nullptr;
-            QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, option), Q_ARG(int, count)));
-            QVERIFY(option && option->objectName() == QString("qualityTier%1").arg(index));
-            ++count;
+            else
+                ++expectedCount;
         }
-        QCOMPARE(menu->property("count").toInt(), count);
+        QCOMPARE(count, expectedCount);
         click(standard);
+        QTRY_VERIFY(apply->isEnabled());
+        click(apply);
         QTRY_COMPARE(viewer.details().qualityIndex, 1);
         QTRY_VERIFY(preview->property("menuArea").toRectF().isEmpty());
         if (!preview->property("panelArea").toRectF().isEmpty())

@@ -40,6 +40,16 @@ void SessionPresentation::openReports(bool latest)
     }
 }
 
+bool SessionPresentation::requestVideoTarget(int preset, int fps)
+{
+    const auto details = session_.details();
+    if (!details.qualitySupported || !details.videoReady)
+        return false;
+    const auto tier = remote::VideoQualityState::tierFor(static_cast<remote::VideoPresetId>(preset), fps,
+                                                         details.extraQualityTiers);
+    return tier >= 0 && session_.requestQuality(tier);
+}
+
 QVariantMap SessionPresentation::sessionInfo() const
 {
     const auto details = session_.details();
@@ -67,6 +77,40 @@ QVariantMap SessionPresentation::sessionInfo() const
         {"qualityRejected", details.qualityRejected},
         {"audio", details.audio}
     };
+    if (details.qualitySupported) {
+        using namespace remote;
+        const auto &current = VideoQualities[details.qualityIndex];
+        QVariantList presets;
+        for (const auto &preset : VideoPresets) {
+            QString name;
+            switch (preset.id) {
+            case VideoPresetId::DataSaver: name = tr("省流"); break;
+            case VideoPresetId::HD: name = tr("高清"); break;
+            case VideoPresetId::QHD: name = tr("超清"); break;
+            case VideoPresetId::Original: name = tr("原画"); break;
+            }
+            const QString size = preset.id == VideoPresetId::Original ? QStringLiteral("4K")
+                               : preset.id == VideoPresetId::QHD ? QStringLiteral("2K")
+                               : QString::number(preset.limit.height) + 'p';
+            QVariantList rates;
+            for (int fps : VideoFrameRates) {
+                if (VideoQualityState::tierFor(preset.id, fps, details.extraQualityTiers) >= 0)
+                    rates.append(fps);
+            }
+            presets.append(QVariantMap{{"id", int(preset.id)}, {"name", name}, {"size", size}, {"rates", rates},
+                                       {"nominalMbps", preset.nominalBitrate.value_or(0) / 1'000'000}});
+            if (current.limit == preset.limit) {
+                info.insert("qualityPreset", int(preset.id));
+                info.insert("qualityLabel", tr("%1 · %2 · %3 FPS").arg(name, size).arg(current.fps));
+            }
+        }
+        info.insert("qualityFps", current.fps);
+        info.insert("qualityPresets", presets);
+        QVariantList rates;
+        for (int fps : VideoFrameRates)
+            rates.append(fps);
+        info.insert("frameRates", rates);
+    }
     if (details.videoReady) {
         info.insert("videoCodec", QString::fromStdString(details.videoCodec));
         info.insert("hardwareVideo", details.hardwareVideo);

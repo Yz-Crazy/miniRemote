@@ -568,38 +568,89 @@ private slots:
             QCOMPARE(viewer.details().gameSupported, legacy == 0);
             QCOMPARE(viewer.details().qualityIndex, 0);
             QVERIFY(!viewer.requestQuality(4));
-            QTRY_COMPARE(menu->property("count").toInt(), legacy ? 3 : 4);
+            QVERIFY(!presentation.requestVideoTarget(int(VideoPresetId::DataSaver), 60));
+            QVERIFY(!presentation.requestVideoTarget(int(VideoPresetId::HD), 144));
+            QVERIFY(!presentation.requestVideoTarget(99, 30));
+            const auto click = [window](QQuickItem *item) {
+                item->parentItem()->ensurePolished();
+                QTest::mouseClick(window, Qt::LeftButton, {}, item->mapToScene(item->boundingRect().center()).toPoint());
+            };
+            QTRY_VERIFY(window->isExposed() && quality->isEnabled());
+            click(quality);
+            QTRY_VERIFY(menu->property("opened").toBool());
+            auto *apply = menu->findChild<QQuickItem *>("qualityApply");
+            auto *presets = menu->findChild<QObject *>("qualityPresets");
+            auto *rates = menu->findChild<QObject *>("qualityRates");
+            QVERIFY(apply && !apply->isEnabled() && presets && rates);
+            QCOMPARE(presets->property("count").toInt(), 4);
+            QCOMPARE(rates->property("count").toInt(), 5);
+            QQuickItem *hd = nullptr;
+            QQuickItem *game = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(presets, "itemAt", Q_RETURN_ARG(QQuickItem *, hd), Q_ARG(int, 1)));
+            QVERIFY(QMetaObject::invokeMethod(rates, "itemAt", Q_RETURN_ARG(QQuickItem *, game), Q_ARG(int, 1)));
+            QVERIFY(hd && hd->objectName() == "qualityPreset1" && hd->isEnabled());
+            QVERIFY(game && game->objectName() == "qualityFps120" && !game->isEnabled());
+            click(hd);
+            QTRY_VERIFY(apply->isEnabled());
+            QCOMPARE(menu->property("fps").toInt(), 30);
+            QCOMPARE(game->isEnabled(), legacy == 0);
+            QCOMPARE(viewer.details().qualityIndex, 0);
             if (!legacy) {
+                QTRY_VERIFY(game->width() > 0 && game->height() > 0);
+                click(game);
+                QCOMPARE(menu->property("fps").toInt(), 120);
+                QCOMPARE(menu->property("preset").toInt(), int(VideoPresetId::HD));
+                QCOMPARE(host.videoQuality().fps, 30);
                 {
                     QScopedValueRollback<bool> reject(test::TestPeer::rejectHighFps, true);
-                    QVERIFY(viewer.requestQuality(GameTier));
+                    click(apply);
                     QTRY_VERIFY(viewer.details().qualityRejected);
                     QCOMPARE(host.videoQuality().fps, 30);
+                    QCOMPARE(viewer.details().qualityIndex, 0);
+                    QTRY_VERIFY(!menu->property("visible").toBool());
                 }
-                QTRY_VERIFY(window->isExposed() && quality->isEnabled());
-                QTest::mouseClick(window, Qt::LeftButton, {}, quality->mapToScene(quality->boundingRect().center()).toPoint());
+                click(quality);
                 QTRY_VERIFY(menu->property("opened").toBool());
-                QQuickItem *game = nullptr;
-                QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, game), Q_ARG(int, GameTier)));
-                QTRY_VERIFY(game && game->isVisible() && game->isEnabled() && game->width() > 0 && game->height() > 0);
-                QTRY_VERIFY(game->y() > 0 && game->window() == window);
-                QVERIFY(game->property("text").toString().contains("1080p120"));
-                QSignalSpy triggered(game, SIGNAL(triggered()));
-                QTest::mouseClick(window, Qt::LeftButton, {}, game->mapToScene(game->boundingRect().center()).toPoint());
+                QCOMPARE(menu->property("fps").toInt(), 30);
+                QCOMPARE(menu->property("preset").toInt(), int(VideoPresetId::DataSaver));
+                // The presentation snapshot is refreshed by the acknowledgement.
+                QVERIFY(QMetaObject::invokeMethod(presets, "itemAt", Q_RETURN_ARG(QQuickItem *, hd), Q_ARG(int, 1)));
+                QVERIFY(QMetaObject::invokeMethod(rates, "itemAt", Q_RETURN_ARG(QQuickItem *, game), Q_ARG(int, 1)));
+                QVERIFY(hd && game);
+                click(hd);
+                QTRY_VERIFY(game->isEnabled() && game->isVisible() && game->window() == window);
+                click(game);
+                QSignalSpy triggered(apply, SIGNAL(clicked()));
+                click(apply);
                 QCOMPARE(triggered.count(), 1);
                 QTRY_COMPARE(viewer.details().qualityIndex, GameTier);
                 QCOMPARE(host.videoQuality().fps, 120);
                 QCOMPARE(host.videoQuality().maxBitrate, 16'000'000);
+                QVERIFY(presentation.sessionInfo().value("qualityLabel").toString().contains("120 FPS"));
+                click(quality);
+                QTRY_VERIFY(menu->property("opened").toBool());
+                QQuickItem *saver = nullptr;
+                QVERIFY(QMetaObject::invokeMethod(presets, "itemAt", Q_RETURN_ARG(QQuickItem *, saver), Q_ARG(int, 0)));
+                QVERIFY(saver);
+                click(saver);
+                QCOMPARE(menu->property("fps").toInt(), 120);
+                QVERIFY(!apply->isEnabled());
+                QVERIFY(!presentation.requestVideoTarget(int(VideoPresetId::DataSaver), 120));
+                QCOMPARE(viewer.details().qualityIndex, GameTier);
             } else {
                 QVERIFY(!viewer.requestQuality(GameTier));
+                QVERIFY(!presentation.requestVideoTarget(int(VideoPresetId::HD), 120));
             }
-            QVERIFY(viewer.requestQuality(2));
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!menu->property("visible").toBool());
+            QVERIFY(presentation.requestVideoTarget(int(VideoPresetId::HD), 60));
+            QVERIFY(!presentation.requestVideoTarget(int(VideoPresetId::HD), 30));
             QTRY_COMPARE(viewer.details().qualityIndex, 2);
             QCOMPARE(host.videoQuality().fps, 60);
             viewer.disconnectPeer();
             QTRY_COMPARE(host.state(), Session::Idle);
             QVERIFY(!viewer.details().gameSupported);
-            QTRY_COMPARE(menu->property("count").toInt(), 3);
+            QTRY_COMPARE(presets->property("count").toInt(), 0);
         }
     }
 
@@ -709,12 +760,16 @@ private slots:
         click(quality);
         QTRY_VERIFY(menu->property("visible").toBool());
         QVERIFY(!preview->keyboardSession() && !preview->mouseSession());
-        QCOMPARE(menu->property("count").toInt(), 3);
+        auto *presets = menu->findChild<QObject *>("qualityPresets");
+        auto *apply = menu->findChild<QQuickItem *>("qualityApply");
+        QVERIFY(presets && apply);
         QQuickItem *standard = nullptr;
-        QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, standard), Q_ARG(int, 1)));
-        QVERIFY(standard && standard->objectName() == "qualityTier1");
+        QVERIFY(QMetaObject::invokeMethod(presets, "itemAt", Q_RETURN_ARG(QQuickItem *, standard), Q_ARG(int, 1)));
+        QVERIFY(standard && standard->objectName() == "qualityPreset1");
         QTRY_VERIFY(standard->isVisible() && standard->width() > 0);
         click(standard);
+        QTRY_VERIFY(apply->isEnabled());
+        click(apply);
         QTRY_COMPARE(presentation.sessionInfo().value("qualityIndex").toInt(), 1);
         QTRY_VERIFY(!menu->property("visible").toBool());
         QCOMPARE(host.videoQuality().limit.width, 1920);

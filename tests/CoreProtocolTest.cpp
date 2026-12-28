@@ -361,6 +361,33 @@ private slots:
         QVERIFY(!authorization.sessionKeyboardAllowed());
     }
 
+    void qualitySelectionRequiresExactNegotiatedPair()
+    {
+        using Id = VideoPresetId;
+        using State = VideoQualityState;
+        const int sparse = (1 << GameTier) | (1 << 5) | (1 << 7);
+        QCOMPARE(State::tierFor(Id::DataSaver, 30, 0), 0);
+        QCOMPARE(State::tierFor(Id::DataSaver, 60, sparse), -1);
+        QCOMPARE(State::tierFor(Id::HD, 120, 0), -1);
+        QCOMPARE(State::tierFor(Id::HD, 120, sparse), GameTier);
+        QCOMPARE(State::tierFor(Id::QHD, 60, sparse), 5);
+        QCOMPARE(State::tierFor(Id::QHD, 30, sparse), -1);
+        QCOMPARE(State::tierFor(Id::Original, 30, sparse), 7);
+        QCOMPARE(State::tierFor(Id::Original, 60, sparse), -1);
+        QCOMPARE(State::tierFor(Id::Original, 120, sparse), -1);
+        QCOMPARE(State::tierFor(Id::HD, 144, ExtendedHevcTiers), -1);
+        QCOMPARE(State::tierFor(static_cast<Id>(99), 30, sparse), -1);
+        QVERIFY(!State::available(-1, sparse));
+        QVERIFY(!State::available(32, sparse));
+        for (int tier = 0; tier <= LastTier; ++tier) {
+            const auto &target = VideoQualities[tier];
+            int matches = 0;
+            for (const auto &preset : VideoPresets)
+                matches += State::tierFor(preset.id, target.fps, ExtendedHevcTiers) == tier;
+            QCOMPARE(matches, 1);
+        }
+    }
+
     void qualityNegotiationTracksRequestsAndAcknowledgements()
     {
         VideoQualityState viewer;

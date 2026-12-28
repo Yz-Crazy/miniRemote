@@ -12,10 +12,6 @@ ApplicationWindow {
     property bool waitingForSwap: false
     readonly property var info: presentation.sessionInfo
     readonly property bool compact: width < (info.relativeMouse === true ? 920 : 730)
-    readonly property var qualityNames: [qsTr("流畅 · 720p30"), qsTr("标准 · 1080p30"),
-                                         qsTr("高清 · 1080p60"), qsTr("游戏 · 1080p120"),
-                                         qsTr("1440p30"), qsTr("1440p60"), qsTr("1440p120"),
-                                         qsTr("4K30"), qsTr("4K60")]
     signal attemptFinished(real milliseconds)
     transientParent: null
     title: qsTr("miniRemote · 远程会话 · %1").arg(deviceId)
@@ -72,12 +68,27 @@ ApplicationWindow {
         requestActivate()
     }
 
-    component QualityTier: MenuItem {
-        required property int tier
-        objectName: "qualityTier" + tier
-        text: remoteWindow.qualityNames[tier]
-        checked: tier === remoteWindow.info.qualityIndex
-        onTriggered: remoteWindow.presentation.requestQuality(tier)
+    component QualityChoice: Button {
+        required property bool selected
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        Layout.minimumWidth: 0
+        padding: 4
+        Accessible.name: text
+        Accessible.checked: selected
+        background: Rectangle {
+            radius: 6
+            color: parent.selected ? Theme.accent : parent.hovered && parent.enabled ? "#3d4955" : Theme.outline
+            border.color: parent.visualFocus ? Theme.text : "transparent"
+        }
+        contentItem: Text {
+            text: parent.text
+            color: !parent.enabled ? "#83909b" : parent.selected ? Theme.ink : Theme.text
+            font.weight: parent.selected ? Font.DemiBold : Font.Normal
+            font.pixelSize: 13
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
     }
 
     header: Rectangle {
@@ -141,8 +152,10 @@ ApplicationWindow {
                 Layout.minimumWidth: 0
                 color: Theme.text
                 elide: Text.ElideRight
-                text: !remoteWindow.presentation.performance.active && remoteWindow.presentation.performance.status
-                      && remoteWindow.info.videoReady && !remoteWindow.info.qualityRejected
+                text: remoteWindow.info.videoReady && remoteWindow.info.qualityRejected
+                      ? qsTr("切换失败，已保留原设置")
+                      : !remoteWindow.presentation.performance.active && remoteWindow.presentation.performance.status
+                      && remoteWindow.info.videoReady
                       ? remoteWindow.presentation.performance.status : remoteWindow.presentation.status
             }
             Label {
@@ -160,30 +173,108 @@ ApplicationWindow {
                 text: remoteWindow.info.qualityPending ? qsTr("切换中…")
                       : remoteWindow.info.qualityRejected ? qsTr("切换失败")
                       : remoteWindow.compact ? qsTr("画质")
-                      : qsTr("画质 · %1").arg(remoteWindow.qualityNames[remoteWindow.info.qualityIndex] || "—")
-                onClicked: qualityMenu.open()
-                Menu {
+                      : remoteWindow.info.qualityLabel || qsTr("画质")
+                Accessible.name: qsTr("画质与帧率")
+                onClicked: qualityMenu.visible ? qualityMenu.close() : qualityMenu.open()
+                onEnabledChanged: if (!enabled) qualityMenu.close()
+                Popup {
                     id: qualityMenu
                     objectName: "qualityMenu"
-                    y: qualityButton.height
+                    property int preset: -1
+                    property int fps: 0
+                    readonly property var presets: remoteWindow.info.qualityPresets || []
+                    readonly property var choice: presets.find(item => item.id === preset)
+                    readonly property bool valid: !!choice && choice.rates.includes(fps)
+                    readonly property bool changedTarget: preset !== remoteWindow.info.qualityPreset
+                                                          || fps !== remoteWindow.info.qualityFps
+                    width: Math.min(392, remoteWindow.width - 20)
+                    // Reserve both rows before the repeaters finish their first layout.
+                    height: Math.max(210, implicitHeight)
+                    x: Math.max(-qualityButton.x - controls.x + 10, qualityButton.width - width)
+                    y: qualityButton.height + 6
+                    padding: 14
+                    focus: true
+                    closePolicy: Popup.CloseOnPressOutsideParent | Popup.CloseOnEscape
                     onAboutToShow: {
+                        sessionInfo.close()
                         forwardKeyboard.checked = false
                         forwardMouse.checked = false
+                        preset = remoteWindow.info.qualityPreset
+                        fps = remoteWindow.info.qualityFps
                     }
-                    QualityTier { tier: 0 }
-                    QualityTier { tier: 1 }
-                    QualityTier { tier: 2 }
-                    readonly property int extraTiers: remoteWindow.info.extraQualityTiers || 0
-                    Component {
-                        id: extraOption
-                        QualityTier {}
+                    background: Rectangle {
+                        radius: 12
+                        color: Theme.surface
+                        border.color: Theme.outline
                     }
-                    onExtraTiersChanged: {
-                        while (count > 3)
-                            removeItem(itemAt(count - 1))
-                        for (let tier = 3; tier < remoteWindow.qualityNames.length; ++tier) {
-                            if (extraTiers & (1 << tier))
-                                addItem(extraOption.createObject(null, { "tier": tier }))
+                    contentItem: ColumnLayout {
+                        spacing: 8
+                        RowLayout {
+                            Label { text: qsTr("画质"); color: Theme.text; font.bold: true }
+                            Item { Layout.fillWidth: true }
+                            Label {
+                                color: Theme.muted
+                                text: qualityMenu.choice?.nominalMbps
+                                      ? qsTr("标称 %1 Mbps").arg(qualityMenu.choice.nominalMbps) : ""
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Repeater {
+                                objectName: "qualityPresets"
+                                model: qualityMenu.presets
+                                QualityChoice {
+                                    required property var modelData
+                                    objectName: "qualityPreset" + modelData.id
+                                    Layout.preferredHeight: 48
+                                    text: modelData.name + "\n" + modelData.size
+                                    enabled: modelData.rates.length > 0
+                                    selected: qualityMenu.preset === modelData.id
+                                    onClicked: qualityMenu.preset = modelData.id
+                                }
+                            }
+                        }
+                        Label { text: qsTr("帧率上限 (FPS)"); color: Theme.text; font.bold: true }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Repeater {
+                                objectName: "qualityRates"
+                                model: remoteWindow.info.frameRates || []
+                                QualityChoice {
+                                    required property int modelData
+                                    objectName: "qualityFps" + modelData
+                                    Layout.preferredHeight: 32
+                                    text: modelData
+                                    selected: qualityMenu.fps === modelData
+                                    enabled: !!qualityMenu.choice && qualityMenu.choice.rates.includes(modelData)
+                                    onClicked: qualityMenu.fps = modelData
+                                }
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label {
+                                Layout.fillWidth: true
+                                font.pixelSize: 12
+                                wrapMode: Text.Wrap
+                                color: qualityMenu.valid ? Theme.muted : "#ffca80"
+                                text: !qualityMenu.valid ? qsTr("当前画质不支持 %1 FPS，请另选帧率").arg(qualityMenu.fps)
+                                      : remoteWindow.info.qualityRejected && !qualityMenu.changedTarget
+                                      ? qsTr("被控端未能切换，已保留原设置")
+                                      : qsTr("当前 %1").arg(remoteWindow.info.qualityLabel || "—")
+                            }
+                            Button {
+                                objectName: "qualityApply"
+                                text: qsTr("应用")
+                                highlighted: true
+                                enabled: qualityMenu.valid && qualityMenu.changedTarget && qualityButton.enabled
+                                onClicked: {
+                                    if (remoteWindow.presentation.requestVideoTarget(qualityMenu.preset, qualityMenu.fps))
+                                        qualityMenu.close()
+                                }
+                            }
                         }
                     }
                 }
@@ -232,7 +323,7 @@ ApplicationWindow {
         dxgiActive: preview.dxgiActive
         decoderName: preview.decoderName
         dxgiError: preview.dxgiError
-        qualityName: remoteWindow.qualityNames[remoteWindow.info.qualityIndex] || "—"
+        qualityName: remoteWindow.info.qualityLabel || "—"
         // A toolbar press must not auto-close the panel before the button toggles it.
         parent: toolbar
         x: parent.width - width - 10
