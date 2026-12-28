@@ -25,6 +25,24 @@ struct VideoOption {
 
     bool software() const { return backend == VideoBackend::OpenH264 || backend == VideoBackend::FFmpeg; }
 
+    bool acceptsTier(int tier) const
+    {
+        if (tier < 0 || tier > LastTier)
+            return false;
+        const auto &quality = VideoQualities[tier];
+        if (backend == VideoBackend::OpenH264 && quality.fps > 60)
+            return false;
+        if (backend == VideoBackend::FFmpeg) {
+            // FFmpeg follows the sender's cadence for each supported AVC size.
+            for (int i = 0; i <= GameTier; ++i) {
+                if ((tiers & (1u << i)) && VideoQualities[i].limit == quality.limit)
+                    return true;
+            }
+            return false;
+        }
+        return tiers & (1u << tier);
+    }
+
     bool valid(bool sending) const
     {
         if (level <= 0 || !(tiers & 1u) || tiers >> VideoQualities.size())
@@ -95,9 +113,8 @@ inline std::vector<VideoRoute> videoRoutes(std::span<const VideoOption> encoders
         for (const auto &decoder : decoders) {
             if (!decoder.valid(false) || encoder.profile != decoder.profile || encoder.level > decoder.level)
                 continue;
-            const auto common = encoder.tiers & decoder.tiers;
             int tier = ceiling;
-            while (!(common & (1u << tier)))
+            while (!encoder.acceptsTier(tier) || !decoder.acceptsTier(tier))
                 --tier; // Both endpoints must include the weak-network tier.
             routes.push_back({encoder, decoder, tier});
         }

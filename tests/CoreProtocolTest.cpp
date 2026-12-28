@@ -138,6 +138,29 @@ private slots:
         QVERIFY(videoRoutes(repeated, decoders, 2) == expected);
     }
 
+    void ffmpegFollowsSenderRateWithinSupportedSizeAndLevel()
+    {
+        using B = VideoBackend;
+        using P = StreamProfile;
+        const VideoOption hardware[]{{B::Nvenc, 0, P::AvcHigh, 51, 15}};
+        const VideoOption software[]{{B::OpenH264, -1, P::AvcHigh, 51, 15}};
+        const VideoOption ffmpeg[]{{B::FFmpeg, -1, P::AvcHigh, 51, 3}};
+        const VideoOption small[]{{B::FFmpeg, -1, P::AvcHigh, 51, 1}};
+        const VideoOption lowerLevel[]{{B::FFmpeg, -1, P::AvcHigh, 42, 3}};
+        const VideoOption fixed[]{{B::Nvdec, 0, P::AvcHigh, 51, 3}};
+        const auto selected = [](const auto &tx, const auto &rx, int ceiling = GameTier) {
+            const auto routes = videoRoutes(tx, rx, ceiling);
+            return routes.empty() ? -1 : routes.front().tier;
+        };
+        QCOMPARE(selected(hardware, ffmpeg), GameTier);
+        QCOMPARE(selected(hardware, ffmpeg, 2), 2);
+        QCOMPARE(selected(software, ffmpeg), 2);
+        QCOMPARE(selected(hardware, small), 0);
+        QCOMPARE(selected(hardware, lowerLevel), -1);
+        QCOMPARE(selected(hardware, fixed), 1);
+        QCOMPARE(selected(ffmpeg, hardware), -1);
+    }
+
     void rejectIncompatibleOrUnusableRoutes()
     {
         using B = VideoBackend;

@@ -22,7 +22,7 @@ constexpr bool videoBaseline()
                                        VideoSize{2560, 1440}, VideoSize{3840, 2160}};
     constexpr std::array<std::optional<int>, 4> expectedRates{std::nullopt, 8'000'000, 14'000'000, 30'000'000};
     if (VideoPresets.size() != expectedIds.size() || VideoFrameRates != std::array{144, 120, 90, 60, 30} ||
-        VideoImplementations != std::array{Impl::H265Hardware, Impl::H264Hardware, Impl::OpenH264})
+        VideoImplementations != std::array{Impl::H265Hardware, Impl::H264Hardware, Impl::OpenH264, Impl::FFmpeg})
         return false;
 
     for (std::size_t i = 0; i < VideoPresets.size(); ++i) {
@@ -39,16 +39,17 @@ constexpr bool videoBaseline()
     int targets = 0;
     for (auto encoder : VideoImplementations) {
         for (auto decoder : VideoImplementations) {
-            const bool mixed = (encoder == Impl::OpenH264 && decoder == Impl::H264Hardware) ||
-                               (decoder == Impl::OpenH264 && encoder == Impl::H264Hardware);
-            const bool compatible = encoder == decoder || mixed;
+            const bool compatible = (encoder == Impl::H265Hardware && decoder == Impl::H265Hardware) ||
+                                    (encoder == Impl::H264Hardware && decoder == Impl::H264Hardware) ||
+                                    (encoder == Impl::H264Hardware && decoder == Impl::FFmpeg) ||
+                                    (encoder == Impl::OpenH264 && decoder == Impl::H264Hardware) ||
+                                    (encoder == Impl::OpenH264 && decoder == Impl::FFmpeg);
             if (compatibleVideoImplementations(encoder, decoder) != compatible)
                 return false;
-            const bool hardwareOnly = encoder == decoder && encoder != Impl::OpenH264;
             for (const auto &preset : VideoPresets) {
                 for (int fps : VideoFrameRates) {
                     const bool allowed = isVideoTarget(preset.id, fps, encoder, decoder);
-                    if (allowed != (compatible && (hardwareOnly || fps <= 60)))
+                    if (allowed != (compatible && (encoder != Impl::OpenH264 || fps == 30 || fps == 60)))
                         return false;
                     targets += allowed;
                 }
@@ -57,10 +58,10 @@ constexpr bool videoBaseline()
             }
         }
     }
-    return targets == 64 && !isVideoTarget(static_cast<VideoPresetId>(99), 60) &&
-           !isVideoTarget(static_cast<VideoPresetId>(99), 60, Impl::OpenH264, Impl::OpenH264) &&
-           !isVideoTarget(VideoPresetId::HD, 60, static_cast<Impl>(99), Impl::OpenH264) &&
-           !compatibleVideoImplementations(static_cast<Impl>(99), Impl::OpenH264);
+    return targets == 76 && !isVideoTarget(static_cast<VideoPresetId>(99), 60) &&
+           !isVideoTarget(static_cast<VideoPresetId>(99), 60, Impl::OpenH264, Impl::FFmpeg) &&
+           !isVideoTarget(VideoPresetId::HD, 60, static_cast<Impl>(99), Impl::FFmpeg) &&
+           !compatibleVideoImplementations(Impl::OpenH264, static_cast<Impl>(99));
 }
 
 static_assert(videoBaseline());

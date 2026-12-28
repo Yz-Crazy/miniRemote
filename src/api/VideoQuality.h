@@ -16,10 +16,11 @@ struct VideoSize {
 // Product targets. A preset defines resolution and nominal bitrate independently
 // of frame rate. A missing nominal rate leaves the network budget unspecified.
 enum class VideoPresetId { DataSaver, HD, QHD, Original };
-enum class VideoImplementation { H265Hardware, H264Hardware, OpenH264 };
+enum class VideoImplementation { H265Hardware, H264Hardware, OpenH264, FFmpeg };
 
 inline constexpr std::array VideoImplementations{
     VideoImplementation::H265Hardware, VideoImplementation::H264Hardware, VideoImplementation::OpenH264,
+    VideoImplementation::FFmpeg,
 };
 
 struct VideoPreset {
@@ -37,18 +38,17 @@ inline constexpr std::array VideoPresets{
 
 inline constexpr std::array VideoFrameRates{144, 120, 90, 60, 30};
 
-// Codec compatibility alone never grants a tier. Each endpoint still needs
-// to validate the selected profile, level, dimensions and frame rate.
+// Codec compatibility alone never grants a tier. Check the stream profile,
+// level, dimensions and the sender's frame rate when selecting a route.
 constexpr bool compatibleVideoImplementations(VideoImplementation encoder, VideoImplementation decoder)
 {
-    const auto avc = [](VideoImplementation value) {
-        return value == VideoImplementation::H264Hardware || value == VideoImplementation::OpenH264;
-    };
-    return (encoder == VideoImplementation::H265Hardware && decoder == VideoImplementation::H265Hardware) ||
-           (avc(encoder) && avc(decoder));
+    using Impl = VideoImplementation;
+    return (encoder == Impl::H265Hardware && decoder == Impl::H265Hardware) ||
+           ((encoder == Impl::H264Hardware || encoder == Impl::OpenH264) &&
+            (decoder == Impl::H264Hardware || decoder == Impl::FFmpeg));
 }
 
-// The global catalog includes hardware-only rates. Use the overload below for a route.
+// The global catalog includes rates that require hardware encoding.
 constexpr bool isVideoTarget(VideoPresetId preset, int fps)
 {
     for (const auto &item : VideoPresets) {
@@ -67,10 +67,8 @@ constexpr bool isVideoTarget(VideoPresetId preset, int fps, VideoImplementation 
     if (!compatibleVideoImplementations(encoder, decoder) || !isVideoTarget(preset, fps))
         return false;
 
-    // The product limit applies to OpenH264 in either direction, including mixed routes.
-    if (encoder == VideoImplementation::OpenH264 || decoder == VideoImplementation::OpenH264)
-        return fps == 30 || fps == 60;
-    return true;
+    // FFmpeg consumes the sender's H.264 stream without a separate frame-rate cap.
+    return encoder != VideoImplementation::OpenH264 || fps <= 60;
 }
 
 // Concrete transport settings. The v3 tier indices and ceilings below are
