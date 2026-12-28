@@ -2,11 +2,15 @@
 
 当前是局域网远程协助开发版。支持控制的被控端默认勾选键鼠授权，开启协助前可改为只读。`remote-host` 和 `remote-viewer` 是独立的 Qt Quick 应用。主控端使用被控端的 9 位固定设备 ID 和有效验证码，默认在本机或同一 IPv4 子网发起 WSS 连接。可路由的私网子网之间可选用[站点目录](docs/lab.md#M1-站点目录)。验证码验证通过即授权本次连接，一个实例同时接受一个会话。远程协助开关默认关闭，监听地址默认选择 `127.0.0.1`。
 
-正式里程碑见 [MVP 设计与验收](docs/自建低延迟远程控制_MVP设计与验收.md)。Windows 的 `full` 和 macOS 的 `macos-rtc` 使用原生 WebRTC 视频，新版 Windows 原生主控支持 H.265 和 H.264，macOS 保留 H.264 和 VP8；Windows `clients` 和 `macos-dev` 使用 WSS 上的 JPEG。两端须使用相同版本和视频协议。Windows `full` 双机可选共享系统声音和桌面键鼠控制。新版 Windows `full` 支持游戏相对鼠标，双机游戏实测待完成。
+正式里程碑见 [MVP 设计与验收](docs/自建低延迟远程控制_MVP设计与验收.md)。Windows 的 `full` 和 macOS 的 `macos-rtc` 使用原生 WebRTC 视频，新版 Windows 原生主控支持 H.265 和 H.264，旧版 macOS 主控使用 VideoToolbox 硬解 H.264；Windows `clients` 和 `macos-dev` 使用 WSS 上的 JPEG。两端须使用相同版本和视频协议。Windows `full` 双机可选共享系统声音和桌面键鼠控制。新版 Windows `full` 支持游戏相对鼠标，双机游戏实测待完成。
 
 ## 构建与运行
 
 GitHub Actions 的 Windows `clients` 和 `full` 使用 sccache 0.16.0 复用 CMake 的 C++ 编译结果。本地构建无需安装。首次运行可能全部未命中；在同一分支再次运行后，查看任务末尾的 `Post Set up C++ compiler cache`，对比 `Cache hits` 和 `Cache misses`。即使命中，构建日志也会列出编译任务，链接、测试和打包仍照常执行。macOS Actions 构建目前暂停，待 macOS 重构后恢复。
+
+### macOS 旧版 Qt 原型
+
+新版 macOS 主控和被控客户端将使用 Swift、SwiftUI 和 AppKit，不依赖 Qt。详见[macOS 原生客户端](docs/自建低延迟远程控制_MVP设计与验收.md#macos-原生客户端)。下列命令仅适用于旧版原型。
 
 需要 CMake 3.24 或以上、Qt 6.8.2（Quick、Quick Controls 2、WebSockets、Test）、OpenSSL 3.6.0 或以上、支持 C++20 的 Xcode 工具链。实际验证环境见 [third_party/versions.lock](third_party/versions.lock)。如果 Qt 或 OpenSSL 安装在自定义位置，配置时分别传入 `-DCMAKE_PREFIX_PATH=/path/to/qt` 和 `-DOPENSSL_ROOT_DIR=/path/to/openssl`。
 
@@ -18,11 +22,11 @@ open out/build/macos-dev/remote-host.app --args --test-picture
 open out/build/macos-dev/remote-viewer.app
 ```
 
-macOS 被控端加 `--test-picture` 时共享带帧号的动态测试图。默认仅建立连接，macOS 桌面采集尚未接入。应用应从已退出的状态按上述方式启动，避免复用原来的进程。
+`macos-dev` 被控端加 `--test-picture` 时共享带帧号的动态测试图。默认仅建立连接，macOS 桌面采集尚未接入。应用应从已退出的状态按上述方式启动，避免复用原来的进程。
 
-### macOS 主控接收 Windows WebRTC 视频和系统声音
+### 旧版 macOS 主控接收 Windows WebRTC 视频和系统声音
 
-macOS Actions 构建目前暂停，暂停期间不会产出新的安装包。Intel Mac 可按下方步骤本地构建 `macos-rtc`。恢复 CI 后，可从同一提交的 Actions「macOS WebRTC」下载 **`miniRemote-macos-x64-apps.zip`**。包内的 `remote-host.app` 可单独安装，用于测试图联测。两端各自内置 Qt、QML、OpenSSL 和 WebRTC，无需安装开发工具。当前使用临时签名，未经 Apple 公证，首次打开可能受到 macOS 安全策略限制。
+macOS Actions 构建目前暂停，暂停期间不会产出新的安装包。Intel Mac 可按下方步骤本地构建 `macos-rtc`。恢复 CI 后，可从同一提交的 Actions「macOS WebRTC」下载 **`miniRemote-macos-x64-apps.zip`**。`macos-rtc` 只接入 H.264 解码，无法在 Mac 被控端发送测试图。联测请使用 Windows `full` 被控端。两端各自内置 Qt、QML、OpenSSL 和 WebRTC，无需安装开发工具。当前使用临时签名，未经 Apple 公证，首次打开可能受到 macOS 安全策略限制。
 
 如需从源码构建，可下载同一提交的 `miniRemote-macos-x64-rtc`，将动态库和版本文件解压到仓库的 `out/rtc-mac/`，也可按[实验手册](docs/lab.md)编译依赖。准备好上文的开发环境后运行以下命令。
 
@@ -82,7 +86,7 @@ M0 的固定版本 WebRTC 构建入口、Qt 探针和验收步骤见 [实验手�
 
 Windows 被控端协商到硬编且主屏直连 NVIDIA 显卡、未旋转时，默认尝试用 D3D11 缩放桌面纹理并转换为 NV12，直接交给 NVENC。纹理路径不可用时，回到 CPU 回读并保持原格式硬编。AMF 和 QSV 目前使用系统内存 NV12 输入。可在启动被控端前设置 `MINIREMOTE_FORCE_CPU_CAPTURE=1` 做对照。被控端日志的 `capture_path` 记录实际路径，主控端的「画面传递」只描述接收端呈现。详见[双机复测](docs/lab.md#Windows-双机卡顿复测)。
 
-在「会话信息」查看选定的编解码器、编码和解码模式。Windows `full` 主控只接受 H.265 或 H.264 原生呈现路径，不呈现 JPEG，也不协商 VP8。旧 JPEG 对端会提示升级客户端。无共同视频方案时停止连接。Windows `full` 主控仅通过原生 DXGI 交换链呈现 RTC 视频，NVDEC 使用 CUDA 转换，AMF、oneVPL 与 DXVA 使用 D3D11 视频处理器转换，FFmpeg 在 CPU 转换后上传 RGBA。如果视频原生交接或 DXGI 提交失败，窗口会显示错误并停用键鼠转发，不回退到 Qt Quick 或 CPU 解码。交换链通过同一设备的 RGBA 纹理复制提交，尚未实现直接 NV12 扫描输出。查看「画面传递」确认实际路径。macOS 主控和 Windows `clients` 保留各自的既有渲染与兼容行为。双机性能和延迟仍待验收。两端需要同一提交的新版 WebRTC 库，详见[联测步骤](docs/lab.md#M1-视频编解码协商)。
+在「会话信息」查看选定的编解码器、编码和解码模式。Windows `full` 主控只接受 H.265 或 H.264 原生呈现路径，不呈现 JPEG。旧 JPEG 对端会提示升级客户端。无共同视频方案时停止连接。Windows `full` 主控仅通过原生 DXGI 交换链呈现 RTC 视频，NVDEC 使用 CUDA 转换，AMF、oneVPL 与 DXVA 使用 D3D11 视频处理器转换，FFmpeg 在 CPU 转换后上传 RGBA。如果视频原生交接或 DXGI 提交失败，窗口会显示错误并停用键鼠转发，不回退到 Qt Quick 或 CPU 解码。交换链通过同一设备的 RGBA 纹理复制提交，尚未实现直接 NV12 扫描输出。查看「画面传递」确认实际路径。macOS 原生视频要求双方具备可协商的 H.264 能力。双机性能和延迟仍待验收。两端需要同一提交的新版 WebRTC 库，详见[联测步骤](docs/lab.md#M1-视频编解码协商)。
 
 两端都支持[视频故障恢复](docs/lab.md#Windows-运行中编解码恢复)时，编解码器失效后会暂停键鼠、清除画面并重新协商。硬解优先尝试同卡 DXVA，同卡 H.265 不可用时尝试 H.264，再尝试其他显卡，最后按需启用已安装的软件编解码器。每次连接只自动恢复一次，所有候选共用 10 秒。恢复后画质回到省流（720p30 上限），如需继续控制，请在授权仍有效时重新勾选键鼠转发。旧端、候选耗尽、超时或再次故障时需要重新连接。
 
@@ -117,7 +121,7 @@ H.264 纯硬件组合超过 60 fps 或 1080p 时，双方均需选中支持游�
 
 仅在认证和 WebRTC 加密连接就绪后启动音频设备。系统声音和视频共用一条连接，采用 Opus 音频。音频设备失败会结束会话。为避免回声，同机连接请关闭共享声音。macOS 仅支持接收和播放，不采集系统声音。旧版主控提示「此主控端不支持系统声音」时，更新主控应用，或在被控端关闭协助、取消共享声音后重新开启。原生桥接接口已更新，本地构建两端均需重新编译 WebRTC 库，不能复用旧版 DLL 或 dylib。
 
-CTest 的 `m1-video` 在 Windows `full` 和 macOS `macos-rtc` 构建使用真实 PeerConnection，在其他构建使用媒体替身；两种构建均经过本机 WSS 认证，检查画面变化、合成双频音、结束清屏、签名绑定和版本不兼容。合成音不经过物理音频设备。
+CTest 的 `m1-video` 在 Windows `full` 构建使用真实 PeerConnection，在 `clients` 和 `macos-dev` 构建使用媒体替身。两种测试均经过本机 WSS 认证，检查画面变化、合成双频音、结束清屏、签名绑定和版本不兼容。合成音不经过物理音频设备。
 
 ### 一次性控制通道授权
 
@@ -133,7 +137,7 @@ CTest 的 `m1-video` 在 Windows `full` 和 macOS `macos-rtc` 构建使用真实
 
 控制通道就绪后，撤销授权或结束连接可在被控端点「释放记录 → 复制 JSON」，查看最近一次停止控制的原因和本机释放耗时。记录不含按键内容，只保留在内存中，再次授权或退出前请先复制。测试画面只记录通知，不代表真实桌面已释放键鼠。详见[键鼠释放计时](docs/lab.md#键鼠释放计时)。
 
-**安全回环（可同机）**：Windows `full` 或 macOS `macos-rtc` 被控端用 `--test-picture` 启动，在「控制通道」保留两项默认勾选并开启协助。主控开启相应转发后，鼠标操作显示圆点、按钮和滚轮值；按住键盘按键显示绿色方块和按住的键数，不显示输入内容，不操作系统桌面。
+**安全回环（可同机）**：Windows `full` 被控端用 `--test-picture` 启动，在「控制通道」保留两项默认勾选并开启协助。主控开启相应转发后，鼠标操作显示圆点、按钮和滚轮值；按住键盘按键显示绿色方块和按住的键数，不显示输入内容，不操作系统桌面。
 
 详见[双控制通道回环](docs/lab.md#M1-双控制通道回环)。原生库需从同一提交重新构建。
 

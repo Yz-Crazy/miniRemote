@@ -76,21 +76,21 @@ private slots:
     {
         QTest::addColumn<int>("mode");
         QTest::newRow("missing-h264-texture") << 0;
-        QTest::newRow("vp8-is-rejected") << 1;
+        QTest::newRow("missing-decoder-is-rejected") << 1;
         QTest::newRow("legacy-jpeg-is-rejected") << 2;
-        QTest::newRow("vp8-only-host-is-rejected") << 3;
+        QTest::newRow("missing-encoder-is-rejected") << 3;
     }
 
     void sessionPreview()
     {
         QFETCH(int, mode);
-        const bool vp8 = mode == 1;
+        const bool missingDecoder = mode == 1;
         const bool jpeg = mode == 2;
-        const auto both = VideoCodec::Vp8Libvpx | VideoCodec::H264Hardware;
+        const VideoCodecs h264 = VideoCodec::H264Hardware;
         QScopedValueRollback<VideoCodecs> encoders(test::TestPeer::encoders,
-                                                   mode == 3 ? VideoCodecs(VideoCodec::Vp8Libvpx) : both);
+                                                   mode == 3 ? VideoCodecs{} : h264);
         QScopedValueRollback<VideoCodecs> decoders(test::TestPeer::decoders,
-                                                   vp8 ? VideoCodecs(VideoCodec::Vp8Libvpx) : both);
+                                                   missingDecoder ? VideoCodecs{} : h264);
         QTemporaryDir data;
         QVERIFY(data.isValid());
         Session host(Session::Host, data.filePath("host"));
@@ -123,7 +123,7 @@ private slots:
         preview->beginAttempt();
         viewer.connectTo(host.deviceId(), host.temporaryPassword());
         if (mode != 0) {
-            const auto reason = vp8 ? "H.264 硬件解码器" : jpeg ? "Windows full 主控" : "没有共同可用";
+            const auto reason = missingDecoder ? "H.264 硬件解码器" : jpeg ? "Windows full 主控" : "没有共同可用";
             QTRY_VERIFY(viewer.status().contains(reason));
             QVERIFY(!viewer.previewAvailable());
             QVERIFY(viewer.state() != Session::Connected);
@@ -163,6 +163,8 @@ private slots:
         Session viewer(Session::Viewer, data.filePath("viewer"));
         auto hostFactory = test::TestPeer::factory;
         auto viewerFactory = test::TestPeer::factory;
+        // Neither side has hardware. Only the negotiated software probes may succeed.
+        hostFactory.capabilities = viewerFactory.capabilities = [](bool) { return VideoCodecs{}; };
         if (!legacyHost)
             hostFactory.h264Fallback = [](bool) { return false; };
         viewerFactory.h264Fallback = decoderAvailable ? +[](bool) { return true; } : +[](bool) { return false; };
@@ -822,7 +824,7 @@ private slots:
         software.nativeOffer = native ? +[](bool sending) {
             return VideoOffer{-1, -1, false, supportsSoftwareH264(sending)};
         } : nullptr;
-        software.capabilities = [](bool) { return VideoCodecs(VideoCodec::Vp8Libvpx); };
+        software.capabilities = [](bool) { return VideoCodecs{}; };
         host.setVideoFactory(softEncode ? software : nativeVideoFactory);
         viewer.setVideoFactory(softDecode ? software : nativeVideoFactory, Session::ViewerVideo::NativeOnly);
         SessionPresentation presentation(viewer);
@@ -901,6 +903,8 @@ private slots:
             return PreviewFrame{{}, native}.videoFrame();
         };
         QQuickWindow window;
+        // isRed reads the desktop at two client coordinates after unclipping.
+        window.setFlag(Qt::WindowStaysOnTopHint);
         window.setColor(Qt::black);
         window.resize(400, 300);
         PreviewItem preview(window.contentItem());

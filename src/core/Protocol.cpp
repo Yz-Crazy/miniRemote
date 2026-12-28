@@ -11,10 +11,9 @@ namespace remote {
 
 QByteArray VideoProfile::name() const
 {
-    if (codec == VideoCodec::None || (keyboard && !input))
+    if ((!isHardwareH264(codec) && !softwareH264(codec) && !isHevc(codec)) || (keyboard && !input))
         return {};
-    QByteArray result = codec == VideoCodec::Vp8Libvpx ? "rtc-vp8"
-                      : codec == VideoCodec::H265Main61 ? "rtc-h265-main61"
+    QByteArray result = codec == VideoCodec::H265Main61 ? "rtc-h265-main61"
                       : codec == VideoCodec::H265Main52 ? "rtc-h265-main52"
                       : codec == VideoCodec::H265Main51 ? "rtc-h265-main51"
                       : codec == VideoCodec::H265Main41 ? "rtc-h265-main41" : "rtc-h264";
@@ -103,7 +102,7 @@ QByteArray nativeApprovalPurpose(const VideoProfile &profile, const VideoOffer &
 
 VideoCodecs readVideoCodecs(const QJsonValue &value, bool fallback)
 {
-    const auto known = fallback ? HardwareCodecs | VideoCodec::H264Software : HardwareCodecs | VideoCodec::Vp8Libvpx;
+    const auto known = fallback ? HardwareCodecs | VideoCodec::H264Software : HardwareCodecs;
     const int mask = value.toInt();
     if (mask <= 0 || (mask & ~known.toInt()) ||
         ((mask & int(VideoCodec::H264High51)) && !(mask & int(VideoCodec::H264Hardware))))
@@ -122,10 +121,11 @@ QByteArray requestPurpose(VideoCodecs decoders, bool fallback)
 
 QByteArray approvalPurpose(const VideoProfile &profile, VideoCodecs decoders, VideoCodecs encoders, bool fallback)
 {
-    QByteArray purpose = "approve/" + profile.name();
-    if (decoders)
-        purpose += (fallback ? "/h264-v2/" : "/codecs-v1/") + QByteArray::number(decoders.toInt()) + '/' + QByteArray::number(encoders.toInt());
-    return purpose;
+    const auto name = profile.name();
+    if (name.isEmpty() || !decoders || !encoders)
+        return {};
+    return "approve/" + name + (fallback ? "/h264-v2/" : "/codecs-v1/")
+           + QByteArray::number(decoders.toInt()) + '/' + QByteArray::number(encoders.toInt());
 }
 
 QJsonObject readMessage(const QString &text, int limit)

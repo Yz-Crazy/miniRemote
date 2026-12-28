@@ -19,10 +19,6 @@
 #include "api/rtp_transceiver_interface.h"
 #include "api/stats/rtc_stats_collector_callback.h"
 #include "api/stats/rtcstats_objects.h"
-#include "api/video_codecs/video_decoder_factory_template.h"
-#include "api/video_codecs/video_decoder_factory_template_libvpx_vp8_adapter.h"
-#include "api/video_codecs/video_encoder_factory_template.h"
-#include "api/video_codecs/video_encoder_factory_template_libvpx_vp8_adapter.h"
 #include "pc/session_description.h"
 #include "rtc_base/network.h"
 #include "rtc_base/ip_address.h"
@@ -44,19 +40,6 @@ namespace {
 
 using webrtc::PeerConnectionInterface;
 using webrtc::scoped_refptr;
-using EncoderFactory = webrtc::VideoEncoderFactoryTemplate<webrtc::LibvpxVp8EncoderTemplateAdapter>;
-using DecoderFactory = webrtc::VideoDecoderFactoryTemplate<webrtc::LibvpxVp8DecoderTemplateAdapter>;
-
-template <typename Factory>
-bool supportsVp8()
-{
-    Factory factory;
-    for (const auto &format : factory.GetSupportedFormats()) {
-        if (format.name == "VP8" && factory.Create(webrtc::CreateEnvironment(), format))
-            return true;
-    }
-    return false;
-}
 
 class SelectedNetwork final : public webrtc::NetworkManagerBase {
 public:
@@ -81,7 +64,7 @@ private:
 };
 
 bool allowed(const webrtc::SessionDescriptionInterface &description, const webrtc::IPAddress &address,
-             bool audio, bool input, const miniremote::H264Backend *hardware)
+             bool audio, bool input, const miniremote::H264Backend &hardware)
 {
     const auto &contents = description.description()->contents();
     if (contents.size() != 1u + unsigned(audio) + unsigned(input) || contents.front().rejected)
@@ -95,9 +78,9 @@ bool allowed(const webrtc::SessionDescriptionInterface &description, const webrt
     for (const auto &codec : video->codecs()) {
         if (!codec.IsMediaCodec())
             continue;
-        const char *expected = !hardware ? "VP8" : hardware->hevc ? "H265" : "H264";
+        const char *expected = hardware.hevc ? "H265" : "H264";
         if (codec.clockrate != 90000 || codec.name != expected ||
-            (hardware && !miniremote::matchesHardwareFormat(codec.params, hardware->avcLevel, hardware->hevc, hardware->hevcLevel)))
+            !miniremote::matchesHardwareFormat(codec.params, hardware.avcLevel, hardware.hevc, hardware.hevcLevel))
             return false;
         hasVideo = true;
     }
@@ -281,15 +264,10 @@ struct RemoteVideo {
         dependencies.adm = device;
         dependencies.audio_encoder_factory = webrtc::CreateOpusAudioEncoderFactory();
         dependencies.audio_decoder_factory = webrtc::CreateOpusAudioDecoderFactory();
-        if (hardware) {
-            dependencies.video_encoder_factory = std::make_unique<miniremote::H264EncoderFactory>(
-                sending ? hardware : nullptr, hardware->avcLevel, hardware->hevc, hardware->hevcLevel);
-            dependencies.video_decoder_factory = std::make_unique<miniremote::H264DecoderFactory>(
-                sending ? nullptr : hardware, hardware->avcLevel, hardware->hevc, hardware->hevcLevel);
-        } else {
-            dependencies.video_encoder_factory = std::make_unique<EncoderFactory>();
-            dependencies.video_decoder_factory = std::make_unique<DecoderFactory>();
-        }
+        dependencies.video_encoder_factory = std::make_unique<miniremote::H264EncoderFactory>(
+            sending ? hardware : nullptr, hardware->avcLevel, hardware->hevc, hardware->hevcLevel);
+        dependencies.video_decoder_factory = std::make_unique<miniremote::H264DecoderFactory>(
+            sending ? nullptr : hardware, hardware->avcLevel, hardware->hevc, hardware->hevcLevel);
         webrtc::EnableMedia(dependencies);
         factory = webrtc::CreateModularPeerConnectionFactory(std::move(dependencies));
         if (!factory)
@@ -347,7 +325,7 @@ struct RemoteVideo {
             return false;
         auto description = webrtc::CreateSessionDescription(
             sending ? webrtc::SdpType::kAnswer : webrtc::SdpType::kOffer, sdp);
-        if (!description || !allowed(*description, peerIp, withAudio, withInput, hardware.get()))
+        if (!description || !allowed(*description, peerIp, withAudio, withInput, *hardware))
             return false;
         remoteSet = webrtc::make_ref_counted<miniremote::SetDescription>();
         peer->SetRemoteDescription(remoteSet.get(), description.release());
@@ -357,7 +335,7 @@ struct RemoteVideo {
     int poll(const char **description)
     {
         using State = PeerConnectionInterface::PeerConnectionState;
-        if (hardware && hardware->failed)
+        if (hardware->failed)
             return -1;
         const auto state = peer->peer_connection_state();
         if (observer.unexpectedChannel || state == State::kFailed || state == State::kClosed || state == State::kDisconnected)
@@ -402,7 +380,7 @@ struct RemoteVideo {
             if (peer->ice_gathering_state() != PeerConnectionInterface::kIceGatheringComplete)
                 return 0;
             const auto *local = peer->local_description();
-            if (!local || !allowed(*local, localIp, withAudio, withInput, hardware.get()))
+            if (!local || !allowed(*local, localIp, withAudio, withInput, *hardware))
                 return -1;
             localSdp = local->ToString();
             *description = localSdp.c_str();
@@ -462,32 +440,27 @@ struct RemoteVideo {
     bool ready = false;
 };
 
-bool remoteVideoSupportsVp8(bool sending)
-{
-    return sending ? supportsVp8<EncoderFactory>() : supportsVp8<DecoderFactory>();
-}
-
 static RemoteVideo *createVideo(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
                                 const RemoteH264 *hardware, bool high51, bool hevc = false,
                                 const RemoteVideoRoute *route = nullptr, int hevcLevel = 123, int highRateLevel = 0,
                                 bool avcUhd = false, bool software = false)
 {
+    if (!hardware)
+        return nullptr;
+    if (sending ? (!hardware->openEncoder || !hardware->closeEncoder || !hardware->encode)
+                : (!hardware->openDecoder || !hardware->closeDecoder || !hardware->decode))
+        return nullptr;
     auto video = std::make_unique<RemoteVideo>(sending, localIp, peerIp, audio, input);
-    if (hardware) {
-        if (sending ? (!hardware->openEncoder || !hardware->closeEncoder || !hardware->encode)
-                    : (!hardware->openDecoder || !hardware->closeDecoder || !hardware->decode))
-            return nullptr;
-        video->hardware = std::make_shared<miniremote::H264Backend>();
-        video->hardware->api = *hardware;
-        if (route)
-            video->hardware->route = *route;
-        video->hardware->avcLevel = high51 ? (highRateLevel == 52 ? 52 : 51) : 42;
-        video->hardware->hevc = hevc;
-        video->hardware->hevcLevel = hevcLevel;
-        video->hardware->highRate = highRateLevel != 0;
-        video->hardware->avcUhd = avcUhd;
-        video->hardware->software = software;
-    }
+    video->hardware = std::make_shared<miniremote::H264Backend>();
+    video->hardware->api = *hardware;
+    if (route)
+        video->hardware->route = *route;
+    video->hardware->avcLevel = high51 ? (highRateLevel == 52 ? 52 : 51) : 42;
+    video->hardware->hevc = hevc;
+    video->hardware->hevcLevel = hevcLevel;
+    video->hardware->highRate = highRateLevel != 0;
+    video->hardware->avcUhd = avcUhd;
+    video->hardware->software = software;
 #ifdef WEBRTC_WIN
     if (video->winsock.error())
         return nullptr;
@@ -510,14 +483,14 @@ RemoteVideo *remoteVideoCreateV6(bool sending, uint32_t localIp, uint32_t peerIp
 RemoteVideo *remoteVideoCreateHigh51(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
                                      const RemoteH264 *hardware)
 {
-    return hardware ? createVideo(sending, localIp, peerIp, audio, input, hardware, true) : nullptr;
+    return createVideo(sending, localIp, peerIp, audio, input, hardware, true);
 }
 
 #if defined(WEBRTC_WIN) && defined(RTC_ENABLE_H265)
 RemoteVideo *remoteVideoCreateHevcV1(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
                                      const RemoteH264 *hardware)
 {
-    return hardware ? createVideo(sending, localIp, peerIp, audio, input, hardware, false, true) : nullptr;
+    return createVideo(sending, localIp, peerIp, audio, input, hardware, false, true);
 }
 
 RemoteVideo *remoteVideoCreateRoutedV1(bool sending, uint32_t localIp, uint32_t peerIp,
@@ -572,7 +545,7 @@ RemoteVideo *remoteVideoCreateSoftwareV1(bool sending, uint32_t localIp, uint32_
 
 bool remoteVideoCodecFailed(const RemoteVideo *video)
 {
-    return video && video->hardware && video->hardware->failed.load();
+    return video && video->hardware->failed.load();
 }
 #endif
 
@@ -590,8 +563,8 @@ void remoteVideoSetWakeup(RemoteVideo *video, RemoteVideoWakeup wakeup, void *co
 
 bool remoteVideoCanSubmit(RemoteVideo *video, RemoteVideoWakeup wakeup, void *context)
 {
-    return video->sending && video->ready && (!video->hardware ||
-        (!video->hardware->failed && video->hardware->availability.ready(wakeup, context)));
+    return video->sending && video->ready && !video->hardware->failed &&
+           video->hardware->availability.ready(wakeup, context);
 }
 
 bool remoteInputSend(RemoteVideo *video, const RemoteInputPacket *packet)
@@ -634,8 +607,8 @@ int remoteVideoPoll(RemoteVideo *video, const char **description)
 
 bool remoteVideoSetQuality(RemoteVideo *video, int fps, int maxBitrate)
 {
-    const bool extended = video->hardware && video->hardware->extended();
-    const bool game = video->hardware && !video->hardware->software && (extended || video->hardware->avcLevel >= 51) &&
+    const bool extended = video->hardware->extended();
+    const bool game = !video->hardware->software && (extended || video->hardware->avcLevel >= 51) &&
                       (fps == 120 || (video->hardware->highRate && (fps == 90 || fps == 144)));
     if (!video->sending || !video->ready || (fps != 30 && fps != 60 && !game) ||
         maxBitrate <= 0 || maxBitrate > (extended ? (game ? 30'000'000 : fps == 30 ? 20'000'000 : 40'000'000) : game ? 16'000'000 : 8'000'000))
@@ -661,8 +634,7 @@ bool remoteVideoSetQuality(RemoteVideo *video, int fps, int maxBitrate)
             applied.encodings.front().scale_resolution_down_by != 1.0 ||
             applied.degradation_preference != parameters.degradation_preference)
             return false;
-        if (video->hardware)
-            video->hardware->targetFps = (extended || game || video->hardware->software) ? fps : 0;
+        video->hardware->targetFps = (extended || game || video->hardware->software) ? fps : 0;
         return true;
     });
 }
@@ -682,7 +654,7 @@ bool remoteVideoStatsV3(RemoteVideo *video, RemoteVideoStats *stats)
         // These counters are sampled at read time, independently of the async RTC report.
         if (!video->sending) {
             video->sink.sampleTiming(*stats);
-        } else if (video->hardware) {
+        } else {
             const auto &hardware = *video->hardware;
             const std::lock_guard lock(video->hardware->timingMutex);
             stats->encoderInputs = hardware.encoderInputs;
@@ -699,7 +671,7 @@ bool remoteVideoDescribe(RemoteVideo *video, const char *sdp)
 
 bool remoteVideoSendTexture(RemoteVideo *video, const RemoteTexture *texture)
 {
-    if (!video || !video->sending || !video->ready || !video->hardware || !video->hardware->api.openTextureEncoder ||
+    if (!video || !video->sending || !video->ready || !video->hardware->api.openTextureEncoder ||
         !video->hardware->api.encodeTexture || !texture || !texture->bgra || !texture->handle ||
         !texture->release || !texture->complete ||
         !video->hardware->permitsRate(texture->width, texture->height, video->hardware->targetFps) ||
@@ -711,18 +683,16 @@ bool remoteVideoSendTexture(RemoteVideo *video, const RemoteTexture *texture)
 
 bool remoteVideoSend(RemoteVideo *video, const uint8_t *pixels, int width, int height, int stride)
 {
-    const bool extended = video->hardware && video->hardware->extended();
+    const bool extended = video->hardware->extended();
     if (!video->sending || !video->ready || !pixels || width <= 0 || width > (extended ? 3840 : 1920)
         || height <= 0 || height > (extended ? 2160 : 1080)
         || stride < width * 4)
         return false;
-    if (video->hardware) {
-        width -= width % 2;
-        height -= height % 2;
-        if (!video->hardware->validSize(width, height) ||
-            !video->hardware->permitsRate(width, height, video->hardware->targetFps))
-            return false;
-    }
+    width -= width % 2;
+    height -= height % 2;
+    if (!video->hardware->validSize(width, height) ||
+        !video->hardware->permitsRate(width, height, video->hardware->targetFps))
+        return false;
     const auto buffer = webrtc::I420Buffer::Create(width, height);
     if (libyuv::ARGBToI420(pixels, stride, buffer->MutableDataY(), buffer->StrideY(),
                            buffer->MutableDataU(), buffer->StrideU(), buffer->MutableDataV(), buffer->StrideV(),
@@ -737,40 +707,33 @@ bool remoteVideoTakeFrame(RemoteVideo *video, RemoteFrame *out)
     if (!video || !out)
         return false;
     auto frame = video->sink.take();
-    const bool extended = video->hardware && video->hardware->extended();
+    const bool extended = video->hardware->extended();
     if (!frame || frame->width() <= 0 || frame->width() > (extended ? 3840 : 1920) ||
         frame->height() <= 0 || frame->height() > (extended ? 2160 : 1080))
         return false;
     using Buffer = webrtc::VideoFrameBuffer;
+    if (frame->type() != Buffer::Type::kNative)
+        return false;
     *out = {frame->width(), frame->height(), frame.get(),
             [](void *handle) { static_cast<Buffer *>(handle)->Release(); }, nullptr, nullptr};
-    // The only native producer in this peer is our hardware decoder.
-    if (video->hardware && frame->type() == Buffer::Type::kNative) {
-        const auto &surface = static_cast<miniremote::SurfaceBuffer *>(frame.get())->surface();
-        if (surface.texture) {
-            out->texture = [](void *handle, void *device) {
-                const auto &input = static_cast<miniremote::SurfaceBuffer *>(static_cast<Buffer *>(handle))->surface();
-                return input.texture(input.handle, device);
-            };
-        }
-        out->readArgb = [](void *handle, uint8_t *pixels) {
+    // Both codec backends return SurfaceBuffer frames.
+    const auto &surface = static_cast<miniremote::SurfaceBuffer *>(frame.get())->surface();
+    if (surface.texture) {
+        out->texture = [](void *handle, void *device) {
             const auto &input = static_cast<miniremote::SurfaceBuffer *>(static_cast<Buffer *>(handle))->surface();
-            struct Target { const RemoteSurface &source; uint8_t *pixels; } target{input, pixels};
-            return input.read(input.handle, &target, [](void *context, int w, int h, const uint8_t *y, int stride,
-                                                       const uint8_t *uv, int uvStride) {
-                const auto &dst = *static_cast<Target *>(context);
-                return w == dst.source.width && h == dst.source.height && y && uv && stride >= w && uvStride >= w &&
-                       libyuv::NV12ToARGB(y, stride, uv, uvStride, dst.pixels, w * 4, w, h) == 0;
-            });
-        };
-    } else {
-        out->readArgb = [](void *handle, uint8_t *pixels) {
-            const auto buffer = static_cast<Buffer *>(handle)->ToI420();
-            return buffer && libyuv::I420ToARGB(buffer->DataY(), buffer->StrideY(), buffer->DataU(), buffer->StrideU(),
-                                                buffer->DataV(), buffer->StrideV(), pixels, buffer->width() * 4,
-                                                buffer->width(), buffer->height()) == 0;
+            return input.texture(input.handle, device);
         };
     }
+    out->readArgb = [](void *handle, uint8_t *pixels) {
+        const auto &input = static_cast<miniremote::SurfaceBuffer *>(static_cast<Buffer *>(handle))->surface();
+        struct Target { const RemoteSurface &source; uint8_t *pixels; } target{input, pixels};
+        return input.read(input.handle, &target, [](void *context, int w, int h, const uint8_t *y, int stride,
+                                                   const uint8_t *uv, int uvStride) {
+            const auto &dst = *static_cast<Target *>(context);
+            return w == dst.source.width && h == dst.source.height && y && uv && stride >= w && uvStride >= w &&
+                   libyuv::NV12ToARGB(y, stride, uv, uvStride, dst.pixels, w * 4, w, h) == 0;
+        });
+    };
     frame.release();
     return true;
 }

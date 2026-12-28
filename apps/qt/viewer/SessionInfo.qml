@@ -255,7 +255,6 @@ Popup {
                 Detail {
                     name: qsTr("编码模式")
                     value: panel.info.openH264Encoder ? qsTr("软件编码 · OpenH264")
-                           : panel.info.videoReady && panel.info.videoCodec === "VP8" ? qsTr("软件编码 · libvpx")
                            : panel.info.videoReady ? qsTr("硬件编码")
                            : !panel.rtc && panel.presentation.previewAvailable ? qsTr("软件编码 · Qt") : "—"
                 }
@@ -265,7 +264,7 @@ Popup {
                     value: !panel.info.videoReady ? "—"
                            : panel.info.ffmpegDecoder ? qsTr("软件解码 · FFmpeg")
                            : panel.decoderName.length ? qsTr("硬件解码 · %1").arg(panel.decoderName)
-                           : panel.info.hardwareVideo ? qsTr("硬件解码") : qsTr("软件解码 · libvpx")
+                           : qsTr("硬件解码")
                 }
                 Detail {
                     visible: panel.info.hardwareVideo === true || (panel.nativeVideo && panel.rtc)

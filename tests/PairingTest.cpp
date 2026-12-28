@@ -42,7 +42,7 @@ private slots:
     void mismatchedDiscoveryAndIdentityAreRejected_data();
     void mismatchedDiscoveryAndIdentityAreRejected();
     void staleSignatureCannotAuthenticateAFreshAttempt();
-    void legacyVideoRequestCannotAddUnsignedCapabilities();
+    void videoRequestRequiresSignedDecoderCapabilities();
     void silenceClosesAnAuthenticatedSession();
     void profileLockPreventsConcurrentTrustChanges();
     void previewCodecBoundsAndFormat();
@@ -588,7 +588,7 @@ static QString requestMessage(const Transcript &request, const QByteArray &passw
     return writeMessage(message);
 }
 
-void PairingTest::legacyVideoRequestCannotAddUnsignedCapabilities()
+void PairingTest::videoRequestRequiresSignedDecoderCapabilities()
 {
     QTemporaryDir data;
     QVERIFY(data.isValid());
@@ -598,7 +598,8 @@ void PairingTest::legacyVideoRequestCannotAddUnsignedCapabilities()
     const auto viewer = Identity::load(data.filePath("viewer.pem"));
     const auto pin = fingerprint(TlsIdentity::load(data.filePath("host")).certificate.toDer());
     QVERIFY(host.startListening(0));
-    for (const bool modified : {true, false}) {
+    enum Scenario { Missing, Unsigned, Reserved, Signed };
+    for (const auto scenario : {Missing, Unsigned, Reserved, Signed}) {
         QWebSocket socket;
         QSignalSpy messages(&socket, &QWebSocket::textMessageReceived);
         openTestPeer(socket, host.endpoint(), pin);
@@ -607,20 +608,25 @@ void PairingTest::legacyVideoRequestCannotAddUnsignedCapabilities()
         QCOMPARE(hello.value("codec_version").toInt(), CodecVersion);
         const auto request = requestFor(hello, pin, viewer);
         const auto password = verificationKey(host.deviceId(), host.temporaryPassword());
-        auto message = readMessage(requestMessage(request, password, viewer.sign(request.bytes("request"))));
-        if (modified)
-            message.insert("video_decoders", 1);
+        const VideoCodecs decoders = scenario == Reserved ? VideoCodecs::fromInt(1) : VideoCodec::H264Hardware;
+        const auto purpose = scenario == Signed || scenario == Reserved ? requestPurpose(decoders) : QByteArray("request");
+        auto message = readMessage(requestMessage(request, password, viewer.sign(request.bytes(purpose))));
+        if (scenario != Missing)
+            message.insert("video_decoders", decoders.toInt());
         socket.sendTextMessage(writeMessage(message));
         QTRY_VERIFY(messages.count() >= 2);
         const auto reply = readMessage(messages[1].first().toString());
-        if (modified) {
-            QCOMPARE(reply.value("type").toString(), QStringLiteral("denied"));
-        } else {
+        if (scenario == Signed) {
             QCOMPARE(reply.value("type").toString(), QStringLiteral("approve"));
-            QCOMPARE(reply.value("video").toString(), QStringLiteral("rtc-vp8-v1"));
-            QVERIFY(!reply.contains("video_encoders"));
-            QVERIFY(Identity::verify(request.hostKey, request.bytes("approve/rtc-vp8-v1"),
+            QCOMPARE(reply.value("video").toString(), QStringLiteral("rtc-h264-v1"));
+            QCOMPARE(readVideoCodecs(reply.value("video_encoders")), decoders);
+            const VideoProfile profile{VideoCodec::H264Hardware};
+            QVERIFY(Identity::verify(request.hostKey, request.bytes(approvalPurpose(profile, decoders, decoders)),
                                      field(reply, "signature", 1, MaxSignatureBytes)));
+        } else {
+            QCOMPARE(reply.value("type").toString(), scenario == Missing ? QStringLiteral("codec_mismatch")
+                                                                        : QStringLiteral("denied"));
+            QVERIFY(!reply.contains("video"));
         }
         QVERIFY(!host.previewRequested());
         socket.close();

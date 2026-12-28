@@ -834,8 +834,9 @@ void Session::receive(const QString &text)
         receiveAuthorization(message);
     } else if (role_ == Viewer && state() == Waiting && type == "denied") {
         finish(tr("被控端拒绝连接，请检查验证码后重试。"));
-    } else if (role_ == Viewer && state() == Waiting && requestedDecoders_ && type == "codec_mismatch") {
-        finish(tr("两端没有共同可用的视频编解码器。"));
+    } else if (role_ == Viewer && state() == Waiting && type == "codec_mismatch") {
+        finish(requestedDecoders_ ? tr("两端没有共同可用的视频编解码器。")
+                                  : tr("两端视频版本不匹配，请使用同一版本的客户端。"));
     } else if (state() == Connected && type == "heartbeat" && !heartbeatDeadline_.hasExpired()) {
         refreshHeartbeat();
         if (usesVideo())
@@ -954,8 +955,7 @@ SessionDetails Session::details() const
     current.qualityRejected = qualityState_.rejected();
     current.audio = videoProfile_.audio;
     if (videoReady_) {
-        current.videoCodec = videoProfile_.codec == VideoCodec::Vp8Libvpx ? "VP8"
-                           : isHevc(videoProfile_.codec) ? "H.265" : "H.264";
+        current.videoCodec = isHevc(videoProfile_.codec) ? "H.265" : "H.264";
         current.hardwareVideo = isHardwareH264(videoProfile_.codec) || isHevc(videoProfile_.codec);
         current.openH264Encoder = softwareEncoder(videoProfile_.codec);
         current.ffmpegDecoder = softwareDecoder(videoProfile_.codec);
@@ -1787,8 +1787,7 @@ void Session::pollVideo()
                                        {"openh264_encoder", softwareEncoder(videoProfile_.codec)},
                                        {"ffmpeg_decoder", softwareDecoder(videoProfile_.codec)},
                                        {"audio", videoProfile_.audio}, {"loopback", socket_->peerAddress().isLoopback()}});
-        const auto codec = videoProfile_.codec == VideoCodec::Vp8Libvpx ? tr("VP8 软件编解码")
-            : isHevc(videoProfile_.codec) ? tr("H.265 硬件编解码")
+        const auto codec = isHevc(videoProfile_.codec) ? tr("H.265 硬件编解码")
             : videoProfile_.softwareLevel ? tr("H.264 High %1").arg(videoProfile_.softwareLevel / 10.0, 0, 'f', 1)
             : softwareH264(videoProfile_.codec) ? tr("H.264 · 720p30") : tr("H.264 硬件编解码");
         transition(Connected, recoveringVideo() ? tr("正在等待恢复后的新画面。") : videoProfile_.audio ? tr("WebRTC 视频已连接（%1 + Opus 系统声音）。").arg(codec)
@@ -1950,15 +1949,9 @@ void Session::receiveHello(const QJsonObject &message)
         // Keep the v1 masks and signature domains unchanged for legacy peers.
         h264Fallback_ = viewerVideo_ == ViewerVideo::NativeOnly && videoFactory_.h264Fallback &&
                         message.value("h264_fallback_version").toInt() == 2;
-        if (h264Fallback_) {
-            requestedDecoders_ &= HardwareCodecs;
-            if (!requestedDecoders_ && videoFactory_.h264Fallback(false))
-                requestedDecoders_ |= VideoCodec::H264Software;
-        } else {
-            requestedDecoders_.setFlag(VideoCodec::H264Software, false);
-            if (viewerVideo_ != ViewerVideo::Negotiated)
-                requestedDecoders_ &= HardwareCodecs;
-        }
+        requestedDecoders_ &= HardwareCodecs;
+        if (h264Fallback_ && !requestedDecoders_ && videoFactory_.h264Fallback(false))
+            requestedDecoders_ |= VideoCodec::H264Software;
         if (!requestedDecoders_) {
             const auto reason = viewerVideo_ == ViewerVideo::HardwareH264Only
                 ? tr("主控端没有可用的 H.264 硬件解码器。")
@@ -2027,6 +2020,10 @@ void Session::receiveRequest(const QJsonObject &message)
         finish(tr("主控身份或验证码验证失败。"), "denied");
         return;
     }
+    if (previewEnabled_ && usesVideo() && !decoders) {
+        finish(tr("主控端未提供视频解码能力，请升级主控端后重连。"), "codec_mismatch");
+        return;
+    }
     if (native) {
         if (recovery)
             recovery_.phase = Recovery::Armed;
@@ -2068,26 +2065,23 @@ void Session::approveRequest(VideoCodecs decoders, bool fallback, VideoOffer nat
             authorization.insert("video_recovery", 1);
         const auto nativeEncoders = recovery_.plan.offer;
         auto encoders = native ? nativeEncoders.codecs() : videoFactory_.capabilities(true);
-        if (fallback) {
+        if (!native)
             encoders &= HardwareCodecs;
-            if (!encoders && videoFactory_.h264Fallback(true))
-                encoders |= VideoCodec::H264Software;
-        } else if (!native) {
-            encoders.setFlag(VideoCodec::H264Software, false);
-        }
+        if (fallback && !encoders && videoFactory_.h264Fallback(true))
+            encoders |= VideoCodec::H264Software;
         if (!native && !decoders.testFlag(VideoCodec::H264High51))
             encoders.setFlag(VideoCodec::H264High51, false);
         videoProfile_.codec = native ? selectNativeCodec(nativeEncoders, nativeDecoders)
-            : selectVideoCodec(encoders, decoders ? decoders : VideoCodecs(VideoCodec::Vp8Libvpx));
+            : selectVideoCodec(encoders, decoders);
         videoProfile_.softwareLevel = softwareRouteLevel(videoProfile_.codec, nativeEncoders, nativeDecoders);
         if (videoProfile_.codec == VideoCodec::None) {
-            finish(tr("两端没有共同可用的视频编解码器。"), decoders ? "codec_mismatch" : "denied");
+            finish(tr("两端没有共同可用的视频编解码器。"), "codec_mismatch");
             return;
         }
         if (native)
             authorization.insert(nativeEncoders.qualityV5 ? "native_encoders_v5" : nativeEncoders.qualityV4 ? "native_encoders_v4" : "native_encoders_v3",
                                  nativeOfferFields(nativeEncoders));
-        else if (decoders)
+        else
             authorization.insert(fallback ? "h264_encoders_v2" : "video_encoders", encoders.toInt());
         videoProfile_.audio = shareSystemAudio_ && audioSupported();
         if (desktopMouse_ && controlAllowed() &&
@@ -2125,7 +2119,6 @@ void Session::approveRequest(VideoCodecs decoders, bool fallback, VideoOffer nat
 void Session::receiveAuthorization(const QJsonObject &message)
 {
     const bool rtc = message.contains("video");
-    // Legacy RTC approvals without negotiated capabilities imply VP8.
     if (viewerVideo_ != ViewerVideo::Negotiated && (!rtc || !requestedDecoders_)) {
         finish(tr("Windows full 主控仅支持原生 H.264 或 H.265 视频，请升级被控端后重连。"), "close");
         return;
@@ -2141,7 +2134,7 @@ void Session::receiveAuthorization(const QJsonObject &message)
         message.contains("h264_encoders_v2") != h264Fallback_ ||
         (h264Fallback_ && message.contains("video_encoders")) ||
         (rtc && !usesVideo()) || (usesVideo() && message.contains("preview")) ||
-        (requestedDecoders_ && !rtc) || (!requestedDecoders_ && message.contains("video_encoders"))) {
+        (bool(requestedDecoders_) != rtc) || (!rtc && message.contains("video_encoders"))) {
         finish(tr("两端视频版本不匹配，请使用同一版本的客户端。"), "close");
         return;
     }
@@ -2157,12 +2150,9 @@ void Session::receiveAuthorization(const QJsonObject &message)
         }
         recovery_.remote = nativeEncoders;
         recovery_.extendedHevc = nativeDecoders_.qualityV4 || nativeDecoders_.hevcTiers != 0;
-        const auto encoders = native ? nativeEncoders.codecs()
-                            : requestedDecoders_ ? readVideoCodecs(offered, h264Fallback_)
-                                                : VideoCodecs(VideoCodec::Vp8Libvpx);
-        const auto decoders = requestedDecoders_ ? requestedDecoders_ : videoFactory_.capabilities(false);
+        const auto encoders = native ? nativeEncoders.codecs() : readVideoCodecs(offered, h264Fallback_);
         const auto selected = native ? selectNativeCodec(nativeEncoders, nativeDecoders_)
-                                     : selectVideoCodec(encoders, decoders);
+                                     : selectVideoCodec(encoders, requestedDecoders_);
         profile = VideoProfile::parse(message.value("video").toString(), selected,
                                       softwareRouteLevel(selected, nativeEncoders, nativeDecoders_));
         if (profile.codec == VideoCodec::None) {

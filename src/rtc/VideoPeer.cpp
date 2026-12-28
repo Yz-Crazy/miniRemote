@@ -396,8 +396,6 @@ VideoOffer nativeOffer(bool sending)
 VideoCodecs videoCapabilities(bool sending)
 {
     VideoCodecs codecs;
-    if (remoteVideoSupportsVp8(sending))
-        codecs |= VideoCodec::Vp8Libvpx;
 #ifdef MINIREMOTE_HARDWARE_H264
 #ifdef Q_OS_WIN
     if (!sending) {
@@ -461,7 +459,7 @@ std::unique_ptr<VideoPeer> createVideoPeer(bool sending, const QHostAddress &loc
     }
 #endif
 #endif
-    if (!backend && codec != VideoCodec::Vp8Libvpx)
+    if (!backend)
         return {};
     const auto create = codec == VideoCodec::H265Main41 ? hevcFactory()
                       : codec == VideoCodec::H264High51 ? high51Factory() : &remoteVideoCreateV6;

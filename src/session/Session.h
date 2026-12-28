@@ -100,7 +100,6 @@ public:
     bool usesVideo() const { return videoFactory_.capabilities && videoFactory_.create; }
     const VideoQuality &videoQuality() const { return VideoQualities[qualityState_.currentTier()]; }
     bool requestQuality(int index) override;
-    bool vp8Video() const { return videoReady_ && videoProfile_.codec == VideoCodec::Vp8Libvpx; }
     bool hardwareEncoding() const
     {
         return role_ == Host && (isHardwareH264(videoProfile_.codec) || isHevc(videoProfile_.codec) ||

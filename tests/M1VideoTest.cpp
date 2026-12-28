@@ -613,7 +613,7 @@ private slots:
     {
         QTemporaryDir data;
         QVERIFY(data.isValid());
-        const auto both = VideoCodec::Vp8Libvpx | VideoCodec::H264Hardware;
+        const auto both = HardwareCodecs;
         QScopedValueRollback<VideoCodecs> encoders(TestPeer::encoders, both);
         QScopedValueRollback<VideoCodecs> decoders(TestPeer::decoders, both);
         Session host(Session::Host, data.filePath("host"));
@@ -628,20 +628,19 @@ private slots:
             return image;
         });
         QVERIFY(host.startListening(0));
-        for (const auto &capabilities : {both, VideoCodecs(VideoCodec::Vp8Libvpx)}) {
+        for (const auto &capabilities : {both, VideoCodecs(VideoCodec::H264Hardware)}) {
             TestPeer::decoders = capabilities;
             viewer.connectTo(host.deviceId(), host.temporaryPassword());
             QTRY_VERIFY(viewer.hasPreviewFrame());
-            const bool hardware = capabilities == both;
-            QCOMPARE(QString::fromStdString(viewer.details().videoCodec),
-                     hardware ? QStringLiteral("H.264") : QStringLiteral("VP8"));
-            QCOMPARE(viewer.details().hardwareVideo, hardware);
+            QCOMPARE(QString::fromStdString(viewer.details().videoCodec), QStringLiteral("H.264"));
+            QVERIFY(viewer.details().hardwareVideo);
+            QCOMPARE(viewer.details().gameSupported, capabilities == both);
             viewer.disconnectPeer();
             QTRY_COMPARE(host.state(), Session::Idle);
             QVERIFY(!viewer.details().available);
         }
         const int stopped = captures;
-        TestPeer::encoders = VideoCodec::H264Hardware;
+        TestPeer::encoders = {};
         viewer.connectTo(host.deviceId(), host.temporaryPassword());
         QTRY_COMPARE(viewer.state(), Session::Idle);
         QVERIFY(viewer.status().contains(QStringLiteral("没有共同可用")));
@@ -663,25 +662,26 @@ private slots:
         Transcript transcript;
         transcript.session = randomBytes(IdBytes);
         transcript.attempt = randomBytes(IdBytes);
-        const VideoCodecs vp8 = VideoCodec::Vp8Libvpx;
-        const auto both = vp8 | VideoCodec::H264Hardware;
-        QVERIFY(readVideoCodecs(3) == both);
+        const VideoCodecs base = VideoCodec::H264Hardware;
+        const auto both = HardwareCodecs;
+        QVERIFY(readVideoCodecs(6) == both);
         for (const auto &invalid : {QJsonValue(0), QJsonValue(-1), QJsonValue(5), QJsonValue(1.5), QJsonValue("1")})
             QVERIFY(!readVideoCodecs(invalid));
-        QCOMPARE(selectVideoCodec(vp8, both), VideoCodec::Vp8Libvpx);
+        QCOMPARE(selectVideoCodec(base, both), VideoCodec::H264Hardware);
         QCOMPARE(selectVideoCodec({}, both), VideoCodec::None);
-        const VideoProfile profile{VideoCodec::Vp8Libvpx, true, true, true};
+        const VideoProfile profile{VideoCodec::H264Hardware, true, true, true};
         QCOMPARE(requestPurpose({}), QByteArray("request"));
-        QCOMPARE(approvalPurpose(profile, {}, both), QByteArray("approve/rtc-vp8-opus-keyboard-mouse-v1"));
-        QCOMPARE(VideoProfile::parse("rtc-h264-v1", VideoCodec::Vp8Libvpx).codec, VideoCodec::None);
-        QCOMPARE(VideoProfile::parse("rtc-vp8-v1", VideoCodec::H264Hardware).codec, VideoCodec::None);
+        QCOMPARE(approvalPurpose(profile, base, both), QByteArray("approve/rtc-h264-opus-keyboard-mouse-v1/codecs-v1/2/6"));
+        QVERIFY(approvalPurpose(profile, {}, both).isEmpty());
+        QCOMPARE(VideoProfile::parse("rtc-h264-v1", VideoCodec::H264High51).codec, VideoCodec::None);
+        QCOMPARE(VideoProfile::parse("rtc-unknown-v1", VideoCodec::H264Hardware).codec, VideoCodec::None);
         const auto request = identity.sign(transcript.bytes(requestPurpose(both)));
-        const auto approval = identity.sign(transcript.bytes(approvalPurpose(profile, vp8, both)));
+        const auto approval = identity.sign(transcript.bytes(approvalPurpose(profile, base, both)));
         QVERIFY(Identity::verify(identity.publicKey, transcript.bytes(requestPurpose(both)), request));
-        QVERIFY(Identity::verify(identity.publicKey, transcript.bytes(approvalPurpose(profile, vp8, both)), approval));
-        for (const auto &changed : {requestPurpose(vp8), requestPurpose({})})
+        QVERIFY(Identity::verify(identity.publicKey, transcript.bytes(approvalPurpose(profile, base, both)), approval));
+        for (const auto &changed : {requestPurpose(base), requestPurpose({})})
             QVERIFY(!Identity::verify(identity.publicKey, transcript.bytes(changed), request));
-        for (const auto &changed : {approvalPurpose(profile, vp8, vp8), approvalPurpose(profile, both, both),
+        for (const auto &changed : {approvalPurpose(profile, base, base), approvalPurpose(profile, both, both),
                                     approvalPurpose(profile, {}, both)})
             QVERIFY(!Identity::verify(identity.publicKey, transcript.bytes(changed), approval));
     }
@@ -740,6 +740,16 @@ private slots:
     }
 
 #ifdef MINIREMOTE_WEBRTC_VIDEO
+    void bridgeRequiresExplicitVideoBackend()
+    {
+        const auto loopback = QHostAddress(QHostAddress::LocalHost).toIPv4Address();
+        for (bool sending : {false, true}) {
+            std::unique_ptr<RemoteVideo, decltype(&remoteVideoDestroy)> peer(
+                remoteVideoCreateV6(sending, loopback, loopback, false, false, nullptr), remoteVideoDestroy);
+            QVERIFY(!peer);
+        }
+    }
+
     void nativeH264BridgeLoopback_data()
     {
         QTest::addColumn<bool>("game");
@@ -1072,12 +1082,10 @@ private slots:
         Session viewer(Session::Viewer, data.filePath("viewer"));
 #ifdef MINIREMOTE_WEBRTC_VIDEO
         const auto expected = selectVideoCodec(nativeVideoFactory.capabilities(true), nativeVideoFactory.capabilities(false));
-        QVERIFY(expected != VideoCodec::None);
-        const bool hardware = isHardwareH264(expected);
+        QVERIFY(isHardwareH264(expected));
         host.setVideoFactory(nativeVideoFactory);
         viewer.setVideoFactory(nativeVideoFactory);
 #else
-        constexpr bool hardware = false;
         host.setVideoFactory(TestPeer::factory);
         viewer.setVideoFactory(TestPeer::factory);
 #endif
@@ -1100,9 +1108,8 @@ private slots:
         QCOMPARE(viewer.previewFrame().size(), QSize(640, 360));
         QVERIFY(viewer.previewFrame().pixelColor(50, 50).red() > 200);
         QVERIFY(viewer.details().videoReady);
-        QCOMPARE(QString::fromStdString(viewer.details().videoCodec),
-                 hardware ? QStringLiteral("H.264") : QStringLiteral("VP8"));
-        QCOMPARE(viewer.details().hardwareVideo, hardware);
+        QCOMPARE(QString::fromStdString(viewer.details().videoCodec), QStringLiteral("H.264"));
+        QVERIFY(viewer.details().hardwareVideo);
         QTRY_VERIFY(viewer.stats().fps.value_or(0) > 0);
         QTRY_VERIFY(viewer.stats().submitMs.has_value());
         QVERIFY(!viewer.stats().acquireMs.has_value());
@@ -1113,8 +1120,7 @@ private slots:
         QTRY_VERIFY(viewer.stats().videoMbps.value_or(0) > 0);
         QTRY_VERIFY(viewer.stats().encodeMs.has_value() && viewer.stats().decodeMs.has_value());
         QTRY_VERIFY(viewer.stats().sinkWaitMs.has_value() && viewer.stats().sinkReplaced.has_value());
-        if (hardware)
-            QTRY_VERIFY(viewer.stats().encoderWaitMs.has_value());
+        QTRY_VERIFY(viewer.stats().encoderWaitMs.has_value());
 #else
         QVERIFY(viewer.stats().route == SessionRoute::Unknown);
         QVERIFY(!viewer.stats().lossPercent.has_value());
@@ -1261,8 +1267,8 @@ private slots:
         QCOMPARE(format.mFormatFlags, UInt32(kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked));
 
         const QHostAddress local(QHostAddress::LocalHost);
-        auto host = TestPeer::create(true, local, local, true, false, VideoCodec::Vp8Libvpx);
-        auto viewer = TestPeer::create(false, local, local, true, false, VideoCodec::Vp8Libvpx);
+        auto host = TestPeer::create(true, local, local, true, false, VideoCodec::H264Hardware);
+        auto viewer = TestPeer::create(false, local, local, true, false, VideoCodec::H264Hardware);
         AudioFrames::Block samples{};
         for (int frame = 0; frame < AudioFrames::framesPerBlock; ++frame) {
             samples[frame * 2] = std::int16_t(frame);
@@ -1289,7 +1295,7 @@ private slots:
 
     void macPlaybackDoesNotReplayOnError()
     {
-        TestPeer unavailable(false, VideoCodec::Vp8Libvpx);
+        TestPeer unavailable(false, VideoCodec::H264Hardware);
         MacAudioPlayback playback{unavailable, [] { return true; }};
         AudioFrames::Block output{};
         AudioStreamPacketDescription packet{};
@@ -1662,15 +1668,17 @@ private slots:
         transcript.session = randomBytes(IdBytes);
         transcript.attempt = randomBytes(IdBytes);
         const QByteArray sdp = "a=fingerprint:sha-256 test\r\na=candidate:1 1 udp 1 127.0.0.1 55000 typ host\r\n";
-        const VideoProfile profile{VideoCodec::Vp8Libvpx};
+        const VideoProfile profile{VideoCodec::H264Hardware};
         const auto signature = identity.sign(transcript.videoBytes("offer", 1, sdp, profile));
         auto valid = [&](const QString &type, int sequence, const QByteArray &description) {
             return Identity::verify(identity.publicKey, transcript.videoBytes(type, sequence, description, profile), signature);
         };
         QVERIFY(valid("offer", 1, sdp));
-        for (const auto &other : {VideoProfile{VideoCodec::H264Hardware}, VideoProfile{profile.codec, true},
-                                  VideoProfile{profile.codec, false, true}})
+        for (const auto &other : {VideoProfile{VideoCodec::H265Main41}, VideoProfile{VideoCodec::H264High51},
+                                  VideoProfile{profile.codec, true}, VideoProfile{profile.codec, false, true}}) {
+            QVERIFY(other.name() != profile.name());
             QVERIFY(!Identity::verify(identity.publicKey, transcript.videoBytes("offer", 1, sdp, other), signature));
+        }
         for (const bool audio : {false, true}) {
             const auto mouseOnly = transcript.videoBytes("offer", 1, sdp, {profile.codec, audio, true});
             const auto keyboard = transcript.videoBytes("offer", 1, sdp, {profile.codec, audio, true, true});

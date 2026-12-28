@@ -321,7 +321,12 @@ private slots:
         QVERIFY(!readVideoCodecs(5));
         QVERIFY(!readVideoCodecs(8));
         QCOMPARE(readVideoCodecs(6), HardwareCodecs);
-        QCOMPARE(readVideoCodecs(7), HardwareCodecs | VideoCodec::Vp8Libvpx);
+        for (int mask : {1, 3, 7}) {
+            QVERIFY(!readVideoCodecs(mask));
+            QVERIFY(!readVideoCodecs(mask, true));
+        }
+        const VideoProfile unknown{static_cast<VideoCodec>(1)};
+        QVERIFY(unknown.name().isEmpty());
         QCOMPARE(selectVideoCodec(HardwareCodecs, HardwareCodecs), VideoCodec::H264High51);
         QCOMPARE(selectVideoCodec(HardwareCodecs, VideoCodec::H264Hardware), VideoCodec::H264Hardware);
         const VideoProfile game{VideoCodec::H264High51, true, true, true};
@@ -346,7 +351,7 @@ private slots:
         QCOMPARE(selectVideoCodec(hw | sw, sw), VideoCodec::H264SoftwareDecode);
         QCOMPARE(selectVideoCodec(sw, hw | sw), VideoCodec::H264SoftwareEncode);
         QCOMPARE(selectVideoCodec(sw, sw), sw);
-        QCOMPARE(selectVideoCodec(sw, VideoCodec::Vp8Libvpx), VideoCodec::None);
+        QCOMPARE(selectVideoCodec(sw, {}), VideoCodec::None);
         const VideoProfile profile{VideoCodec::H264SoftwareEncode, true, true, true};
         const auto name = QString::fromLatin1(profile.name());
         QCOMPARE(VideoProfile::parse(name, profile.codec).name(), profile.name());

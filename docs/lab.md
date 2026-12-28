@@ -112,7 +112,7 @@ $env:QT_FORCE_STDERR_LOGGING = '1'
 ctest --test-dir out/build/nv-dual --output-on-failure --no-tests=error
 ```
 
-驱动报告的 NVENC 最高版本达到 12.2 时使用新版接口。8.1 至低于 12.2 时，双版本构建选择 8.1 低延迟预设，使用固定 20 个 H.264 解码表面。8.1 没有逐帧解码状态查询，检查解析、解码、阻塞映射、帧复制和解除映射的返回值。新版仍检查逐帧状态。设备能力探测失败时按双方共同能力选择 VP8。混合显卡上，Intel 主屏可能需要 CPU 回读，接收端 Qt 也可能使用 CPU 图像转换。
+驱动报告的 NVENC 最高版本达到 12.2 时使用新版接口。8.1 至低于 12.2 时，双版本构建选择 8.1 低延迟预设，使用固定 20 个 H.264 解码表面。8.1 没有逐帧解码状态查询，检查解析、解码、阻塞映射、帧复制和解除映射的返回值。新版仍检查逐帧状态。设备能力探测失败时，按双方共同能力尝试其他 GPU 或 H.264 软件路径，无共同方案时终止视频连接。混合显卡上，Intel 主屏可能需要 CPU 回读，接收端 Qt 也可能使用 CPU 图像转换。
 
 严格模式要求编码和解码均可用，核对 6 条 PASS 和退出码 0。默认模式仍允许只测硬解，缺硬解返回 77。对照测试使用独立构建目录并指定 `-DMINIREMOTE_NV81_HEADERS=`。在 391.25 上，开启 `MINIREMOTE_VIDEO_TRACE=1` 运行 `m1-video-tests.exe authenticatedVideoAndStop -o -,txt`，双版本构建的两端应记录 `hardware_h264=true`，仅 12.2 的对照组应记录 `false`。合成回环不计为 A2 双机通过。
 
@@ -222,7 +222,7 @@ TURN 桌面档把 `--route` 改为 `relay`。汇总要求两端为同一构建�
 
 两端使用同一构建的 Windows `full`，同时更新含 `remoteVideoCreateV6`、`remoteVideoSendTexture`、`remoteVideoSetWakeup`、`remoteVideoCanSubmit` 和 `remoteVideoStatsV3` 的原生库。每轮固定同一组设备、网络、显示器刷新率和窗口大小，保留构建号、显卡和驱动版本。
 
-Windows 被控端取帧时若 NVENC 正在编码，DXGI 继续采集，应用只保留最新一帧。硬编空闲后会话线程再取帧并提交。每次覆盖都从新帧就绪时重新计时。已提交给 WebRTC 的帧仍由 WebRTC 调度。VP8 和 JPEG 沿用原有发送策略。
+Windows 被控端取帧时若 NVENC 正在编码，DXGI 继续采集，应用只保留最新一帧。硬编空闲后会话线程再取帧并提交。每次覆盖都从新帧就绪时重新计时。已提交给 WebRTC 的帧仍由 WebRTC 调度。JPEG 沿用原有发送策略。
 
 `m1-video` 的 `asyncDesktopDeliversLatestFrameAndStopsOnFailure` 模拟硬编繁忙期间连续发布 100 帧，核对一次采集通知、99 次替换、恢复后只取最后一帧及繁忙期间的采集错误上报。`encoderWakeupDoesNotCrossSessions` 检查断开前已排队和断开后才完成的通知。双机复测时，用优化前后的构建分别跑同一段 1080p60 动态画面，对比替换数、采集后排队、提交至硬编入口及 A2 输入反馈。替换数增加本身不能说明延迟改善。
 
@@ -345,18 +345,18 @@ Select-String -Path .\capture-cpu.log,.\capture-auto.log -Pattern "capture_path=
 - 用两台 Windows 真机以相同步骤互换角色，合成测试图与真实桌面分开。逐档记录 1080p120、1440p30/60/120、4K30/60 的目标与实际像素、采集和呈现帧率、帧间隔及网络码率。双端确认 H.265 硬件路径，使用足够分辨率与刷新率的显示器。合成回环不计作持续性能通过。
 - `m1-video` 中的 `nativeHevcBridgeLoopback` 使用固定 IDR 和 4096 字节填充数据验证 RTP 分片重组及 SDP 校验。`m2-dxgi-preview-session` 检查默认窗口和禁用 HEVC 编码后回到 H.264，`m2-dxgi-preview` 检查软件回退与性能报告。使用旧 DLL 复测默认和 High 4.2 窗口。合成图回环与双机性能分开验收。
 
-兼容协商 v1 复用 WSS 握手。RTC 被控端在 `hello` 提示 `codec_version=1`。主控在 `request` 提交 `video_decoders`，被控端在 `approve` 返回 `video_encoders` 和选定的 `video`。能力位 1 代表 libvpx VP8，2 代表硬件 H.264，4 代表可选的 High 5.1 扩展且必须同时有位 2。拒绝未知位、非法值或协商中途缺失的字段。在 v1 下 Windows `full` 主控只请求 H.264，缺少硬解或无共同硬件格式时终止连接。
+兼容协商 v1 复用 WSS 握手。RTC 被控端在 `hello` 提示 `codec_version=1`。主控在 `request` 提交 `video_decoders`，被控端在 `approve` 返回 `video_encoders` 和选定的 `video`。能力值 1 已停用，不能出现在掩码中。2 代表硬件 H.264，4 代表可选的 High 5.1 扩展且必须同时有位 2。拒绝未知位、非法值或协商中途缺失的字段。在 v1 下 Windows `full` 主控只请求 H.264，缺少硬解或无共同硬件格式时终止连接。
 
 `hello.h264_high51=true` 只提示被控端能识别扩展位。没有该提示时主控不发送位 4，主控未请求时被控端也不返回位 4。Windows 两端须使用导出 `remoteVideoCreateHigh51` 的 RTC 库，被控端额外试建 1080p120 编码器。双方能力交集包含位 2 和 4 时使用 `rtc-h264-high51` 前缀，SDP 的 `profile-level-id` 为 `640033`。普通硬件 H.264 保持 `64002a`。offer 和 answer 必须匹配签名配置，使用 `packetization-mode=1` 和 `level-asymmetry-allowed=1`。用 `MINIREMOTE_VIDEO_TRACE=1` 核对两端 `video_start.h264_high51`。
 
-请求签名绑定解码能力，授权签名绑定双方能力和选定的媒体配置，SDP 签名沿用同一配置及当前会话和尝试。允许 VP8 的客户端与未声明版本的旧端通信时沿用原 VP8 配置与签名。协商不一致或无交集时结束会话，不能启动采集。重连重新检测。JPEG 不参与协商。
+请求签名绑定解码能力，授权签名绑定双方能力和选定的媒体配置，SDP 签名沿用同一配置及当前会话和尝试。RTC 视频连接要求双方明确声明并签署编解码能力。协商不一致或无交集时结束会话，不能启动采集。重连重新检测。JPEG 不参与协商。
 
 Windows `full` 使用已锁定的 `MINIREMOTE_NV_HEADERS` 编译，运行时从系统目录加载驱动。D3D11 纹理编码使用主屏所在设备。发送端试建 1080p60 NVENC，缺少 NVENC 时按适配器顺序尝试已启用的 AMF 或 QSV。接收端检查 NVDEC H.264 8 位 4:2:0 能力及解析器，缺少 NVDEC 时检查 AMF、oneVPL 或 DXVA。Mac 接收端试建强制硬解的 VideoToolbox 会话。探测不等于实际吞吐。硬编不使用 B 帧，按 RTC 分配调整码率，关键帧带 SPS/PPS。奇数尺寸裁掉最右一列或最下一行。每轮媒体保持已签名的编解码格式。纹理编码失败后改用 CPU 回读并以关键帧恢复硬编。CPU 路径编码也失败或连续三次关键帧解码失败时，按双方协商结果执行恢复或断开。
 
 1. 重新构建原生库（含 `remoteVideoCreateV6`、`remoteVideoSendTexture`、`remoteVideoTakeFrame`、`remoteVideoSetWakeup`、`remoteVideoCanSubmit` 和 `remoteVideoStatsV3`），运行 `m1-video` 和 `pairing`，核对双端能力匹配、回退、无交集、签名绑定、旧版请求及重连清理。原生构建的 `nativeH264BridgeLoopback` 用固定 IDR 和编解码替身检查真实 PeerConnection、发送端可提交状态、错误 profile 拒绝、纹理引用释放、纹理失败后恢复 CPU 输入、奇数裁边、NV12 转换和编码失败上报，不能代替硬件验收。
 2. 源码构建可运行 `ctest --preset windows-release -R m1-h264-hardware -V`（Mac 换成 `macos-rtc`）。检查红色 IDR/P 帧和 320×180 → 640×360 → 320×180 切换。无硬解时跳过，记 `NOT_RUN`；仅在同时可用 NVENC 时额外检查编解码回环和码率切换。Windows `full` 包的 `bin` 目录包含该硬件测试程序。
 3. 使用同提交 Windows `full` 被控端和 Windows `full` 或 macOS `macos-rtc` 主控端，先用测试图，再用实际主屏。Windows `full` 主控仅有集显时检查 oneVPL 或 DXVA，所有硬解均不可用时验证 FFmpeg 回退，缺少兼容软件解码器时确认拒绝连接。换用能运行 NVENC 的被控端搭配 NVDEC 或 VideoToolbox 主控端，按协商结果确认「会话信息」为 H.265 或 H.264 硬件编解码，同时核对系统 GPU 视频引擎活动。记录两端版本、显卡、驱动、所选模式及出画情况。
-4. 两种模式都按下节切档、开启声音验证 Opus、断开重连，核对画面更新、控制授权和清屏。Windows `full` 主控只呈现原生 H.265 或 H.264，检查「GPU · DXGI 独立交换链」。故意提交没有原生纹理的 H.264 帧，确认窗口显示错误、清除视频并停用键鼠转发；重连确认恢复呈现。无桌面硬件条件的 CTest 不计入 A3。Mac 主控使用硬解和 Qt Metal 后端时核对「GPU · Metal 纹理」，切到软件后端或 VP8 后应显示「CPU · 图像转换」。以上不计为 A2 性能通过。
+4. 两种模式都按下节切档、开启声音验证 Opus、断开重连，核对画面更新、控制授权和清屏。Windows `full` 主控只呈现原生 H.265 或 H.264，检查「GPU · DXGI 独立交换链」。故意提交没有原生纹理的 H.264 帧，确认窗口显示错误、清除视频并停用键鼠转发；重连确认恢复呈现。无桌面硬件条件的 CTest 不计入 A3。Mac 主控使用硬解和 Qt Metal 后端时核对「GPU · Metal 纹理」，切到 Qt 软件渲染后端后应显示「CPU · 图像转换」。以上不计为 A2 性能通过。
 
 在有图形会话和硬解的 Mac 上运行 `ctest --preset macos-dev -R m1-metal-preview -V`，确认 `metalPreview` 实际执行。用固定红色 IDR 验证 VideoToolbox 解码、Metal 颜色转换、Qt 窗口画面和清屏。测试在 CPU 回读时返回蓝色，检查 GPU 模式下回读次数为零，并验证无原生纹理时回退到蓝色。窗口抓图仅用于测试，不能替代双机 WebRTC 联测。
 
@@ -430,9 +430,9 @@ CTest 的 `m1-viewer` 和 `m1-viewer-scale-150` 使用 Qt 界面和本机回环�
 
 ## M1 双控制通道回环
 
-在同一提交构建后执行 `ctest --preset windows-release -R '^m1-video$' --output-on-failure --no-tests=error`。macOS 使用 `macos-rtc` 或 `macos-dev` 预设。Windows `full` 与 `macos-rtc` 的认证回环使用原生 WebRTC，Windows `clients` 与 `macos-dev` 使用传输替身。两种路径都只向测试记录器交付事件，不触发系统输入，不计作 A8 真机通过。
+在同一提交构建后执行 `ctest --preset windows-release -R '^m1-video$' --output-on-failure --no-tests=error`。Windows `full` 的认证回环使用原生 WebRTC，Windows `clients` 与 `macos-dev` 使用传输替身。两种路径都只向测试记录器交付事件，不触发系统输入，不计作 A8 真机通过。
 
-- 只读会话保持原有视频配置。被控端按开启协助时的选择为每次通过验证的连接授权，默认勾选键鼠。VP8 仅授权鼠标使用 `rtc-vp8-input-v1` 或 `rtc-vp8-opus-input-v1`；同时授权键盘使用 `rtc-vp8-keyboard-mouse-v1` 或 `rtc-vp8-opus-keyboard-mouse-v1`。授权与视频描述签名均绑定配置。旧版不识别新增配置，测试键盘需同步升级两端。注册测试接收器不等于授权。
+- 只读会话保持原有视频配置。被控端按开启协助时的选择为每次通过验证的连接授权，默认勾选键鼠。以 H.264 High 4.2 硬件模式为例，仅授权鼠标使用 `rtc-h264-input-v1` 或 `rtc-h264-opus-input-v1`，同时授权键盘使用 `rtc-h264-keyboard-mouse-v1` 或 `rtc-h264-opus-keyboard-mouse-v1`。授权与视频描述签名均绑定配置。旧版不识别新增配置，测试键盘需同步升级两端。注册测试接收器不等于授权。
 - 控制与媒体共用已认证的连接和同一组离线 ICE 候选。通道 0 可靠有序，传按键、按钮、滚轮、开始捕获及全部释放。通道 1 无序且不重传，传桌面绝对位置或游戏捕获中的累计相对位移。仅鼠标配置下两端都拒绝键盘事件。
 - 会话中撤销时先在被控端停止交付、释放输入，再通过 WSS 发送绑定当前会话和尝试的签名消息 `input_revoked`。主控验证后停止发送。已协商的媒体配置不变，不接受会话内重新授权。断开时释放键鼠并清空输入状态。已撤销的授权在本轮协助中保持关闭。
 - 每包固定 48 字节。相对鼠标见上文「Windows 游戏相对鼠标」。桌面 v1 按大端序依次为会话 ID 和尝试 ID（各 16 字节）、版本 1 和事件类型（各 1 字节）、从 1 递增的 64 位序号、16 位有符号事件值、水平和垂直归一化坐标（各 16 位）。两通道共用发送序号，分别拒收旧序号。点击、滚轮和全部释放还会淘汰更早的移动。可靠队列溢出或可靠发送失败则结束会话并释放。
@@ -580,7 +580,7 @@ cmake --build --preset macos-rtc --parallel 4
 ctest --preset macos-rtc --output-on-failure
 ```
 
-`m1-video` 的 `authenticatedVideoAndStop` 在该预设使用真实 PeerConnection，通过本机 IPv4 回环检查授权后收到红、蓝两帧、被控端停止后清屏、重新连接收到新的红帧、主控主动断开清屏。也可运行同一构建下的 `remote-host.app --args --test-picture` 和 `remote-viewer.app` 观察动态测试图；macOS 不采集桌面。记录回环与 Windows → Mac 局域网实测的各自结果，均不能替代 Windows 双机验收。
+旧版 `macos-rtc` 仅提供 VideoToolbox 解码，缺少本机 RTC 编码器。依赖本机发送视频的回环用例无法完成，历史结果不能沿用。接收端联测使用 Windows `full` 被控端和 Mac 主控端，单独记录局域网结果。新版 macOS 按[原生客户端方案](自建低延迟远程控制_MVP设计与验收.md#macos-原生客户端)验收。
 
 ## Windows 构建与 H.264 参数探针
 

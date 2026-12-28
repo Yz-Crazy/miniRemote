@@ -6,7 +6,8 @@
 namespace remote {
 
 enum class VideoCodec {
-    None = 0, Vp8Libvpx = 1, H264Hardware = 2, H264High51 = 4, H264Software = 8,
+    // Wire bit 0 is reserved. Keep the existing H.264 and H.265 values.
+    None = 0, H264Hardware = 2, H264High51 = 4, H264Software = 8,
     // Mixed directions are selection results, never capability bits.
     H264SoftwareEncode = 16, H264SoftwareDecode = 32, H265Main41 = 64, H265Main51 = 128,
     H265Main52 = 256, H265Main61 = 512, H264High52 = 1024
@@ -133,8 +134,6 @@ constexpr VideoCodec selectVideoCodec(VideoCodecs encoders, VideoCodecs decoders
         return VideoCodec::H264SoftwareEncode;
     if (common.testFlag(VideoCodec::H264Software))
         return VideoCodec::H264Software;
-    if (common.testFlag(VideoCodec::Vp8Libvpx))
-        return VideoCodec::Vp8Libvpx;
     return VideoCodec::None;
 }
 

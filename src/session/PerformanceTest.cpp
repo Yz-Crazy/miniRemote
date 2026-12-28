@@ -41,8 +41,6 @@ QString format(VideoCodec codec)
         return "H.265 Main 5.1";
     if (codec == VideoCodec::H265Main41)
         return "H.265 Main 4.1";
-    if (codec == VideoCodec::Vp8Libvpx)
-        return "VP8";
     return codec == VideoCodec::H264High51 ? "H.264 High 5.1" : "H.264";
 }
 
@@ -157,10 +155,10 @@ void PerformanceTest::receive(const QJsonObject &data, bool ready)
     }
     const auto codec = row.value("codec").toString();
     if (QStringList{"H.265 Main 4.1", "H.265 Main 5.1", "H.265 Main 5.2", "H.265 Main 6.1",
-                    "H.264 High 5.1", "H.264 High 5.2", "H.264", "VP8"}.contains(codec))
+                    "H.264 High 5.1", "H.264 High 5.2", "H.264"}.contains(codec))
         clean.insert("codec", codec);
     const auto backend = row.value("backend").toString();
-    if (QStringList{"NVENC", "QSV", "AMF", "OpenH264", "libvpx"}.contains(backend))
+    if (QStringList{"NVENC", "QSV", "AMF", "OpenH264"}.contains(backend))
         clean.insert("backend", backend);
     if (clean.contains("capture_fps"))
         hostSamples_.append(clean);
@@ -218,8 +216,6 @@ void PerformanceTest::sample(QJsonObject fields, const VideoProfile &profile, Vi
     }
     if (host_ ? softwareEncoder(codec) : softwareDecoder(codec))
         fields.insert("backend", host_ ? "OpenH264" : "FFmpeg");
-    else if (codec == VideoCodec::Vp8Libvpx)
-        fields.insert("backend", "libvpx");
     else if (path.kind == VideoPath::Dxva)
         fields.insert("backend", "DXVA");
     if (host_) {

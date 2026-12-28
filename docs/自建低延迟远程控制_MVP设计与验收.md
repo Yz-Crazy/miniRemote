@@ -18,7 +18,7 @@
 
 | 层 | 首版选择及理由 |
 | --- | --- |
-| 语言与构建 | **C++20、Qt 6 Quick/QML、CMake Presets**。两端媒体和设备层直接接 Windows/D3D11 接口，RTC 与 UI 各自经 C++ 接口衔接。原生 libwebrtc 用上游 GN/Ninja 单独构建，CMake 导入固定提交的头文件和产物。M0 固定 Qt、RTC 提交、编译器、运行库、SDK 和构建参数，并验证整应用链接与分发。 |
+| Windows 客户端语言与构建 | **C++20、Qt 6 Quick/QML、CMake Presets**。两端媒体和设备层直接接 Windows/D3D11 接口，RTC 与 UI 各自经 C++ 接口衔接。原生 libwebrtc 用上游 GN/Ninja 单独构建，CMake 导入固定提交的头文件和产物。M0 固定 Qt、RTC 提交、编译器、运行库、SDK 和构建参数，并验证整应用链接与分发。 |
 | RTC | C++ libwebrtc `PeerConnection`，一路视频（参考基线为 H.264）、一路 Opus 音频、两个 DataChannel。通过编码器和解码器工厂接入媒体实现，使用 RTC 拥塞控制、反馈、发送配速、ICE、DTLS-SRTP 和 SCTP。 |
 | 被控端 | DXGI Desktop Duplication 取桌面，D3D11 做缩放和像素格式转换，NVIDIA NVENC 编 H.264，WASAPI loopback 采系统声并接入 RTC 音频设备适配层，`SendInput` 执行普通桌面会话的键鼠输入。 |
 | 主控端 | Windows `full` 主控当前协商 H.264 硬解。High 4.2 支持 NVDEC 和 DXVA，High 5.1 沿用 NVDEC。CUDA 或 D3D11 视频处理器将 NV12 转换为 RGBA 纹理，通过原生 DXGI 交换链呈现，Qt Quick 管理会话界面。WASAPI 播放音频。首版双端均采用 NVIDIA 参考机，以实际启用硬编、硬解和 GPU 纹理路径为验收项。 |
@@ -66,7 +66,7 @@ M0 至 M3 以锁定上游提交的 libwebrtc 为传输基线。M0 在 Windows NV
 
 | 层 | 负责内容 |
 | --- | --- |
-| `ui` | Qt 界面提供远程协助开关、设备 ID 和验证码的显示与输入、被控端监听端口设置、验证方式和刷新策略。UI 订阅会话状态快照，独立会话窗口显示远端画面、画质档位、路径状态和本地停止入口。会话窗口获得焦点时才转发键鼠，失焦时解除鼠标捕获并释放已转发的按键和按钮。关闭会话窗口结束本次会话，主窗口保留连接和诊断入口。 |
+| `ui` | Windows 使用 Qt，macOS 新版使用 SwiftUI 和 AppKit。界面提供远程协助开关、设备 ID 和验证码的显示与输入、被控端监听端口设置、验证方式和刷新策略。UI 订阅会话状态快照，独立会话窗口显示远端画面、画质档位、路径状态和本地停止入口。会话窗口获得焦点时才转发键鼠，失焦时解除鼠标捕获并释放已转发的按键和按钮。关闭会话窗口结束本次会话，主窗口保留连接和诊断入口。 |
 | `session` | 设备信任、会话授权、协议版本、超时和生命周期。`等待授权 → 协商 → 运行 → 恢复或结束`。拒绝、超时、撤销和结束都能清理资源。每次连接尝试有独立 ID，忽略旧尝试的回调和控制包。 |
 | `signaling` | 两个实现 `LanSignaling` 与 `ServerSignaling`。共用一套有版本和长度限制的消息 `request / approve / offer / answer / candidate / close`。局域网独立运行，公网服务端登记在线状态、校验路由权限、按 ID 路由消息和签发 TURN 凭证。 |
 | `rtc` | 工厂、媒体轨、候选配置、路径统计、重连和控制通道。严重断链或 2 秒未收到有效控制心跳时停止远程输入并释放按键，心跳周期 500 ms。同一已授权会话可做一次 10 秒内的重新建链，成功后从全松开状态恢复。失败回到显式断开。 |
@@ -209,7 +209,13 @@ M1.5 按模块迁移客户端代码，保留 `remote-host` 和 `remote-viewer` �
 | `src/core/`、`src/session/`、`src/rtc/`、`src/media/`、`src/input/` | `core` 保留协议、身份与签名工具，`session` 管理会话生命周期和权限，其他目录分别承载传输、通用音视频和输入逻辑。核心不依赖客户端目录或 QML。 |
 | `platform/windows/`、`platform/apple/` | 分别放置 Windows 平台实现和 Apple 平台可复用的编解码、渲染与音频实现。视频帧直接交给渲染器，UI 只订阅状态。 |
 
-M2 后开发 macOS 原生客户端时，在 `apps/macos/` 实现 SwiftUI 界面和 AppKit 窗口与输入处理，通过 `bindings/apple/` 的 Objective-C++ 桥接层调用共享核心，复用 VideoToolbox 和 Metal 渲染模块。
+### macOS 原生客户端
+
+M2 后用 **Swift** 重写 macOS 主控端和被控端。新版客户端不使用 Qt、Qt Quick 或 QML，发布包不依赖 Qt 运行库。旧版 `macos-dev` 和 `macos-rtc` 仅保留为原型和历史测试参考。
+
+- 在 `apps/macos/` 用 SwiftUI 实现连接、授权、会话信息和双机性能测试界面，用 AppKit 管理窗口、焦点及键鼠输入。
+- 在 `bindings/apple/` 用 Objective-C++ 桥接无 Qt 依赖的共享 C++ 接口。当前会话实现仍引用 Qt，迁移时先拆分相关依赖，核对最终链接和应用包。
+- 在 `platform/apple/` 复用 VideoToolbox 解码与 Metal 渲染。被控端仍需接入桌面采集和编码，并验证本地权限与断线清理。
 
 ## 9. 开工顺序与完成判定
 
@@ -250,12 +256,12 @@ M2 后开发 macOS 原生客户端时，在 `apps/macos/` 实现 SwiftUI 界面�
 
 ### 主控端原生视频渲染排期
 
-Qt Quick 继续负责会话窗口、工具栏和会话信息。视频画面按平台逐步移交给原生渲染器。
+Windows 继续用 Qt Quick 管理会话窗口、工具栏和会话信息。macOS 按[原生客户端方案](#macos-原生客户端)开发。
 
-- **M1 后半段**　Windows 双机局域网键鼠稳定后，并行验证 macOS 主控预览。通过 `CVMetalTextureCache` 将 VideoToolbox 输出的 `CVPixelBuffer` 映射为 Metal 纹理，在 GPU 上完成颜色转换，由 Qt Quick 缩放和呈现。
-- **M2 初期**　macOS 主控试用 MetalKit 的 `MTKView` 按帧绘制，复用 VideoToolbox 解码和 Metal 纹理转换，与 M1 的 Qt Quick 预览对照。
+- **M1 原型记录**　旧版 macOS 主控通过 `CVMetalTextureCache` 将 VideoToolbox 输出的 `CVPixelBuffer` 映射为 Metal 纹理，在 GPU 上完成颜色转换，由 Qt Quick 缩放和呈现。
+- **macOS 原生重写**　主控使用 MetalKit 的 `MTKView` 按帧绘制，复用 VideoToolbox 解码和 Metal 纹理转换。
 - **M2 初期**　Windows 主控保留 Qt Quick 会话窗口、工具栏和会话信息。视频区域使用原生子窗口（`HWND`）和独立的 DXGI 交换链。H.264 复用 NVDEC 与 CUDA 输出的 D3D11 纹理。呈现失败时显示错误并停止键鼠转发。
-  - **进度（2026-12-27）**　Windows `full` 主控只协商 H.264 硬解并使用原生 DXGI，不呈现 VP8 或 JPEG。H.264 原生纹理、失败显示、输入停用、窗口隐藏恢复、面板避让及清屏重连由专项用例覆盖。同机结果见 `artifacts/04f8c26-local/m2-native-h264-001/`。此结果不代表双机 A3 帧率和输入延迟通过。NVIDIA RGBA 纹理经同设备 D3D11 `CopyResource` 送入交换链，尚未实现直接 NV12 扫描输出。
+  - **进度（2026-12-27）**　Windows `full` 主控只协商 H.264 硬解并使用原生 DXGI，不呈现 JPEG。H.264 原生纹理、失败显示、输入停用、窗口隐藏恢复、面板避让及清屏重连由专项用例覆盖。同机结果见 `artifacts/04f8c26-local/m2-native-h264-001/`。此结果不代表双机 A3 帧率和输入延迟通过。NVIDIA RGBA 纹理经同设备 D3D11 `CopyResource` 送入交换链，尚未实现直接 NV12 扫描输出。
   - **调度进展（2026-12-27）**　DXGI 交换链使用帧延迟等待对象并将最大帧延迟设为 1。等待对象通知可提交时才复制并呈现，待提交帧保持单帧且由最新解码帧覆盖，交换链忙时最多延后重试。会话信息或画质菜单改变视频裁剪区域时重新提交当前帧，避免关闭覆盖层后留下未刷新的黑块。专项用例覆盖面板和菜单打开、关闭后的原生窗口裁剪恢复。该改动尚未在真机测量帧率、丢帧或输入延迟。
   - **窗口回归（2026-12-27）**　在 GTX 1050 Ti 上使用合成画面和测试输入接收器进行本机 WebRTC 硬编硬解回环。默认缩放和 `QT_SCALE_FACTOR=1.5` 均通过普通窗口与最大化窗口进出全屏、鼠标坐标、黑边过滤和本地控件点击检查。切换画质并关闭会话信息后，采样检查菜单和面板原位置的画面恢复。证据见 `artifacts/043d6dc-local/m2-viewer-001/`。跨显示器动态 DPI 切换和双机实测待补。
   - 本轮协助开启期间，按被控端选择的权限为每次通过验证的连接授权，主动撤销后重连仍为只读。打开和关闭会话信息时保留键鼠转发，面板内操作留在本地，面板外的远程画面继续接收输入。会话窗口失焦、授权撤销或断线时，释放已按下的键和鼠标按钮。
@@ -282,7 +288,7 @@ M0–M3 仍以 Windows 双机验收为主线。M1 将可复用的会话、信令
 
 | 平台与控制方向 | 开工和发行顺序 | 首版验证重点 |
 | --- | --- | --- |
-| macOS → Windows | M1 后半段，Windows 双机局域网键鼠稳定后并行做主控预览；异地连接在 M3 后验收。 | 画面、声音、独立会话窗口、`Command` / `Ctrl` 映射、触控板，以及窗口失焦或断开会话时释放键鼠。 |
+| macOS → Windows | M1 预览保留为原型，M2 后用 Swift 开发原生主控。异地连接在 M3 后验收。 | 画面、声音、独立会话窗口、`Command` / `Ctrl` 映射、触控板，以及窗口失焦或断开会话时释放键鼠。 |
 | Windows → macOS | M1 完成后可做被控原型，M3 后独立验收发布。两个方向均通过后再合成 macOS 完整版。 | 真实桌面采集、屏幕录制和辅助功能权限、权限拒绝与撤销、本地停止、断线释放键鼠，以及发布包签名与安装。首版按桌面远程协助验收，不沿用 Windows 的 `1080p120` 游戏档门槛。 |
 | Android 手机与平板 → 桌面 | M3 后第一批移动主控。同一个 Android 应用适配手机和平板。 | 先连接 Windows；macOS 被控端就绪后加入互通。验证触控、软键盘、横屏和平板外接键鼠。 |
 | iPhone 与 iPad → 桌面 | 默认在 Android 主控之后；若 iPad 办公需求优先，可提前。使用同一个自适应应用。 | 先连接 Windows；macOS 被控端就绪后加入互通。单独验证 iPad 的外接键盘、触控板、快捷键和分屏切换。 |
