@@ -231,6 +231,60 @@ private slots:
         QVERIFY(receiver.decode(transcript, release).has_value());
     }
 
+    void relativeMouseSurvivesLossReorderingAndRelease()
+    {
+        Transcript session;
+        session.session = QByteArray(16, 's');
+        session.attempt = QByteArray(16, 'a');
+        InputStream tx, rx;
+        const InputEvent begin{InputEvent::BeginRelative, 0, 0, 0, true};
+        const InputEvent move{InputEvent::Move, 0, -451, 302, true};
+        const InputEvent click{InputEvent::ButtonDown, 2, 0, 0, true};
+        QVERIFY(tx.encode(session, move).bytes.isEmpty());
+        QVERIFY(tx.encode(session, {InputEvent::Move, 0, -1, 2}).bytes.isEmpty());
+        const auto start = tx.encode(session, begin);
+        QCOMPARE(start.bytes.size(), InputPacket::Size);
+        QVERIFY(!start.motion);
+        QVERIFY(tx.encode(session, begin).bytes.isEmpty());
+        QVERIFY(tx.encode(session, {InputEvent::Move}).bytes.isEmpty());
+        const auto first = tx.encode(session, move);
+        QVERIFY(first.motion && !rx.decode(session, first));
+        QVERIFY(!rx.decode(session, {true, start.bytes}));
+        auto malformed = start;
+        malformed.bytes.back() = 1;
+        QVERIFY(!rx.decode(session, malformed));
+        QCOMPARE(rx.decode(session, start).value(), begin);
+        QVERIFY(!rx.decode(session, start));
+        const auto second = tx.encode(session, move);
+        QCOMPARE(rx.decode(session, second).value(), (InputEvent{InputEvent::Move, 0, -902, 604, true}));
+        QVERIFY(!rx.decode(session, first));
+        const auto lost = tx.encode(session, move);
+        const auto down = tx.encode(session, click);
+        QVERIFY(!down.motion);
+        QCOMPARE(rx.decode(session, down).value(), (InputEvent{InputEvent::ButtonDown, 2, -451, 302, true}));
+        QVERIFY(!rx.decode(session, lost));
+        const InputEvent wheel{InputEvent::Wheel, -120, 0, 0, true};
+        const auto delayedWheel = tx.encode(session, wheel);
+        QCOMPARE(rx.decode(session, tx.encode(session, move)).value(), move);
+        QCOMPARE(rx.decode(session, delayedWheel).value(), wheel);
+        const InputEvent key{InputEvent::KeyDown, 87};
+        QCOMPARE(rx.decode(session, tx.encode(session, key)).value(), key);
+        const auto late = tx.encode(session, move);
+        QVERIFY(rx.decode(session, tx.encode(session, {InputEvent::ReleaseAll})));
+        QVERIFY(!rx.decode(session, late));
+        const InputEvent desktop{InputEvent::Move, 0, 65535, 12};
+        QCOMPARE(rx.decode(session, tx.encode(session, desktop)).value(), desktop);
+        QVERIFY(rx.decode(session, tx.encode(session, begin)));
+        QVERIFY(!rx.decode(session, late));
+        const InputEvent large{InputEvent::Move, 0, 6000000, -6000000, true};
+        for (int i = 0; i < 5; ++i)
+            QCOMPARE(rx.decode(session, tx.encode(session, large)).value(), large);
+        QVERIFY(tx.encode(session, {InputEvent::Move, 0, 8388608, 0, true}).bytes.isEmpty());
+        auto wrongCapture = tx.encode(session, move);
+        wrongCapture.bytes[39] = 1;
+        QVERIFY(!rx.decode(session, wrongCapture));
+    }
+
     void inputAuthorizationKeepsLocalGrantAcrossSessions()
     {
         InputAuthorization authorization;

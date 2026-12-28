@@ -199,7 +199,7 @@ private slots:
             QSKIP("requires hardware H.264 encoding and decoding");
         QTemporaryDir data;
         QVERIFY(data.isValid());
-        QList<InputEvent> clicks;
+        QList<InputEvent> clicks, gameInput;
         Session host(Session::Host, data.filePath("host"));
         Session viewer(Session::Viewer, data.filePath("viewer"));
         SessionPresentation presentation(viewer);
@@ -253,7 +253,9 @@ private slots:
         picture.fill(Qt::red);
         PreviewSource source(host, [&] { return picture; });
         QVERIFY(host.setInputReceiver([&](const InputEvent &event) {
-            if (event.type == InputEvent::ButtonDown)
+            if (event.relative || event.type == InputEvent::ReleaseAll)
+                gameInput.append(event);
+            else if (event.type == InputEvent::ButtonDown)
                 clicks.append(event);
         }));
         host.setControlAllowed(true);
@@ -311,6 +313,8 @@ private slots:
         window->requestActivate();
         QTRY_VERIFY(window->isActive() && mouse->isEnabled());
         auto click = [window](QQuickItem *item) {
+            // A newly visible toolbar button has no reliable hit rectangle until RowLayout runs.
+            item->parentItem()->ensurePolished();
             QTest::mouseClick(window, Qt::LeftButton, {}, item->mapToScene(item->boundingRect().center()).toPoint());
         };
         const auto parent = reinterpret_cast<HWND>(window->winId());
@@ -328,6 +332,45 @@ private slots:
                    == QRectF(target.topLeft() * dpr, target.size() * dpr).toAlignedRect();
         };
         QTRY_VERIFY(matchesWindow());
+        auto *game = window->findChild<QQuickItem *>("gameMouseButton");
+        QVERIFY(game && !game->isVisible());
+        QVERIFY(viewer.details().relativeMouse && !viewer.keyboardAllowed());
+        QVERIFY(!preview->captureGameMouse());
+        click(mouse);
+        QTRY_VERIFY(game->isVisible() && game->isEnabled());
+        RECT original{}, current{};
+        QVERIFY(GetClipCursor(&original));
+        gameInput.clear();
+        QSignalSpy gameClicks(game, SIGNAL(clicked()));
+        click(game);
+        QCOMPARE(gameClicks.size(), 1);
+        QTRY_VERIFY(preview->gameMouse());
+        QVERIFY(GetClipCursor(&current) && current.right == current.left + 1);
+        QVERIFY(preview->hasActiveFocus());
+        QTRY_VERIFY(!gameInput.isEmpty() && gameInput.last().type == InputEvent::BeginRelative);
+        QVERIFY(viewer.sendInput({InputEvent::Move, 0, -23, 43, true}));
+        QTRY_COMPARE(gameInput.last(), (InputEvent{InputEvent::Move, 0, -23, 43, true}));
+        const auto middle = preview->mapToScene(preview->boundingRect().center()).toPoint();
+        QWheelEvent wheel(middle, window->mapToGlobal(middle), {}, QPoint(0, -120), {}, {}, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &wheel);
+        QTRY_COMPARE(gameInput.last(), (InputEvent{InputEvent::Wheel, -120, 0, 0, true}));
+        QTest::mousePress(window, Qt::RightButton, {}, middle);
+        QTRY_COMPARE(gameInput.last(), (InputEvent{InputEvent::ButtonDown, 2, 0, 0, true}));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTest::mouseRelease(window, Qt::RightButton, {}, middle);
+        QTRY_VERIFY(!preview->gameMouse() && !preview->mouseSession());
+        QVERIFY(GetClipCursor(&current) && EqualRect(&original, &current));
+        QTRY_COMPARE(gameInput.last().type, InputEvent::ReleaseAll);
+        QVERIFY(!viewer.sendInput({InputEvent::Move, 0, 23, 43, true}));
+        click(mouse);
+        click(game);
+        QCOMPARE(gameClicks.size(), 2);
+        QTRY_VERIFY(preview->gameMouse());
+        QTRY_COMPARE(gameInput.last().type, InputEvent::BeginRelative);
+        mouse->forceActiveFocus();
+        QTRY_VERIFY(!preview->gameMouse() && !preview->mouseSession());
+        QTRY_COMPARE(gameInput.last().type, InputEvent::ReleaseAll);
+        QVERIFY(GetClipCursor(&current) && EqualRect(&original, &current));
         click(mouse);
         QTRY_VERIFY(preview->mouseSession());
         QTest::mouseClick(window, Qt::LeftButton, {}, preview->mapToScene({100, 4}).toPoint());
@@ -384,6 +427,10 @@ private slots:
         QTRY_COMPARE(window->visibility(), QWindow::Maximized);
         QTRY_VERIFY(matchesWindow());
         if (testRecovery) {
+            click(mouse);
+            QTRY_VERIFY(game->isEnabled());
+            click(game);
+            QTRY_VERIFY(preview->gameMouse());
             const auto id = viewer.peerId();
             const auto password = host.temporaryPassword();
             QScopedValueRollback<bool> failed(FailingEncoder::fail, true);
@@ -398,6 +445,8 @@ private slots:
             QCOMPARE(viewer.details().qualityIndex, 0);
             QVERIFY(preview->dxgiActive() && preview->gpuTexture());
             QVERIFY(host.inputReleaseReport().contains("video_recovery"));
+            QVERIFY(!preview->gameMouse() && !preview->mouseSession());
+            QVERIFY(GetClipCursor(&current) && EqualRect(&original, &current));
             QVERIFY(viewer.sendInput({InputEvent::ButtonDown, 1}));
             QTRY_COMPARE(clicks.size(), 2);
             QVERIFY(viewer.sendInput({InputEvent::ReleaseAll}));

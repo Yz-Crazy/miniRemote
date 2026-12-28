@@ -16,6 +16,7 @@ struct SessionDetails {
     std::string videoCodec;
     bool available = false;
     bool loopback = false;
+    bool relativeMouse = false;
     bool qualitySupported = false;
     bool gameSupported = false;
     bool rtc = false;

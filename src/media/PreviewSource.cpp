@@ -26,6 +26,11 @@ struct TestPointer {
     void receive(const InputEvent &event)
     {
         switch (event.type) {
+        case InputEvent::BeginRelative:
+            buttons = wheel = 0;
+            position = {32768, 32768};
+            visible = true;
+            return;
         case InputEvent::ReleaseAll:
             *this = {};
             return;
@@ -38,7 +43,12 @@ struct TestPointer {
         default: return;
         }
         visible = true;
-        position = {event.horizontal, event.vertical};
+        if (event.relative) {
+            position = {qBound(0, position.x() + event.horizontal, 65535),
+                        qBound(0, position.y() + event.vertical, 65535)};
+        } else {
+            position = {event.horizontal, event.vertical};
+        }
     }
 
     void draw(QPainter &painter, const QRect &area) const

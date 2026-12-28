@@ -55,7 +55,10 @@ bool sendMouse(const InputEvent &event, bool position, unsigned held)
             if (!(held & (1u << index)) && pressed(Buttons[index].key))
                 return false;
         }
-        mouse.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+        if (!event.relative)
+            mouse.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+        else if (event.horizontal || event.vertical)
+            mouse.dwFlags = MOUSEEVENTF_MOVE;
         mouse.dx = event.horizontal;
         mouse.dy = event.vertical;
     }

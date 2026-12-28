@@ -27,6 +27,7 @@ QVariantMap SessionPresentation::sessionInfo() const
         {"hostSystem", QString::fromStdString(details.hostSystem)},
         {"hostVersion", QString::fromStdString(details.hostVersion)},
         {"capture", QString::fromStdString(details.captureMethod)},
+        {"relativeMouse", details.relativeMouse},
         {"qualitySupported", details.qualitySupported},
         {"gameSupported", details.gameSupported},
         {"viewerIp", QString::fromStdString(details.viewerAddress)},

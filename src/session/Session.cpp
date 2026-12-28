@@ -1168,6 +1168,8 @@ bool Session::sendInput(const InputEvent &event)
         return false;
     if (event.isKey() && (!keyboardAllowed() || !DesktopKeyboard::supported(event.value)))
         return false;
+    if (event.relative && !hostDetails_.relativeMouse)
+        return false;
     const auto packet = inputStream_.encode(mediaTranscript(), event);
     if (packet.bytes.isEmpty())
         return false;
@@ -2005,10 +2007,12 @@ void Session::approveRequest(VideoCodecs decoders, bool fallback, VideoOffer nat
     } else if (previewEnabled_) {
         authorization.insert("preview", PreviewVersion);
     }
-    const QJsonObject info{{"system", QSysInfo::prettyProductName().left(96)},
-                           {"quality_version", previewEnabled_ && usesVideo() && !softwareH264(videoProfile_.codec) ? 1 : 0},
-                           {"version", QCoreApplication::applicationVersion().left(32)},
-                           {"capture", previewEnabled_ ? captureMethod_ : QString{}}};
+    QJsonObject info{{"system", QSysInfo::prettyProductName().left(96)},
+                     {"quality_version", previewEnabled_ && usesVideo() && !softwareH264(videoProfile_.codec) ? 1 : 0},
+                     {"version", QCoreApplication::applicationVersion().left(32)},
+                     {"capture", previewEnabled_ ? captureMethod_ : QString{}}};
+    if (videoProfile_.input)
+        info.insert("relative_mouse_version", 1);
     const auto infoSignature = identity_.sign(hostInfoBytes(transcript_, info));
     if (!infoSignature.isEmpty()) {
         authorization.insert("host_info", info);
@@ -2078,6 +2082,7 @@ void Session::receiveAuthorization(const QJsonObject &message)
         hostDetails_.hostSystem = info.value("system").toString().left(96).toStdString();
         hostDetails_.hostVersion = info.value("version").toString().left(32).toStdString();
         hostDetails_.captureMethod = info.value("capture").toString().left(16).toStdString();
+        hostDetails_.relativeMouse = rtc && profile.input && info.value("relative_mouse_version").toInt() == 1;
         hostDetails_.qualitySupported = rtc && !softwareH264(profile.codec) && info.value("quality_version").toInt() == 1;
     }
     videoProfile_ = profile;

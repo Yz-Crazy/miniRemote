@@ -21,6 +21,13 @@ public:
     std::optional<InputEvent> decode(const Transcript &session, const InputPacket &packet);
 
 private:
+    struct Capture {
+        quint16 id = 0;
+        bool active = false;
+        quint32 x = 0;
+        quint32 y = 0;
+    };
+    Capture outgoing_, incoming_;
     quint64 sent_ = 0;
     quint64 reliable_ = 0;
     quint64 motion_ = 0;

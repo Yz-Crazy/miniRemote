@@ -230,6 +230,8 @@ private slots:
         QTRY_VERIFY(viewer.hasPreviewFrame());
         QVERIFY(!host.controlAllowed());
         QVERIFY(!viewer.controlAllowed());
+        QVERIFY(!viewer.details().relativeMouse);
+        QVERIFY(!viewer.sendInput({InputEvent::BeginRelative, 0, 0, 0, true}));
         QVERIFY(!viewer.sendInput({InputEvent::ButtonDown, 1}));
         QVERIFY(!viewer.sendInput({InputEvent::KeyDown, 65}));
         host.stopListening();
@@ -395,6 +397,7 @@ private slots:
         QVERIFY(viewerApi.sendInput(move));
         QTRY_COMPARE(received.size(), 1);
         QVERIFY(received.front() == move);
+        QVERIFY(viewerApi.details().relativeMouse);
         const QList<InputEvent> events{{InputEvent::ButtonDown, 1, 1234, 4567},
                                        {InputEvent::ButtonUp, 1, 1234, 4567},
                                        {InputEvent::Wheel, -120, 1234, 4567},
@@ -404,10 +407,13 @@ private slots:
         QTRY_COMPARE(received.size(), events.size() + 1);
         QVERIFY(received.sliced(1) == events);
         if (revoke) {
-            QVERIFY(viewerApi.sendInput(move));
+            const InputEvent start{InputEvent::BeginRelative, 0, 0, 0, true};
+            QVERIFY(viewerApi.sendInput(start));
+            QTRY_COMPARE(received.last(), start);
+            QVERIFY(viewerApi.sendInput({InputEvent::Move, 0, -42, 19, true}));
             hostApi.setControlAllowed(false);
             QVERIFY(!host.controlAllowed());
-            QCOMPARE(received.size(), events.size() + 2);
+            QCOMPARE(received.size(), events.size() + 3);
             QCOMPARE(received.last().type, InputEvent::ReleaseAll);
             hostApi.setControlAllowed(true);
             QVERIFY(!host.controlAllowed());
@@ -417,7 +423,8 @@ private slots:
             QVERIFY(!viewerApi.sendInput(down));
             blue = false;
             QTRY_VERIFY(viewer.hasPreviewFrame() && viewer.previewFrame().pixelColor(0, 0).red() > 200);
-            QCOMPARE(received.size(), events.size() + 2);
+            QCOMPARE(received.size(), events.size() + 3);
+            QVERIFY(!viewerApi.sendInput(start));
         }
         viewerApi.disconnectPeer();
         QVERIFY(!viewerApi.videoFrame().isValid());
@@ -428,14 +435,15 @@ private slots:
         QCOMPARE(host.controlAllowed(), !revoke);
         QCOMPARE(host.keyboardAllowed(), !revoke);
         QVERIFY(!viewerApi.snapshot().inputAllowed);
-        QCOMPARE(received.size(), events.size() + 2);
+        QCOMPARE(received.size(), events.size() + (revoke ? 3 : 2));
         QCOMPARE(received.last().type, InputEvent::ReleaseAll);
 
         viewerApi.connectTo({host.deviceId().toStdString(), host.temporaryPassword().toStdString()});
         QTRY_VERIFY_WITH_TIMEOUT(viewer.hasPreviewFrame(), 15000);
         QCOMPARE(viewerApi.snapshot().inputAllowed, !revoke);
         QCOMPARE(viewerApi.snapshot().keyboardAllowed, !revoke);
-        QCOMPARE(received.size(), events.size() + 2);
+        QCOMPARE(viewerApi.details().relativeMouse, !revoke);
+        QCOMPARE(received.size(), events.size() + (revoke ? 3 : 2));
         QCOMPARE(viewerApi.sendInput(down), !revoke);
         if (!revoke) {
             QTRY_COMPARE(received.size(), events.size() + 3);
@@ -444,7 +452,7 @@ private slots:
         host.stopListening();
         QTRY_COMPARE(viewer.state(), Session::Idle);
         QVERIFY(!host.controlAllowed() && !host.keyboardAllowed());
-        QCOMPARE(received.size(), events.size() + (revoke ? 2 : 4));
+        QCOMPARE(received.size(), events.size() + (revoke ? 3 : 4));
         QCOMPARE(received.last().type, InputEvent::ReleaseAll);
     }
 

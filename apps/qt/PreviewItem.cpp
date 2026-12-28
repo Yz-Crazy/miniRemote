@@ -1,6 +1,7 @@
 #include "PreviewItem.h"
 #ifdef MINIREMOTE_NATIVE_DXGI
 #include "windows/media/DxgiPreview.h"
+#include "windows/input/RelativeMouse.h"
 #endif
 #include <QSGSimpleTextureNode>
 #include <QSGTexture>
@@ -20,13 +21,56 @@ PreviewItem::PreviewItem(QQuickItem *parent) : QQuickItem(parent)
 {
     setFlag(ItemHasContents);
 #ifdef MINIREMOTE_NATIVE_DXGI
+    relative_ = std::make_unique<remote::RelativeMouse>();
+    connect(relative_.get(), &remote::RelativeMouse::cancelled, this, &PreviewItem::releaseInput);
+    connect(relative_.get(), &remote::RelativeMouse::moved, this, [this](int x, int y) {
+        if (gameMouse() && hasActiveFocus() && mouseSession_ && dxgiActive_)
+            mouseSession_->sendInput({InputEvent::Move, 0, x, y, true});
+    });
     connect(this, &PreviewItem::overlaysChanged, this, &QQuickItem::polish);
     presentTimer_.setSingleShot(true);
     connect(&presentTimer_, &QTimer::timeout, this, &PreviewItem::presentDxgi);
 #endif
 }
 
-PreviewItem::~PreviewItem() = default;
+PreviewItem::~PreviewItem()
+{
+    if (gameMouse())
+        releaseInput();
+}
+
+bool PreviewItem::gameMouse() const
+{
+#ifdef MINIREMOTE_NATIVE_DXGI
+    return relative_ && relative_->active();
+#else
+    return false;
+#endif
+}
+
+bool PreviewItem::captureGameMouse()
+{
+#ifdef MINIREMOTE_NATIVE_DXGI
+    if (!mouseSession_ || !dxgiActive_ || gameMouse() || !window() || !window()->isActive() ||
+        !isVisible() || !frame_.isValid() || !menuArea_.isEmpty() || !panelArea_.isEmpty())
+        return false;
+    forceActiveFocus();
+    releaseInput();
+    if (!hasActiveFocus() || !mouseSession_ ||
+        !relative_->start(reinterpret_cast<HWND>(window()->winId()), videoPixels().center()))
+        return false;
+    if (!mouseSession_->sendInput({InputEvent::BeginRelative, 0, 0, 0, true})) {
+        relative_->stop();
+        return false;
+    }
+    forwardedMouse_ = true;
+    setCursor(Qt::BlankCursor);
+    emit gameMouseChanged();
+    return true;
+#else
+    return false;
+#endif
+}
 
 bool PreviewItem::nativeVideo() const
 {
@@ -82,6 +126,9 @@ void PreviewItem::stopDxgi()
 void PreviewItem::itemChange(ItemChange change, const ItemChangeData &data)
 {
     QQuickItem::itemChange(change, data);
+    if (gameMouse() && (change == ItemSceneChange || change == ItemDevicePixelRatioHasChanged ||
+                        (change == ItemVisibleHasChanged && !data.boolValue)))
+        releaseInput();
     if (change == ItemSceneChange)
         stopDxgi();
     if (change == ItemVisibleHasChanged && !data.boolValue && dxgi_)
@@ -341,6 +388,12 @@ void PreviewItem::setKeyboardSession(SessionPresentation *session)
 
 void PreviewItem::forwardKey(QKeyEvent *event, bool down)
 {
+    if (gameMouse() && event->key() == Qt::Key_Escape) {
+        event->accept();
+        if (down && !event->isAutoRepeat())
+            releaseInput();
+        return;
+    }
     if (!keyboardSession_ || !hasActiveFocus() || !frame_.isValid()) {
         event->ignore();
         return;
@@ -383,16 +436,27 @@ void PreviewItem::keyReleaseEvent(QKeyEvent *event)
 
 void PreviewItem::releaseInput()
 {
+    const bool captured = gameMouse();
+#ifdef MINIREMOTE_NATIVE_DXGI
+    if (captured) {
+        relative_->stop();
+        unsetCursor();
+    }
+#endif
     const bool grabbed = heldButtons_ && window() && window()->mouseGrabberItem() == this;
     heldButtons_ = {};
     if (grabbed)
         ungrabMouse();
-    if (!forwardedMouse_ && heldKeys_.isEmpty())
+    if (!captured && !forwardedMouse_ && heldKeys_.isEmpty())
         return;
     heldKeys_.clear();
     forwardedMouse_ = false;
     if (auto *session = mouseSession_ ? mouseSession_.data() : keyboardSession_.data())
         session->sendInput({InputEvent::ReleaseAll});
+    if (captured) {
+        emit gameMouseChanged();
+        emit stopForwarding();
+    }
 }
 
 bool PreviewItem::forwardMouse(QPointF position, InputEvent::Type type, qint16 value)
@@ -400,6 +464,9 @@ bool PreviewItem::forwardMouse(QPointF position, InputEvent::Type type, qint16 v
 #ifdef MINIREMOTE_NATIVE_DXGI
     if (!window() || !dxgiActive_)
         return false;
+    if (gameMouse())
+        return type != InputEvent::Move && mouseSession_ && hasActiveFocus() &&
+               mouseSession_->sendInput({type, value, 0, 0, true});
     // Match the physical edges of the native child, including fractional DPI rounding.
     const QRectF target(videoPixels());
     const auto scene = mapToScene(position);
@@ -475,6 +542,8 @@ void PreviewItem::geometryChange(const QRectF &next, const QRectF &previous)
 {
     QQuickItem::geometryChange(next, previous);
 #ifdef MINIREMOTE_NATIVE_DXGI
+    if (gameMouse() && next != previous)
+        releaseInput();
     if (nativeRtcVideo())
         polish();
 #endif

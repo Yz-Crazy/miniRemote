@@ -11,7 +11,7 @@ ApplicationWindow {
     required property string deviceId
     property bool waitingForSwap: false
     readonly property var info: presentation.sessionInfo
-    readonly property bool compact: width < 730
+    readonly property bool compact: width < (info.relativeMouse === true ? 920 : 730)
     readonly property var qualityNames: [qsTr("流畅 · 720p30"), qsTr("标准 · 1080p30"),
                                          qsTr("高清 · 1080p60"), qsTr("游戏 · 1080p120")]
     signal attemptFinished(real milliseconds)
@@ -90,7 +90,8 @@ ApplicationWindow {
             spacing: remoteWindow.compact ? 4 : 10
             Label {
                 objectName: "controlStatus"
-                visible: (!forwardMouse.visible && (!preview.nativeVideo || !remoteWindow.compact)) || remoteWindow.width >= 850
+                visible: (!forwardMouse.visible && (!preview.nativeVideo || !remoteWindow.compact))
+                         || remoteWindow.width >= (gameMouseButton.visible ? 1040 : 850)
                 text: remoteWindow.presentation.controlAllowed ? qsTr("控制通道已授权") : qsTr("只读预览")
                 color: Theme.accent
                 font.weight: Font.DemiBold
@@ -116,6 +117,23 @@ ApplicationWindow {
                 onEnabledChanged: if (!enabled) checked = false
                 onToggled: if (checked) preview.forceActiveFocus()
             }
+            Button {
+                id: gameMouseButton
+                objectName: "gameMouseButton"
+                focusPolicy: Qt.NoFocus
+                visible: preview.nativeVideo && remoteWindow.info.relativeMouse === true && forwardMouse.checked
+                enabled: visible && forwardMouse.enabled && !preview.gameMouse && !sessionInfo.visible && !qualityMenu.visible
+                text: preview.gameMouse ? qsTr("Esc 退出") : qsTr("游戏鼠标")
+                onClicked: {
+                    if (!preview.captureGameMouse())
+                        captureError.open()
+                }
+                ToolTip {
+                    id: captureError
+                    text: qsTr("无法捕获鼠标，请保持会话窗口在前台后重试")
+                    timeout: 3000
+                }
+            }
             Label {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
@@ -124,7 +142,8 @@ ApplicationWindow {
                 text: remoteWindow.presentation.status
             }
             Label {
-                visible: remoteWindow.presentation.hasPreviewFrame && remoteWindow.width >= (forwardMouse.visible ? 960 : 730)
+                visible: remoteWindow.presentation.hasPreviewFrame
+                         && remoteWindow.width >= (gameMouseButton.visible ? 1160 : forwardMouse.visible ? 960 : 730)
                 text: qsTr("%1 × %2").arg(preview.frameSize.width).arg(preview.frameSize.height)
                 color: Theme.muted
             }
@@ -227,7 +246,13 @@ ApplicationWindow {
                                       : Qt.rect(0, 0, 0, 0)
         mouseSession: forwardMouse.enabled && forwardMouse.checked ? remoteWindow.presentation : null
         keyboardSession: forwardKeyboard.enabled && forwardKeyboard.checked && activeFocus ? remoteWindow.presentation : null
-        onActiveFocusChanged: if (!activeFocus) forwardKeyboard.checked = false
+        onActiveFocusChanged: {
+            if (!activeFocus) {
+                forwardKeyboard.checked = false
+                if (gameMouse)
+                    forwardMouse.checked = false
+            }
+        }
         onStopForwarding: {
             forwardKeyboard.checked = false
             forwardMouse.checked = false

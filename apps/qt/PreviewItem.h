@@ -14,12 +14,13 @@
 #endif
 
 #ifdef MINIREMOTE_NATIVE_DXGI
-namespace remote { class DxgiPreview; }
+namespace remote { class DxgiPreview; class RelativeMouse; }
 #endif
 
 class PreviewItem : public QQuickItem {
     Q_OBJECT
     Q_PROPERTY(SessionPresentation *frameSource READ frameSource WRITE setFrameSource NOTIFY frameSourceChanged)
+    Q_PROPERTY(bool gameMouse READ gameMouse NOTIFY gameMouseChanged)
     Q_PROPERTY(bool gpuTexture READ gpuTexture NOTIFY gpuTextureChanged)
     Q_PROPERTY(bool nativeVideo READ nativeVideo CONSTANT)
     Q_PROPERTY(bool nativeRtcVideo READ nativeRtcVideo CONSTANT)
@@ -36,6 +37,8 @@ class PreviewItem : public QQuickItem {
 public:
     explicit PreviewItem(QQuickItem *parent = nullptr);
     ~PreviewItem() override;
+    bool gameMouse() const;
+    Q_INVOKABLE bool captureGameMouse();
     bool nativeVideo() const;
     bool nativeRtcVideo() const;
     bool dxgiActive() const { return dxgiActive_; }
@@ -67,6 +70,7 @@ signals:
     void firstSwapChanged();
     void mouseSessionChanged();
     void keyboardSessionChanged();
+    void gameMouseChanged();
     void stopForwarding();
 
 protected:
@@ -88,6 +92,7 @@ protected:
 
 private:
 #ifdef MINIREMOTE_NATIVE_DXGI
+    std::unique_ptr<remote::RelativeMouse> relative_;
     void stopDxgi();
     void schedulePresent(int delayMs = 0);
     void presentDxgi();

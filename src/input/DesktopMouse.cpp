@@ -14,6 +14,7 @@ DesktopMouse::~DesktopMouse()
 bool DesktopMouse::receive(const InputEvent &event)
 {
     switch (event.type) {
+    case InputEvent::BeginRelative:
     case InputEvent::ReleaseAll:
         return release();
     case InputEvent::Move:
