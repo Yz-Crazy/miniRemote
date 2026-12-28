@@ -538,8 +538,9 @@ if(BUILD_TESTING)
     set_tests_properties(m1-audio-frames PROPERTIES TIMEOUT 10 ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
     qt_add_executable(video-recovery-tests tests/VideoRecoveryTest.cpp)
     target_link_libraries(video-recovery-tests PRIVATE remote-session Qt6::Test)
-    add_test(NAME video-recovery COMMAND video-recovery-tests -o -,txt)
-    set_tests_properties(video-recovery PROPERTIES TIMEOUT 60 RESOURCE_LOCK lan_discovery
+    add_test(NAME video-recovery COMMAND video-recovery-tests pendingProbe recover -o -,txt)
+    add_test(NAME quality-negotiation COMMAND video-recovery-tests negotiatedQuality -o -,txt)
+    set_tests_properties(video-recovery quality-negotiation PROPERTIES TIMEOUT 60 RESOURCE_LOCK lan_discovery
         ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
     qt_add_executable(m1-video-tests tests/M1VideoTest.cpp)
     target_link_libraries(m1-video-tests PRIVATE remote-session Qt6::Test)

@@ -511,20 +511,20 @@ private slots:
         click(full);
         QTRY_COMPARE(window->visibility(), QWindow::Maximized);
         QTRY_VERIFY(matchesWindow());
-        if (expectedCodec == VideoCodec::H265Main51) {
-            for (int index : {3, 4, 5, 6, 7, 8, 0}) {
+        if (expectedCodec == VideoCodec::H265Main51 || (tiers & (1 << Saver60Tier))) {
+            for (int index : {Saver60Tier, Saver120Tier, 3, 4, 5, 6, 7, 8, 0}) {
                 if (index && !(tiers & (1 << index)))
                     continue;
                 const auto &q = VideoQualities[index];
                 const QSize expected(q.limit.width, q.limit.height);
-                qInfo() << "HEVC RTC target" << expected << q.fps << q.maxBitrate;
+                qInfo() << (hevc ? "HEVC RTC target" : "AVC RTC target") << expected << q.fps << q.maxBitrate;
                 QVERIFY(viewer.requestQuality(index));
                 QTRY_COMPARE(viewer.details().qualityIndex, index);
                 picture = QImage(expected, QImage::Format_RGB32);
                 picture.fill(Qt::red);
                 QTRY_COMPARE(preview->frameSize(), expected);
                 QVERIFY(preview->gpuTexture() && preview->dxgiActive());
-                QCOMPARE(viewer.details().videoCodec, std::string("H.265"));
+                QCOMPARE(viewer.details().videoCodec, std::string(hevc ? "H.265" : "H.264"));
                 // Force another size before testing a same-resolution fps switch.
                 picture = QImage(320, 180, QImage::Format_RGB32);
                 picture.fill(Qt::red);

@@ -94,10 +94,27 @@ inline constexpr std::array VideoQualities{
     VideoQuality{{2560, 1440}, 120, 30'000'000},
     VideoQuality{{3840, 2160}, 30, 20'000'000},
     VideoQuality{{3840, 2160}, 60, 40'000'000},
+    // V4 appends missing pairs. An index is a wire ID, not a quality ranking.
+    VideoQuality{{1280, 720}, 60, 3'000'000},
+    VideoQuality{{1280, 720}, 90, 3'000'000},
+    VideoQuality{{1280, 720}, 120, 3'000'000},
+    VideoQuality{{1280, 720}, 144, 3'000'000},
+    VideoQuality{{1920, 1080}, 90, 8'000'000},
+    VideoQuality{{1920, 1080}, 144, 8'000'000},
+    VideoQuality{{2560, 1440}, 90, 14'000'000},
+    VideoQuality{{2560, 1440}, 144, 14'000'000},
+    VideoQuality{{3840, 2160}, 90, 30'000'000},
+    VideoQuality{{3840, 2160}, 120, 30'000'000},
+    VideoQuality{{3840, 2160}, 144, 30'000'000},
 };
 
 inline constexpr int GameTier = 3;
 inline constexpr int LastTier = int(VideoQualities.size()) - 1;
-inline constexpr int ExtendedHevcTiers = ((1 << (LastTier + 1)) - 1) & ~((1 << GameTier) - 1);
+inline constexpr int V3LastTier = 8;
+inline constexpr int Saver60Tier = 9;
+inline constexpr int Saver120Tier = 11;
+inline constexpr int ExtendedHevcTiers = ((1 << (V3LastTier + 1)) - 1) & ~((1 << GameTier) - 1);
+inline constexpr int V4ExtraTiers = ((1 << (LastTier + 1)) - 1) & ~((1 << GameTier) - 1);
+static_assert(VideoQualities.size() == VideoPresets.size() * VideoFrameRates.size());
 
 } // namespace remote

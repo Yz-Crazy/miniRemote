@@ -234,7 +234,7 @@ bool probeEncoder(const VideoAdapter &adapter, const VideoQuality &q, bool hevc)
     return ok;
 }
 
-int probeHevcTiers(const VideoAdapter &adapter, bool sending)
+int probeHardwareTiers(const VideoAdapter &adapter, bool sending, bool hevc, int candidates)
 {
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     Microsoft::WRL::ComPtr<ID3D11VideoDevice> video;
@@ -242,13 +242,16 @@ int probeHevcTiers(const VideoAdapter &adapter, bool sending)
                                               D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
                                               &device, nullptr, nullptr)) || FAILED(device.As(&video))))
         return 0;
+    const auto &profile = hevc ? D3D11_DECODER_PROFILE_HEVC_VLD_MAIN : D3D11_DECODER_PROFILE_H264_VLD_NOFGT;
     int tiers = 0;
     for (int tier = GameTier; tier <= LastTier; ++tier) {
+        if (!(candidates & (1 << tier)))
+            continue;
         const auto &quality = VideoQualities[tier];
         // Decoder startup already tested a real IDR. Check NV12 allocation at
         // each target size separately. Sustained frame rate needs a live run.
-        if (sending ? probeEncoder(adapter, quality, true)
-                    : SUCCEEDED(probeDxvaDecoder(*video.Get(), D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, quality.limit)))
+        if (sending ? probeEncoder(adapter, quality, hevc)
+                    : SUCCEEDED(probeDxvaDecoder(*video.Get(), profile, quality.limit)))
             tiers |= 1 << tier;
     }
     return tiers;
@@ -281,6 +284,7 @@ NativePlan probeNative(bool sending, std::span<const VideoPath> excluded, bool a
         return true;
     };
     auto &offer = plan.offer;
+    offer.qualityV4 = true;
     const auto skip = [excluded](VideoPath path) {
         return std::find(excluded.begin(), excluded.end(), path) != excluded.end();
     };
@@ -314,10 +318,14 @@ NativePlan probeNative(bool sending, std::span<const VideoPath> excluded, bool a
         const int previousHits = plan.cacheHits;
         if (offer.hevc < 0 && available(true)) {
             offer.hevc = i;
-            if (hevc51Factory)
+            if (hevc51Factory) {
+                // Main 5.1 bridge supports 30/60/120, with UHD limited to 60.
+                constexpr int candidates = ExtendedHevcTiers | (1 << Saver60Tier) | (1 << Saver120Tier);
                 offer.hevcTiers = previousHits != plan.cacheHits ? cached.offer.hevcTiers
-                                                               : probeHevcTiers(devices[i], sending);
+                    : probeHardwareTiers(devices[i], sending, true, candidates);
+            }
         }
+        const int beforeAvc = plan.cacheHits;
         if (offer.avc < 0 && available(false)) {
             offer.avc = i;
             if (plan.avc.kind == VideoPath::Vendor && devices[i].desc.VendorId == 0x10de && high51Factory() &&
@@ -334,6 +342,9 @@ NativePlan probeNative(bool sending, std::span<const VideoPath> excluded, bool a
                     }
                 }
             }
+            const int candidates = (1 << Saver60Tier) | (offer.game ? 1 << Saver120Tier : 0);
+            offer.avcTiers = beforeAvc != plan.cacheHits ? cached.offer.avcTiers & candidates
+                : probeHardwareTiers(devices[i], sending, false, candidates);
         }
         if (offer.hevc >= 0 && offer.avc >= 0)
             break;
@@ -362,7 +373,7 @@ NativePlan probeNative(bool sending, std::span<const VideoPath> excluded, bool a
 VideoOffer nativeOffer(bool sending)
 {
     auto offer = probeNative(sending, {}, false).offer;
-    offer.hevcTiers = 0; // Non-routed peers only have the Main 4.1 factory.
+    offer.setQualityVersion(false, false); // Non-routed peers only have the Main 4.1 factory.
     return offer;
 }
 #endif

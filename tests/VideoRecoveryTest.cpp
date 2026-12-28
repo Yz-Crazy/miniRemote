@@ -175,6 +175,81 @@ private slots:
         QTRY_COMPARE(host.state(), Session::Idle);
     }
 
+    void negotiatedQuality_data()
+    {
+        QTest::addColumn<QString>("scenario");
+        for (const auto name : {"avc", "hevc", "sparse", "legacy-host", "legacy-viewer"})
+            QTest::newRow(name) << QString::fromLatin1(name);
+    }
+
+    void negotiatedQuality()
+    {
+        QFETCH(QString, scenario);
+        const bool legacy = scenario.startsWith("legacy");
+        const bool avc = scenario == "avc";
+        const auto codecs = VideoCodec::H265Main41 | VideoCodec::H265Main51 | VideoCodec::H264High51;
+        QScopedValueRollback<VideoCodecs> encoders(TestPeer::encoders, codecs);
+        QScopedValueRollback<VideoCodecs> decoders(TestPeer::decoders, codecs);
+        QScopedValueRollback<int> failures(TestPeer::encoderFailures, 0);
+        encoderPaths.clear();
+        decoderPaths.clear();
+        auto tx = factory;
+        tx.probe = [avc, scenario](bool sending, std::span<const VideoPath> excluded, bool initial) {
+            auto plan = probe(sending, excluded);
+            if (avc) {
+                plan.offer.hevc = -1;
+                plan.offer.game = true;
+                plan.offer.avcTiers = V4ExtraTiers & ~(1 << GameTier);
+            } else {
+                plan.offer.avc = -1;
+                plan.offer.hevcTiers = !initial ? 1 << Saver60Tier : scenario == "sparse"
+                    ? (1 << Saver120Tier) | (1 << (sending ? LastTier : GameTier)) : V4ExtraTiers;
+            }
+            return plan;
+        };
+        auto rx = tx;
+        if (legacy)
+            (scenario == "legacy-host" ? tx : rx).probe = nullptr;
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        Session host(Session::Host, data.filePath("host"));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(tx);
+        viewer.setVideoFactory(rx, Session::ViewerVideo::NativeOnly);
+        PreviewSource source(host, [] {
+            QImage frame(320, 180, QImage::Format_RGB32);
+            frame.fill(Qt::red);
+            return frame;
+        });
+        QVERIFY(host.startListening(0));
+        viewer.connectTo(host.deviceId(), host.temporaryPassword());
+        QTRY_VERIFY(viewer.hasPreviewFrame());
+        const int extras = legacy ? 0 : scenario == "sparse" ? 1 << Saver120Tier : V4ExtraTiers;
+        QCOMPARE(viewer.details().extraQualityTiers, extras);
+        for (int tier = 1; tier <= LastTier; ++tier) {
+            const bool available = tier < GameTier || (extras & (1 << tier));
+            QCOMPARE(viewer.requestQuality(tier), available);
+            if (!available)
+                continue;
+            QTRY_COMPARE(viewer.details().qualityIndex, tier);
+            QCOMPARE(host.videoQuality().fps, VideoQualities[tier].fps);
+            QVERIFY(host.videoQuality().limit == VideoQualities[tier].limit);
+        }
+        if (scenario == "sparse") {
+            TestPeer::encoderFailures = 1;
+            QTRY_VERIFY(viewer.recoveringVideo() && viewer.hasPreviewFrame() && decoderPaths.size() == 2);
+            QVERIFY(!viewer.requestQuality(Saver60Tier));
+            viewer.framePresented();
+            QTRY_COMPARE(viewer.details().extraQualityTiers, 1 << Saver60Tier);
+            QCOMPARE(viewer.details().qualityIndex, 0);
+            QVERIFY(!viewer.requestQuality(Saver120Tier));
+            QVERIFY(viewer.requestQuality(Saver60Tier));
+            QTRY_COMPARE(viewer.details().qualityIndex, Saver60Tier);
+        }
+        viewer.disconnectPeer();
+        QTRY_COMPARE(host.state(), Session::Idle);
+    }
+
     void recover_data()
     {
         QTest::addColumn<QString>("scenario");

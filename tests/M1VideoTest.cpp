@@ -919,8 +919,11 @@ private:
                     if (extended) {
                         QVERIFY(!remoteVideoSetQuality(host.get(), 120, 30'000'001));
                         QVERIFY(!remoteVideoSetQuality(host.get(), 60, 40'000'001));
-                        for (const auto &q : VideoQualities)
-                            QVERIFY(remoteVideoSetQuality(host.get(), q.fps, q.maxBitrate));
+                        for (const auto &q : VideoQualities) {
+                            // The bridge setter receives only rate and cadence, never dimensions.
+                            const bool supported = q.fps == 30 || q.fps == 60 || q.fps == 120;
+                            QCOMPARE(remoteVideoSetQuality(host.get(), q.fps, q.maxBitrate), supported);
+                        }
                     } else {
                         QVERIFY(!remoteVideoSetQuality(host.get(), 120, 16'000'001));
                         QVERIFY(!remoteVideoSetQuality(host.get(), 60, 8'000'001));

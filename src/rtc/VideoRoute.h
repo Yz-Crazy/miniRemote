@@ -27,7 +27,7 @@ struct VideoOption {
 
     bool acceptsTier(int tier) const
     {
-        if (tier < 0 || tier > LastTier)
+        if (tier < 0 || tier > V3LastTier)
             return false;
         const auto &quality = VideoQualities[tier];
         if (backend == VideoBackend::OpenH264 && quality.fps > 60)
@@ -45,13 +45,13 @@ struct VideoOption {
 
     bool valid(bool sending) const
     {
-        if (level <= 0 || !(tiers & 1u) || tiers >> VideoQualities.size())
+        if (level <= 0 || !(tiers & 1u) || tiers >> (V3LastTier + 1))
             return false;
         if (profile != StreamProfile::HevcMain && profile != StreamProfile::AvcHigh &&
             profile != StreamProfile::AvcConstrainedBaseline)
             return false;
         if (profile == StreamProfile::HevcMain) {
-            for (int i = GameTier; i <= LastTier; ++i) {
+            for (int i = GameTier; i <= V3LastTier; ++i) {
                 const auto &q = VideoQualities[i];
                 const auto samples = q.limit.width * q.limit.height * q.fps;
                 if ((tiers & (1u << i)) && level < (samples > 267'386'880 ? 153 : 150))
@@ -89,7 +89,7 @@ inline auto adapterPriority(int sender, int receiver, bool hevc)
 
 inline VideoCodec selectNativeCodec(const VideoOffer &encoders, const VideoOffer &decoders)
 {
-    if (!encoders.valid() || !decoders.valid())
+    if (encoders.qualityV4 != decoders.qualityV4 || !encoders.valid() || !decoders.valid())
         return VideoCodec::None;
     if (encoders.hevc >= 0 && decoders.hevc >= 0 &&
         (encoders.avc < 0 || decoders.avc < 0 ||
@@ -98,6 +98,17 @@ inline VideoCodec selectNativeCodec(const VideoOffer &encoders, const VideoOffer
     return selectVideoCodec(encoders.codecs(), decoders.codecs());
 }
 
+inline int commonExtraTiers(VideoCodec codec, const VideoOffer &local, const VideoOffer &remote)
+{
+    if (codec == VideoCodec::H265Main51)
+        return local.hevcTiers & remote.hevcTiers;
+    const int avc = local.avcTiers & remote.avcTiers;
+    if (codec == VideoCodec::H264High51)
+        return avc | (1 << GameTier);
+    return codec == VideoCodec::H264Hardware ? avc & (1 << Saver60Tier) : 0;
+}
+
+// This legacy ceiling search relies on the ordered v3 prefix only.
 // Fixed 8-bit SDR, HEVC Main tier or AVC packetization mode 1. Encoders
 // specify their output level, decoders specify the maximum accepted level.
 inline std::vector<VideoRoute> videoRoutes(std::span<const VideoOption> encoders,
@@ -105,7 +116,7 @@ inline std::vector<VideoRoute> videoRoutes(std::span<const VideoOption> encoders
                                            int ceiling, bool requestGame = false)
 {
     std::vector<VideoRoute> routes;
-    if (ceiling < 0 || ceiling > LastTier)
+    if (ceiling < 0 || ceiling > V3LastTier)
         return routes;
     for (const auto &encoder : encoders) {
         if (!encoder.valid(true))

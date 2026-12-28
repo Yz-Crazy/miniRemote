@@ -15,7 +15,7 @@ public:
         return validTier(tier) && (tier < GameTier || (extraTiers & (1 << tier)));
     }
 
-    // Preserve signed v3 indices, including sparse HEVC offers. Never derive
+    // Preserve signed tier IDs, including sparse hardware offers. Never derive
     // a supported combination from separate resolution and frame-rate maxima.
     static int tierFor(VideoPresetId preset, int fps, int extraTiers)
     {

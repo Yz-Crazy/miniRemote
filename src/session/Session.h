@@ -254,6 +254,7 @@ private:
         NativePlan plan;
         VideoOffer remote;
         bool extendedHevc = false;
+        bool qualityV4 = false;
         std::vector<VideoPath> excluded;
         Transcript media;
     } recovery_;

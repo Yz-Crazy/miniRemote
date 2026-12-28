@@ -61,7 +61,7 @@ private slots:
     {
         const VideoOffer legacy{0, 0};
         const VideoOffer all{0, 0, false, false, ExtendedHevcTiers};
-        const VideoOffer uhd{0, 0, false, false, 1 << LastTier};
+        const VideoOffer uhd{0, 0, false, false, 1 << V3LastTier};
         const VideoOffer game{0, 0, false, false, 1 << GameTier};
         QCOMPARE(nativeOfferFields(legacy).size(), 4);
         QCOMPARE(readNativeOffer(nativeOfferFields(all)).hevcTiers, 0x1f8);
@@ -79,9 +79,40 @@ private slots:
         QVERIFY(!readNativeOffer(QJsonArray{0, -1, false, true, 128}).valid());
         const VideoOption encoders[]{{VideoBackend::Qsv, 0, StreamProfile::HevcMain, 153, 511}};
         const VideoOption decoders[]{{VideoBackend::Dxva, 0, StreamProfile::HevcMain, 153, 257}};
-        QCOMPARE(videoRoutes(encoders, decoders, LastTier).front().tier, LastTier);
-        QCOMPARE(videoRoutes(encoders, decoders, LastTier - 1).front().tier, 0);
-        QVERIFY(videoRoutes(encoders, decoders, LastTier + 1).empty());
+        QCOMPARE(videoRoutes(encoders, decoders, V3LastTier).front().tier, V3LastTier);
+        QCOMPARE(videoRoutes(encoders, decoders, V3LastTier - 1).front().tier, 0);
+        QVERIFY(videoRoutes(encoders, decoders, V3LastTier + 1).empty());
+    }
+
+    void qualityV4BindsMasksAndPreservesV3()
+    {
+        const VideoOffer all{0, 0, true, false, V4ExtraTiers, V4ExtraTiers & ~(1 << GameTier), true};
+        const VideoOffer sparse{0, 0, true, false, 1 << LastTier, 1 << Saver60Tier, true};
+        const auto parsed = readNativeOffer(nativeOfferFields(sparse));
+        QVERIFY(parsed.valid() && parsed.qualityV4);
+        QCOMPARE(commonExtraTiers(VideoCodec::H265Main51, all, parsed), 1 << LastTier);
+        QCOMPARE(commonExtraTiers(VideoCodec::H264High51, all, parsed), (1 << GameTier) | (1 << Saver60Tier));
+        QCOMPARE(commonExtraTiers(VideoCodec::H264Hardware, all, all), 1 << Saver60Tier);
+        QCOMPARE(commonExtraTiers(VideoCodec::H264SoftwareDecode, all, all), 0);
+        auto legacy = all;
+        legacy.setQualityVersion(false, true);
+        QCOMPARE(nativeOfferFields(legacy), QJsonArray({0, 0, true, false, 504}));
+        QCOMPARE(nativeRequestPurpose(legacy, true), QByteArray("request/native-v3/[0,0,true,false,504]/recovery-v1"));
+        QCOMPARE(selectNativeCodec(all, legacy), VideoCodec::None);
+        legacy.setQualityVersion(false, false);
+        QCOMPARE(nativeOfferFields(legacy).size(), 4);
+        auto modified = all;
+        modified.avcTiers ^= 1 << Saver60Tier;
+        QVERIFY(nativeRequestPurpose(all, true) != nativeRequestPurpose(modified, true));
+        const VideoProfile profile{VideoCodec::H265Main51};
+        QVERIFY(nativeApprovalPurpose(profile, all, all, true) != nativeApprovalPurpose(profile, all, modified, true));
+        for (const auto &bad : {QJsonArray{0, 0, true, false, 1 << 20, 0},
+                                QJsonArray{0, 0, true, false, 0, 1 << GameTier},
+                                QJsonArray{-1, 0, false, false, 0, 512},
+                                QJsonArray{0, -1, false, false, 512, 0},
+                                QJsonArray{0, 0, false, false, 0, 1.5},
+                                QJsonArray{0, 0, false, false, -1, 0}})
+            QVERIFY(!readNativeOffer(bad).valid());
     }
 
     void currentAdaptersBeforeOtherHevcDevices()
@@ -383,7 +414,7 @@ private slots:
             const auto &target = VideoQualities[tier];
             int matches = 0;
             for (const auto &preset : VideoPresets)
-                matches += State::tierFor(preset.id, target.fps, ExtendedHevcTiers) == tier;
+                matches += State::tierFor(preset.id, target.fps, V4ExtraTiers) == tier;
             QCOMPARE(matches, 1);
         }
     }

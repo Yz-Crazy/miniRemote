@@ -48,20 +48,24 @@ VideoProfile VideoProfile::parse(const QString &name, VideoCodec codec)
 QJsonArray nativeOfferFields(const VideoOffer &offer)
 {
     QJsonArray fields{offer.avc, offer.hevc, offer.game, offer.software};
-    if (offer.hevcTiers)
+    if (offer.qualityV4 || offer.hevcTiers)
         fields.append(offer.hevcTiers);
+    if (offer.qualityV4)
+        fields.append(offer.avcTiers);
     return fields;
 }
 
 VideoOffer readNativeOffer(const QJsonValue &value)
 {
     const auto fields = value.toArray();
-    if ((fields.size() != 4 && fields.size() != 5) || !fields[2].isBool() || !fields[3].isBool())
+    if ((fields.size() < 4 || fields.size() > 6) || !fields[2].isBool() || !fields[3].isBool())
         return {};
-    const int tiers = fields.size() == 5 ? fields[4].toInt(-1) : 0;
+    const bool v4 = fields.size() == 6;
+    const int tiers = fields.size() >= 5 ? fields[4].toInt(-1) : 0;
     if (fields.size() == 5 && tiers <= 0)
         return {};
-    const VideoOffer offer{fields[0].toInt(-2), fields[1].toInt(-2), fields[2].toBool(), fields[3].toBool(), tiers};
+    const VideoOffer offer{fields[0].toInt(-2), fields[1].toInt(-2), fields[2].toBool(), fields[3].toBool(),
+                           tiers, v4 ? fields[5].toInt(-1) : 0, v4};
     return offer.valid() ? offer : VideoOffer{};
 }
 
@@ -72,12 +76,14 @@ static QByteArray nativeBytes(const VideoOffer &offer)
 
 QByteArray nativeRequestPurpose(const VideoOffer &decoders, bool recovery)
 {
-    return "request/native-v3/" + nativeBytes(decoders) + (recovery ? "/recovery-v1" : "");
+    return (decoders.qualityV4 ? "request/native-v4/" : "request/native-v3/") + nativeBytes(decoders)
+           + (recovery ? "/recovery-v1" : "");
 }
 
 QByteArray nativeApprovalPurpose(const VideoProfile &profile, const VideoOffer &decoders, const VideoOffer &encoders, bool recovery)
 {
-    return "approve/" + profile.name() + "/native-v3/" + nativeBytes(decoders) + '/' + nativeBytes(encoders)
+    return "approve/" + profile.name() + (decoders.qualityV4 ? "/native-v4/" : "/native-v3/")
+           + nativeBytes(decoders) + '/' + nativeBytes(encoders)
            + (recovery ? "/recovery-v1" : "");
 }
 

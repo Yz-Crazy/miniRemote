@@ -13,19 +13,31 @@ enum class VideoCodec {
 Q_DECLARE_FLAGS(VideoCodecs, VideoCodec)
 Q_DECLARE_OPERATORS_FOR_FLAGS(VideoCodecs)
 
-// V3 offers advertise only the first working adapter per fixed profile.
+// Native offers advertise only the first working adapter per fixed profile.
 // No other adapter can improve the rank of that profile for either peer.
 struct VideoOffer {
     int avc = -1;
     int hevc = -1;
     bool game = false;
     bool software = false;
-    int hevcTiers = 0; // Optional signed mask, only for tested tiers above 1080p60.
+    int hevcTiers = 0;
+    int avcTiers = 0; // V4 only. The original 1080p120 bit is still carried by game.
+    bool qualityV4 = false;
+
+    constexpr void setQualityVersion(bool v4, bool extendedHevc)
+    {
+        qualityV4 = v4;
+        if (!v4) {
+            avcTiers = 0;
+            hevcTiers &= extendedHevc ? ExtendedHevcTiers : 0;
+        }
+    }
 
     constexpr bool valid() const
     {
         return avc >= -1 && avc < 16 && hevc >= -1 && hevc < 16 &&
-               (!hevcTiers || (hevc >= 0 && !(hevcTiers & ~ExtendedHevcTiers))) &&
+               (!hevcTiers || (hevc >= 0 && !(hevcTiers & ~(qualityV4 ? V4ExtraTiers : ExtendedHevcTiers)))) &&
+               (!avcTiers || (qualityV4 && avc >= 0 && !(avcTiers & ~(V4ExtraTiers & ~(1 << GameTier))))) &&
                (!game || avc >= 0) && (avc >= 0 || hevc >= 0 || software);
     }
 

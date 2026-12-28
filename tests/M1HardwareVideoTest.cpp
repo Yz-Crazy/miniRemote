@@ -388,6 +388,8 @@ int hevcLoopback()
             qInfo() << "HEVC" << sender.dxgiIndex << "->" << receiver.dxgiIndex;
             for (const auto &quality : VideoQualities) {
                 const auto [w, h] = quality.limit;
+                if (quality.fps == 90 || quality.fps == 144 || (quality.fps == 120 && h > 1440))
+                    continue; // Outside the current Main 5.1 bridge.
                 const int fps = quality.fps == 120 ? 120 : 30;
                 const int level = needsHevc51(w, h, fps) ? 153 : 123;
                 qInfo() << "HEVC tier" << w << h << quality.fps << quality.maxBitrate;
