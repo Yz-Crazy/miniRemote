@@ -2,6 +2,7 @@
 
 #include <array>
 #include <chrono>
+#include <optional>
 
 namespace remote {
 
@@ -12,6 +13,56 @@ struct VideoSize {
     constexpr bool operator==(const VideoSize &) const = default;
 };
 
+// Product targets. A preset defines resolution and nominal bitrate independently
+// of frame rate. A missing nominal rate leaves the network budget unspecified.
+enum class VideoPresetId { DataSaver, HD, QHD, Original };
+enum class VideoImplementation { H265Hardware, H264Hardware, OpenH264 };
+
+inline constexpr std::array VideoImplementations{
+    VideoImplementation::H265Hardware, VideoImplementation::H264Hardware, VideoImplementation::OpenH264,
+};
+
+struct VideoPreset {
+    VideoPresetId id;
+    VideoSize limit;
+    std::optional<int> nominalBitrate; // bits per second
+};
+
+inline constexpr std::array VideoPresets{
+    VideoPreset{VideoPresetId::DataSaver, {1280, 720}, std::nullopt},
+    VideoPreset{VideoPresetId::HD, {1920, 1080}, 8'000'000},
+    VideoPreset{VideoPresetId::QHD, {2560, 1440}, 14'000'000},
+    VideoPreset{VideoPresetId::Original, {3840, 2160}, 30'000'000},
+};
+
+inline constexpr std::array VideoFrameRates{144, 120, 90, 60, 30};
+
+// Codec compatibility alone never grants a tier. Each endpoint still needs
+// to validate the selected profile, level, dimensions and frame rate.
+constexpr bool compatibleVideoImplementations(VideoImplementation encoder, VideoImplementation decoder)
+{
+    const auto avc = [](VideoImplementation value) {
+        return value == VideoImplementation::H264Hardware || value == VideoImplementation::OpenH264;
+    };
+    return (encoder == VideoImplementation::H265Hardware && decoder == VideoImplementation::H265Hardware) ||
+           (avc(encoder) && avc(decoder));
+}
+
+constexpr bool isVideoTarget(VideoPresetId preset, int fps)
+{
+    for (const auto &item : VideoPresets) {
+        if (item.id == preset) {
+            for (const auto rate : VideoFrameRates) {
+                if (rate == fps)
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Concrete transport settings. The v3 tier indices and ceilings below are
+// part of the signed protocol and historical performance reports.
 struct VideoQuality {
     VideoSize limit{};
     int fps = 0;

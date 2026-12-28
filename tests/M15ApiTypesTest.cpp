@@ -12,6 +12,44 @@ static_assert(std::is_same_v<std::underlying_type_t<remote::InputEvent::Type>, s
 static_assert(std::is_standard_layout_v<remote::VideoSize>);
 static_assert(std::is_trivially_copyable_v<remote::VideoQuality>);
 
+constexpr bool videoBaseline()
+{
+    using namespace remote;
+    using Impl = VideoImplementation;
+    constexpr std::array expectedIds{VideoPresetId::DataSaver, VideoPresetId::HD,
+                                     VideoPresetId::QHD, VideoPresetId::Original};
+    constexpr std::array expectedSizes{VideoSize{1280, 720}, VideoSize{1920, 1080},
+                                       VideoSize{2560, 1440}, VideoSize{3840, 2160}};
+    constexpr std::array<std::optional<int>, 4> expectedRates{std::nullopt, 8'000'000, 14'000'000, 30'000'000};
+    if (VideoPresets.size() != expectedIds.size() || VideoFrameRates != std::array{144, 120, 90, 60, 30} ||
+        VideoImplementations != std::array{Impl::H265Hardware, Impl::H264Hardware, Impl::OpenH264})
+        return false;
+
+    for (std::size_t i = 0; i < VideoPresets.size(); ++i) {
+        const auto &preset = VideoPresets[i];
+        if (preset.id != expectedIds[i] || preset.limit != expectedSizes[i] || preset.nominalBitrate != expectedRates[i])
+            return false;
+        for (const int fps : VideoFrameRates)
+            if (!isVideoTarget(preset.id, fps))
+                return false;
+        for (const int fps : {-1, 0, 24, 59, 75, 121, 145, 240})
+            if (isVideoTarget(preset.id, fps))
+                return false;
+    }
+    for (auto encoder : VideoImplementations) {
+        for (auto decoder : VideoImplementations) {
+            const bool mixed = (encoder == Impl::OpenH264 && decoder == Impl::H264Hardware) ||
+                               (decoder == Impl::OpenH264 && encoder == Impl::H264Hardware);
+            if (compatibleVideoImplementations(encoder, decoder) != (encoder == decoder || mixed))
+                return false;
+        }
+    }
+    return !isVideoTarget(static_cast<VideoPresetId>(99), 60) &&
+           !compatibleVideoImplementations(static_cast<Impl>(99), Impl::OpenH264);
+}
+
+static_assert(videoBaseline());
+
 int main()
 {
     const remote::ConnectionRequest request{"123456789", "example"};
