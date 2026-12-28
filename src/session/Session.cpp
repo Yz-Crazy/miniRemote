@@ -806,6 +806,10 @@ void Session::receive(const QString &text)
     }
     const auto message = readMessage(text, video_ || recoveringVideo() ? MaxVideoMessageBytes : MaxMessageBytes);
     const auto type = message.value("type").toString();
+    if (state() == Verifying && videoProbe_ && type != "close") {
+        finish(tr("收到重复或提前的连接验证消息。"), "close");
+        return;
+    }
     if (role_ == Viewer && state() == Verifying && type == "hello") {
         receiveHello(message);
         return;
@@ -1330,6 +1334,50 @@ bool Session::pauseVideo(bool localFailure)
     return state() == Connected;
 }
 
+void Session::probeVideo(std::function<void(NativePlan)> complete)
+{
+    const bool initial = !recoveringVideo();
+    const bool routed = recovery_.phase != Recovery::Disabled;
+    auto *watcher = new QFutureWatcher<NativePlan>(this);
+    videoProbe_ = watcher;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    connect(watcher, &QFutureWatcher<NativePlan>::finished, this,
+            [this, watcher, elapsed, initial, complete = std::move(complete)] {
+        watcher->deleteLater();
+        // A canceled driver call may finish after another socket has connected.
+        if (videoProbe_ != watcher)
+            return;
+        videoProbe_ = nullptr;
+        if (initial && (state() != Verifying || phaseTimer_.remainingTime() <= 0)) {
+            finish(tr("设备连接验证超时。"), "close");
+            return;
+        }
+        const auto plan = watcher->result();
+        if (videoTrace_)
+            traceVideo("video_probe", {{"elapsed_ms", elapsed.elapsed()}, {"cache_hits", plan.cacheHits},
+                                       {"initial", initial}, {"available", plan.offer.valid()}});
+        complete(plan);
+    });
+    QPromise<NativePlan> promise;
+    watcher->setFuture(promise.future());
+    // Only value copies go to the worker. Keys, sockets and session state stay on the Qt thread.
+    QThreadPool::globalInstance()->start([probe = videoFactory_.probe, offer = videoFactory_.nativeOffer,
+                                          initial, routed, sending = role_ == Host, excluded = recovery_.excluded,
+                                          promise = std::move(promise)]() mutable {
+        promise.start();
+        if (!promise.isCanceled()) {
+            NativePlan plan;
+            if (routed)
+                plan = probe(sending, excluded, initial);
+            else
+                plan.offer = offer(sending);
+            promise.addResult(plan);
+        }
+        promise.finish();
+    });
+}
+
 void Session::probeRecovery()
 {
     auto &r = recovery_;
@@ -1344,13 +1392,8 @@ void Session::probeRecovery()
     r.media = transcript_;
     r.media.attempt = fingerprint(transcript_.bytes("video-round/v1/" + QByteArray::number(r.round))).left(IdBytes);
 
-    auto *watcher = new QFutureWatcher<NativePlan>(this);
-    connect(watcher, &QFutureWatcher<NativePlan>::finished, this,
-            [this, watcher, attempt = r.media.attempt] {
-        watcher->deleteLater();
-        if (recovery_.phase != Recovery::Probing || recovery_.media.attempt != attempt)
-            return;
-        recovery_.plan = watcher->result();
+    probeVideo([this](NativePlan plan) {
+        recovery_.plan = plan;
         if (!recovery_.plan.offer.valid() || recovery_.deadline.hasExpired() || heartbeatDeadline_.hasExpired()) {
             failRecovery();
             return;
@@ -1362,15 +1405,6 @@ void Session::probeRecovery()
         } else {
             selectRecovery();
         }
-    });
-    // The worker owns only copies. A disconnect invalidates its result without waiting for a driver.
-    QPromise<NativePlan> promise;
-    watcher->setFuture(promise.future());
-    QThreadPool::globalInstance()->start([probe = videoFactory_.probe, sending = role_ == Host,
-                                          excluded = r.excluded, promise = std::move(promise)]() mutable {
-        promise.start();
-        promise.addResult(probe(sending, excluded));
-        promise.finish();
     });
 }
 
@@ -1810,34 +1844,36 @@ void Session::receiveHello(const QJsonObject &message)
             message.value("native_video_version").toInt() == 3) {
             if (videoFactory_.canRecover() && message.value("video_recovery").toInt() == 1) {
                 recovery_.phase = Recovery::Armed;
-                recovery_.plan = videoFactory_.probe(false, {});
-                nativeDecoders_ = recovery_.plan.offer;
                 request.insert("video_recovery", 1);
-            } else {
-                nativeDecoders_ = videoFactory_.nativeOffer(false);
             }
-            if (!nativeDecoders_.valid()) {
-                finish(tr("主控端没有可用的 H.265 或 H.264 解码器或显示设备。"), "close");
-                return;
-            }
-            requestedDecoders_ = nativeDecoders_.codecs();
-            request.insert("native_decoders_v3", nativeOfferFields(nativeDecoders_));
+            probeVideo([this, request](NativePlan plan) mutable {
+                if (!plan.offer.valid()) {
+                    finish(tr("主控端没有可用的 H.265 或 H.264 解码器或显示设备。"), "close");
+                    return;
+                }
+                recovery_.plan = plan;
+                nativeDecoders_ = plan.offer;
+                requestedDecoders_ = nativeDecoders_.codecs();
+                request.insert("native_decoders_v3", nativeOfferFields(nativeDecoders_));
+                sendRequest(request);
+            });
+            transition(Verifying, tr("正在检测视频解码能力。"));
+            return;
+        }
+        requestedDecoders_ = videoFactory_.capabilities(false);
+        if (!message.value("h264_high51").toBool())
+            requestedDecoders_.setFlag(VideoCodec::H264High51, false);
+        // Keep the v1 masks and signature domains unchanged for legacy peers.
+        h264Fallback_ = viewerVideo_ == ViewerVideo::NativeOnly && videoFactory_.h264Fallback &&
+                        message.value("h264_fallback_version").toInt() == 2;
+        if (h264Fallback_) {
+            requestedDecoders_ &= HardwareCodecs;
+            if (!requestedDecoders_ && videoFactory_.h264Fallback(false))
+                requestedDecoders_ |= VideoCodec::H264Software;
         } else {
-            requestedDecoders_ = videoFactory_.capabilities(false);
-            if (!message.value("h264_high51").toBool())
-                requestedDecoders_.setFlag(VideoCodec::H264High51, false);
-            // Keep the v1 masks and signature domains unchanged for legacy peers.
-            h264Fallback_ = viewerVideo_ == ViewerVideo::NativeOnly && videoFactory_.h264Fallback &&
-                            message.value("h264_fallback_version").toInt() == 2;
-            if (h264Fallback_) {
+            requestedDecoders_.setFlag(VideoCodec::H264Software, false);
+            if (viewerVideo_ != ViewerVideo::Negotiated)
                 requestedDecoders_ &= HardwareCodecs;
-                if (!requestedDecoders_ && videoFactory_.h264Fallback(false))
-                    requestedDecoders_ |= VideoCodec::H264Software;
-            } else {
-                requestedDecoders_.setFlag(VideoCodec::H264Software, false);
-                if (viewerVideo_ != ViewerVideo::Negotiated)
-                    requestedDecoders_ &= HardwareCodecs;
-            }
         }
         if (!requestedDecoders_) {
             const auto reason = viewerVideo_ == ViewerVideo::HardwareH264Only
@@ -1848,9 +1884,13 @@ void Session::receiveHello(const QJsonObject &message)
             finish(reason, "close");
             return;
         }
-        if (!nativeDecoders_.valid())
-            request.insert(h264Fallback_ ? "h264_decoders_v2" : "video_decoders", requestedDecoders_.toInt());
+        request.insert(h264Fallback_ ? "h264_decoders_v2" : "video_decoders", requestedDecoders_.toInt());
     }
+    sendRequest(request);
+}
+
+void Session::sendRequest(QJsonObject request)
+{
     request.insert("viewer_nonce", encode(transcript_.viewerNonce));
     request.insert("viewer_key", encode(transcript_.viewerKey));
     request.insert("proof", encode(transcript_.passwordProof(viewerVerificationKey_)));
@@ -1863,6 +1903,14 @@ void Session::receiveHello(const QJsonObject &message)
     }
     phaseTimer_.start(HandshakeMs);
     transition(Waiting, tr("正在等待被控端完成连接验证。"));
+}
+
+bool Session::validPasswordProof(const QByteArray &proof) const
+{
+    bool valid = false;
+    for (const auto &key : activeVerificationKeys())
+        valid |= sameSecret(proof, transcript_.passwordProof(key));
+    return valid;
 }
 
 void Session::receiveRequest(const QJsonObject &message)
@@ -1878,10 +1926,7 @@ void Session::receiveRequest(const QJsonObject &message)
         : readVideoCodecs(message.value(fallback ? "h264_decoders_v2" : "video_decoders"), fallback);
     const bool recovery = message.contains("video_recovery");
     const auto requestDomain = native ? nativeRequestPurpose(nativeDecoders, recovery) : requestPurpose(decoders, fallback);
-    bool validProof = false;
-    for (const auto &key : activeVerificationKeys())
-        validProof |= sameSecret(proof, transcript_.passwordProof(key));
-    if (!validProof || transcript_.viewerNonce.isEmpty() ||
+    if (!validPasswordProof(proof) || transcript_.viewerNonce.isEmpty() ||
         (siteMode() && fingerprint(transcript_.viewerKey) != sitePeers_.value(socket_->peerAddress().toString()).fingerprint) ||
         (recovery && (!native || !videoFactory_.canRecover() || message.value("video_recovery").toInt() != 1)) ||
         (native && (!videoFactory_.nativeOffer || !nativeDecoders.valid() || fallback || message.contains("video_decoders"))) ||
@@ -1892,6 +1937,27 @@ void Session::receiveRequest(const QJsonObject &message)
         finish(tr("主控身份或验证码验证失败。"), "denied");
         return;
     }
+    if (native) {
+        if (recovery)
+            recovery_.phase = Recovery::Armed;
+        probeVideo([this, proof, nativeDecoders](NativePlan plan) {
+            // A scheduled password refresh can run while the driver is busy.
+            if (!validPasswordProof(proof)) {
+                finish(tr("主控身份或验证码验证失败。"), "denied");
+                return;
+            }
+            recovery_.plan = plan;
+            approveRequest(nativeDecoders.codecs(), false, nativeDecoders);
+        });
+        transition(Verifying, tr("正在检测视频编码能力。"));
+        return;
+    }
+    approveRequest(decoders, fallback);
+}
+
+void Session::approveRequest(VideoCodecs decoders, bool fallback, VideoOffer nativeDecoders)
+{
+    const bool native = nativeDecoders.valid();
     if (verification_.policy == EachSessionEnd) {
         auto settings = verification_;
         settings.refreshAfterSession = true;
@@ -1903,12 +1969,10 @@ void Session::receiveRequest(const QJsonObject &message)
     auto authorization = transcript_.message("approve");
     QByteArray purpose = "approve";
     if (previewEnabled_ && usesVideo()) {
-        if (recovery) {
-            recovery_.phase = Recovery::Armed;
-            recovery_.plan = videoFactory_.probe(true, {});
+        const bool recovery = recovery_.phase == Recovery::Armed;
+        if (recovery)
             authorization.insert("video_recovery", 1);
-        }
-        const auto nativeEncoders = recovery ? recovery_.plan.offer : native ? videoFactory_.nativeOffer(true) : VideoOffer{};
+        const auto nativeEncoders = recovery_.plan.offer;
         auto encoders = native ? nativeEncoders.codecs() : videoFactory_.capabilities(true);
         if (fallback) {
             encoders &= HardwareCodecs;
@@ -2105,6 +2169,10 @@ void Session::finish(const QString &status, const QString &peerMessage, const ch
     requestedDecoders_ = {};
     h264Fallback_ = false;
     nativeDecoders_ = {};
+    if (auto *watcher = std::exchange(videoProbe_, nullptr)) {
+        watcher->cancel();
+        watcher->deleteLater();
+    }
     recoveryTimer_.stop();
     recovery_ = {};
     phaseTimer_.stop();

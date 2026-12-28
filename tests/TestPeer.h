@@ -133,7 +133,7 @@ public:
         return result;
     }
 
-    inline static constexpr Factory factory{capabilities, create};
+    inline static const Factory factory{capabilities, create};
     inline static VideoCodecs encoders = VideoCodec::Vp8Libvpx;
     inline static VideoCodecs decoders = VideoCodec::Vp8Libvpx;
     inline static QImage latest;

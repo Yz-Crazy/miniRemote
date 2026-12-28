@@ -3,6 +3,7 @@
 #include "session/Session.h"
 
 #include <QJsonDocument>
+#include <QSemaphore>
 #include <QTemporaryDir>
 #include <QWebSocket>
 #include <QtTest>
@@ -14,7 +15,7 @@ using remote::test::TestPeer;
 
 namespace {
 
-NativePlan probe(bool sending, std::span<const VideoPath> excluded)
+NativePlan probe(bool sending, std::span<const VideoPath> excluded, bool = false)
 {
     NativePlan plan;
     for (int i = 0; i < 2; ++i) {
@@ -36,7 +37,7 @@ NativePlan probe(bool sending, std::span<const VideoPath> excluded)
     return plan;
 }
 
-NativePlan probeGame(bool sending, std::span<const VideoPath> excluded)
+NativePlan probeGame(bool sending, std::span<const VideoPath> excluded, bool)
 {
     auto plan = probe(sending, excluded);
     plan.offer.hevc = -1;
@@ -73,6 +74,105 @@ private slots:
 #ifdef Q_OS_WIN
         QVERIFY(QSslSocket::setActiveBackend("openssl"));
 #endif
+    }
+
+    void pendingProbe_data()
+    {
+        QTest::addColumn<QString>("scenario");
+        for (const auto name : {"viewer-cancel", "host-cancel", "timeout", "revoke", "expired", "unavailable"})
+            QTest::newRow(name) << QString::fromLatin1(name);
+    }
+
+    void pendingProbe()
+    {
+        QFETCH(QString, scenario);
+        const bool sending = scenario != "viewer-cancel";
+        struct Gate {
+            QSemaphore resume;
+            std::atomic<bool> entered = false, finished = false, mainThread = false;
+        };
+        auto gate = std::make_shared<Gate>();
+        auto slow = factory;
+        slow.probe = [gate, sending, scenario](bool tx, std::span<const VideoPath> excluded, bool initial) {
+            if (tx == sending && initial && !gate->entered.exchange(true)) {
+                gate->mainThread = QThread::isMainThread();
+                gate->resume.tryAcquire(1, 12000);
+                gate->finished = true;
+                if (scenario != "revoke" && scenario != "expired")
+                    return NativePlan{};
+            }
+            return probe(tx, excluded);
+        };
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        const auto codecs = VideoCodec::H265Main41 | VideoCodec::H264Hardware;
+        QScopedValueRollback<VideoCodecs> encoders(TestPeer::encoders, codecs);
+        QScopedValueRollback<VideoCodecs> decoders(TestPeer::decoders, codecs);
+        Session host(Session::Host, data.filePath("host"), nullptr, 3000);
+        if (scenario == "expired")
+            QVERIFY(host.setRefreshPolicy(Session::Hourly));
+        Session viewer(Session::Viewer, data.filePath("viewer"));
+        host.setVideoFactory(slow);
+        viewer.setVideoFactory(slow, Session::ViewerVideo::NativeOnly);
+        int captured = 0;
+        PreviewSource source(host, [&] {
+            ++captured;
+            QImage frame(320, 180, QImage::Format_RGB32);
+            frame.fill(Qt::red);
+            return frame;
+        });
+        QVERIFY(host.setInputReceiver([](const InputEvent &) {}));
+        host.grantControl(true);
+        QVERIFY(host.startListening(0));
+        const auto code = host.temporaryPassword();
+        viewer.connectTo(host.deviceId(), code);
+        QTRY_VERIFY(gate->entered.load());
+        QVERIFY(!gate->mainThread && !gate->finished);
+        QCOMPARE(captured, 0);
+        QCOMPARE(host.state(), Session::Verifying);
+        QVERIFY(!viewer.sendInput({InputEvent::KeyDown, 65}));
+        if (scenario == "expired") {
+            QTRY_VERIFY(!host.temporaryPassword().isEmpty() && host.temporaryPassword() != code);
+            gate->resume.release();
+            QTRY_COMPARE(host.state(), Session::Idle);
+            QTRY_COMPARE(viewer.state(), Session::Idle);
+            QVERIFY(host.status().contains("验证码验证失败"));
+            QCOMPARE(captured, 0);
+            return;
+        }
+        if (scenario == "timeout" || scenario == "unavailable") {
+            if (scenario == "unavailable")
+                gate->resume.release();
+            QTRY_COMPARE_WITH_TIMEOUT(host.state(), Session::Idle, 9500);
+            QTRY_COMPARE(viewer.state(), Session::Idle);
+            if (scenario == "timeout") {
+                QVERIFY(host.status().contains("超时") || viewer.status().contains("超时"));
+                QVERIFY(!gate->finished);
+                gate->resume.release();
+            }
+            QTRY_VERIFY(gate->finished.load());
+            QCOMPARE(captured, 0);
+            return;
+        }
+        if (scenario == "revoke") {
+            host.setControlAllowed(false);
+            gate->resume.release();
+            QTRY_VERIFY(viewer.hasPreviewFrame());
+            QVERIFY(!viewer.controlAllowed() && !host.controlAllowed());
+        } else {
+            (sending ? host : viewer).disconnectPeer();
+            QTRY_COMPARE(host.state(), Session::Idle);
+            QTRY_COMPARE(viewer.state(), Session::Idle);
+            QCOMPARE(captured, 0);
+            viewer.connectTo(host.deviceId(), host.temporaryPassword());
+            gate->resume.release();
+            QTRY_VERIFY(gate->finished.load());
+            QTRY_VERIFY(viewer.hasPreviewFrame());
+            QVERIFY(viewer.controlAllowed());
+        }
+        QCOMPARE(viewer.state(), Session::Connected);
+        viewer.disconnectPeer();
+        QTRY_COMPARE(host.state(), Session::Idle);
     }
 
     void recover_data()

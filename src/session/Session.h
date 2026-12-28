@@ -24,6 +24,7 @@
 #include <atomic>
 #include <functional>
 
+class QFutureWatcherBase;
 class QThread;
 class QWebSocket;
 class QWebSocketServer;
@@ -162,6 +163,7 @@ private:
     bool pauseVideo(bool localFailure);
     bool receiveRecovery(QJsonObject message);
     bool sendRecovery(const QString &type, QJsonObject fields = {});
+    void probeVideo(std::function<void(NativePlan)> complete);
     void probeRecovery();
     void selectRecovery();
     void completeRecovery();
@@ -180,7 +182,10 @@ private:
     bool receiveQuality(const QJsonObject &message);
     void clearPreviewFrame();
     void receiveHello(const QJsonObject &message);
+    void sendRequest(QJsonObject request);
     void receiveRequest(const QJsonObject &message);
+    bool validPasswordProof(const QByteArray &proof) const;
+    void approveRequest(VideoCodecs decoders, bool fallback, VideoOffer nativeDecoders = {});
     void receiveAuthorization(const QJsonObject &message);
     bool sendSigned(QJsonObject message, const QByteArray &purpose);
     bool send(const QJsonObject &message);
@@ -228,6 +233,7 @@ private:
     qint64 jpegDecodeNs_ = 0;
     qint64 pongMs_ = -1;
     VideoPeer::Factory videoFactory_;
+    QFutureWatcherBase *videoProbe_ = nullptr;
     ViewerVideo viewerVideo_ = ViewerVideo::Negotiated;
     VideoCodecs requestedDecoders_;
     bool h264Fallback_ = false;

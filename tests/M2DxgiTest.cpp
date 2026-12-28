@@ -20,6 +20,7 @@
 #include <QSslSocket>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <array>
 #include <d3d11.h>
 
 using namespace remote;
@@ -210,25 +211,27 @@ private slots:
             };
         }
         // A second hardware probe can give a different result under transient load.
-        // Record the actual initial offers on the Qt thread, before any recovery worker runs.
-        static thread_local VideoOffer encoders, decoders;
-        static thread_local bool blockHevc;
-        encoders = decoders = {};
-        blockHevc = disableHevc;
+        // Read the same offers after the worker results reach the session.
+        auto offers = std::make_shared<std::array<VideoOffer, 2>>();
+        auto hits = std::make_shared<std::array<int, 2>>();
         if (factory.nativeOffer) {
-            factory.nativeOffer = [](bool sending) {
+            factory.nativeOffer = [offers, disableHevc](bool sending) {
                 auto offer = nativeVideoFactory.nativeOffer(sending);
-                if (sending && blockHevc)
+                if (sending && disableHevc)
                     offer.hevc = -1;
-                return (sending ? encoders : decoders) = offer;
+                (*offers)[sending] = offer;
+                return offer;
             };
         }
         if (factory.canRecover()) {
-            factory.probe = [](bool sending, std::span<const VideoPath> excluded) {
-                auto plan = nativeVideoFactory.probe(sending, excluded);
-                if (sending && blockHevc)
+            factory.probe = [offers, hits, disableHevc](bool sending, std::span<const VideoPath> excluded, bool initial) {
+                auto plan = nativeVideoFactory.probe(sending, excluded, initial);
+                if (sending && disableHevc)
                     plan.offer.hevc = -1;
-                (sending ? encoders : decoders) = plan.offer;
+                if (initial) {
+                    (*offers)[sending] = plan.offer;
+                    (*hits)[sending] = plan.cacheHits;
+                }
                 return plan;
             };
             factory.createRouted = [](bool sending, const QHostAddress &local, const QHostAddress &peer, bool audio,
@@ -274,8 +277,24 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(preview->dxgiActive() || viewer.state() == Session::Idle, 10000);
         QVERIFY2(preview->dxgiActive(), qPrintable(viewer.status() + " / " + host.status()));
         QVERIFY(viewer.details().hardwareVideo && preview->gpuTexture());
+        if (factory.canRecover() && !disableHevc) {
+            const auto &[rx, tx] = *offers;
+            const auto cold = selectNativeCodec(tx, rx);
+            QCOMPARE(viewer.details().videoCodec, std::string(cold == VideoCodec::H265Main41 ? "H.265" : "H.264"));
+            viewer.disconnectPeer();
+            QTRY_COMPARE(host.state(), Session::Idle);
+            QVERIFY(!preview->dxgiActive() && !viewer.hasPreviewFrame());
+            hits->fill(0);
+            preview->beginAttempt();
+            viewer.connectTo(host.deviceId(), host.temporaryPassword());
+            QTRY_VERIFY_WITH_TIMEOUT(preview->dxgiActive() || viewer.state() == Session::Idle, 10000);
+            QVERIFY2(preview->dxgiActive(), qPrintable(viewer.status() + " / " + host.status()));
+            QVERIFY(viewer.details().hardwareVideo && preview->gpuTexture());
+            QVERIFY((*hits)[0] > 0 && (*hits)[1] > 0);
+        }
         if (baseOnly)
             QVERIFY(!viewer.details().gameSupported);
+        const auto &[decoders, encoders] = *offers;
         const auto expectedCodec = factory.nativeOffer ? selectNativeCodec(encoders, decoders) : VideoCodec::H264Hardware;
         QVERIFY(expectedCodec != VideoCodec::None);
         const bool hevc = expectedCodec == VideoCodec::H265Main41;
@@ -418,7 +437,7 @@ private slots:
         auto software = nativeVideoFactory;
         // Remove only hardware availability. Exercise the production runtime
         // probe, signed negotiation, RTC factories and presentation unchanged.
-        software.probe = [](bool sending, std::span<const VideoPath>) {
+        software.probe = [](bool sending, std::span<const VideoPath>, bool) {
             NativePlan plan;
             plan.offer.software = supportsSoftwareH264(sending);
             return plan;

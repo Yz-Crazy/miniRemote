@@ -299,6 +299,14 @@ Select-String -Path .\capture-cpu.log,.\capture-auto.log -Pattern "capture_path=
 2. 每轮打开「会话信息」，在未被面板遮挡的画面上继续操作。保持画面动态，例如在被控端本地持续滚动，等至少 3 秒，记录编解码器、画面传递、实际分辨率、ICE RTT、帧延时、接收和呈现帧率、丢包率、编码码率。截图前遮挡地址。复测最卡的组合时只改变声音开关。
 3. 在拖动期间撤销授权，核对按键释放和画面持续更新。断开并重连，检查没有旧画面和输入重放。按 A2 测量物理输入反馈和唯一帧呈现，单独保存原始拍屏和测量记录。
 
+## Windows 原生首连与复连
+
+在支持 v3 和运行中恢复的 Release 构建中，设置 `$env:MINIREMOTE_VIDEO_TRACE='1'`，从构建目录运行 `.\m2-dxgi-tests.exe nativeSessionWindow:default`。该用例从新进程启动，第一次出画后断开，再用当前有效验证码立即连接。两次均应通过硬件视频和原生 DXGI 出画断言。日志按 `run_id` 分组，再按 `session_id`、`attempt_id` 区分每次连接。
+
+- 对比两端 `video_probe` 的 `elapsed_ms` 和 `cache_hits`。前者包括后台排队及回到会话线程的时间，后者是本次复用的硬件候选数。首次应为零，设备稳定时立即复连双方均应命中。若触发运行中恢复，`initial=false` 的探测应为零命中。
+- 记录主控 `video_first_present` 的 `click_to_first_present_ms` 和 `authorization_to_first_present_ms`，分别比较点击至首帧、授权至首帧。单机合成图回环数据只用于定位，A9 仍按双机原口径验收。
+- 运行 `.\video-recovery-tests.exe pendingProbe`，核对两端分别取消后重连、超时、撤销、验证码过期和能力不可用。探测未完成时不得开始采集，旧连接的结果不得批准新连接。
+
 ## Windows 运行中编解码恢复
 
 1. 在原生 v3 构建上用 `dumpbin /exports miniremote_m0_rtc.dll` 核对 `remoteVideoCreateHevcV1`、`remoteVideoCreateRoutedV1` 和 `remoteVideoCodecFailed`。运行 `ctest --test-dir out/build/codec-001 -R '^(video-recovery|m1-video|m2-dxgi-preview)$' --output-on-failure`，按本地构建目录调整路径。

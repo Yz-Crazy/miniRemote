@@ -32,6 +32,7 @@ struct NativePlan {
     VideoOffer offer;
     VideoPath avc;
     VideoPath hevc;
+    int cacheHits = 0;
 
     VideoPath path(VideoCodec codec, bool sending) const
     {
@@ -53,8 +54,9 @@ public:
         // Optional direction-specific probe for the signed 720p30 fallback.
         bool (*h264Fallback)(bool sending) = nullptr;
         // Available only with the optional HEVC factory. Older DLLs keep v1/v2.
-        VideoOffer (*nativeOffer)(bool sending) = nullptr;
-        NativePlan (*probe)(bool sending, std::span<const VideoPath> excluded) = nullptr;
+        // Probes run on a worker and may outlive the originating connection.
+        std::function<VideoOffer(bool sending)> nativeOffer;
+        std::function<NativePlan(bool sending, std::span<const VideoPath> excluded, bool allowCache)> probe;
         std::unique_ptr<VideoPeer> (*createRouted)(bool sending, const QHostAddress &local, const QHostAddress &remote,
                                                    bool audio, bool input, VideoCodec codec, VideoPath path,
                                                    bool &deviceMissing) = nullptr;

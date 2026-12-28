@@ -4,7 +4,9 @@
 #include "media/HardwareVideo.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
+#include <mutex>
 #include <utility>
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
 #include "windows/media/WindowsH264.h"
@@ -21,6 +23,28 @@ const auto routedFactory = reinterpret_cast<decltype(&remoteVideoCreateRoutedV1)
     GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCreateRoutedV1"));
 const auto codecFailed = reinterpret_cast<decltype(&remoteVideoCodecFailed)>(
     GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCodecFailed"));
+
+// Keep only successful device paths, never driver sessions, desktop frames or
+// failed probes. A fresh enumeration still decides the order on each connection.
+struct ProbeCache {
+    std::mutex mutex;
+    std::uint64_t generation = 0;
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    HMONITOR primary = nullptr;
+    std::chrono::steady_clock::time_point expires;
+    NativePlan plan;
+};
+
+ProbeCache probeCaches[2];
+
+void invalidateProbes()
+{
+    for (auto &cache : probeCaches) {
+        const std::lock_guard lock(cache.mutex);
+        ++cache.generation;
+        cache.factory.Reset();
+    }
+}
 
 struct AdapterRoute {
     VideoAdapter adapter;
@@ -56,8 +80,10 @@ public:
         if (description)
             localDescription = QByteArray(description);
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
-        if (result < 0 && codecFailed && codecFailed(peer_))
+        if (result < 0 && codecFailed && codecFailed(peer_)) {
+            invalidateProbes();
             return State::CodecFailed;
+        }
 #endif
         if (result < 0)
             return State::Failed;
@@ -181,14 +207,37 @@ auto hevcFactory() -> decltype(&remoteVideoCreateHevcV1)
 }
 
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
-NativePlan probeNative(bool sending, std::span<const VideoPath> excluded)
+NativePlan probeNative(bool sending, std::span<const VideoPath> excluded, bool allowCache)
 {
-    NativePlan plan;
+    NativePlan plan, cached;
+    auto &cache = probeCaches[sending];
+    const auto primary = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    std::uint64_t generation = 0;
+    if (allowCache && excluded.empty()) {
+        const std::lock_guard lock(cache.mutex);
+        generation = ++cache.generation;
+        if (cache.primary == primary && std::chrono::steady_clock::now() < cache.expires &&
+            cache.factory && cache.factory->IsCurrent())
+            cached = cache.plan;
+    } else if (!excluded.empty()) {
+        invalidateProbes();
+    }
+    const auto hit = [&](VideoPath path) {
+        const bool known = path.high51 ? cached.offer.game : path.hevc ? cached.offer.hevc >= 0 : cached.offer.avc >= 0;
+        if (!known)
+            return false;
+        auto previous = path.hevc ? cached.hevc : cached.avc;
+        previous.high51 = path.high51;
+        if (previous != path)
+            return false;
+        ++plan.cacheHits;
+        return true;
+    };
     auto &offer = plan.offer;
     const auto skip = [excluded](VideoPath path) {
         return std::find(excluded.begin(), excluded.end(), path) != excluded.end();
     };
-    const auto devices = videoAdapters();
+    const auto devices = videoAdapters(primary);
     const auto &q = VideoQualities[2];
     for (int i = 0; i < 16 && i < int(devices.size()); ++i) {
         const std::span single(&devices[i], 1);
@@ -200,6 +249,8 @@ NativePlan probeNative(bool sending, std::span<const VideoPath> excluded)
                     path.kind = mode == DecoderMode::Vendor ? VideoPath::Vendor : VideoPath::Dxva;
                     if (skip(path))
                         continue;
+                    if (hit(path))
+                        return true;
                     if (auto *decoder = openWindowsDecoder(single, hevc, mode)) {
                         windowsH264Receiver(hevc).closeDecoder(decoder);
                         return true;
@@ -209,6 +260,8 @@ NativePlan probeNative(bool sending, std::span<const VideoPath> excluded)
             }
             if (skip(path))
                 return false;
+            if (hit(path))
+                return true;
             auto *encoder = openWindowsEncoder(single, q.limit.width, q.limit.height, q.fps, q.maxBitrate, hevc);
             if (!encoder)
                 return false;
@@ -235,7 +288,7 @@ NativePlan probeNative(bool sending, std::span<const VideoPath> excluded)
             if (plan.avc.kind == VideoPath::Vendor && devices[i].desc.VendorId == 0x10de && high51Factory() &&
                 !skip(plan.path(VideoCodec::H264High51, sending))) {
                 // The selected NVDEC is already open-tested. Check 120 fps on this exact NVENC.
-                if (!sending) {
+                if (!sending || hit(plan.path(VideoCodec::H264High51, sending))) {
                     offer.game = true;
                 } else {
                     const auto &game = VideoQualities[GameTier];
@@ -254,12 +307,26 @@ NativePlan probeNative(bool sending, std::span<const VideoPath> excluded)
     if (offer.avc < 0 && !skip({0, VideoPath::Software}))
         offer.software = supportsSoftwareH264(sending);
 #endif
+    // Never extend a cached success by replaying it. A fault invalidates
+    // even a probe that began before the failure and finished afterwards.
+    if (generation && !plan.cacheHits && (offer.hevc >= 0 || offer.avc >= 0)) {
+        Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+        if (SUCCEEDED(devices.front().adapter->GetParent(IID_PPV_ARGS(&factory))) && factory->IsCurrent()) {
+            const std::lock_guard lock(cache.mutex);
+            if (generation == cache.generation) {
+                cache.factory = std::move(factory);
+                cache.primary = primary;
+                cache.expires = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                cache.plan = plan;
+            }
+        }
+    }
     return plan;
 }
 
 VideoOffer nativeOffer(bool sending)
 {
-    return probeNative(sending, {}).offer;
+    return probeNative(sending, {}, false).offer;
 }
 #endif
 
@@ -382,6 +449,7 @@ std::unique_ptr<VideoPeer> createRouted(bool sending, const QHostAddress &local,
             return std::make_unique<NativeVideoPeer>(peer, std::move(context));
         return {};
     }
+    invalidateProbes();
     deviceMissing = true;
     return {};
 }
