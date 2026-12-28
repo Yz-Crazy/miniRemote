@@ -57,6 +57,33 @@ private slots:
         QVERIFY(nativeApprovalPurpose(profile, both, other) != nativeApprovalPurpose(profile, both, both));
     }
 
+    void hevcQualityRequiresCommonSignedHardwareTiers()
+    {
+        const VideoOffer legacy{0, 0};
+        const VideoOffer all{0, 0, false, false, ExtendedHevcTiers};
+        const VideoOffer uhd{0, 0, false, false, 1 << LastTier};
+        const VideoOffer game{0, 0, false, false, 1 << GameTier};
+        QCOMPARE(nativeOfferFields(legacy).size(), 4);
+        QCOMPARE(readNativeOffer(nativeOfferFields(all)).hevcTiers, 0x1f8);
+        QCOMPARE(selectNativeCodec(all, legacy), VideoCodec::H265Main41);
+        QCOMPARE(selectNativeCodec(legacy, all), VideoCodec::H265Main41);
+        QCOMPARE(selectNativeCodec(uhd, game), VideoCodec::H265Main41);
+        QCOMPARE(selectNativeCodec(all, uhd), VideoCodec::H265Main51);
+        QCOMPARE(selectNativeCodec(game, all), VideoCodec::H265Main51);
+        const VideoProfile profile{VideoCodec::H265Main51};
+        QCOMPARE(profile.name(), QByteArray("rtc-h265-main51-v3"));
+        QVERIFY(nativeRequestPurpose(all, true) != nativeRequestPurpose(uhd, true));
+        QVERIFY(nativeApprovalPurpose(profile, all, uhd, true) != nativeApprovalPurpose(profile, all, all, true));
+        for (int bad : {-1, 0, 1, 7, 512})
+            QVERIFY(!readNativeOffer(QJsonArray{0, 0, false, false, bad}).valid());
+        QVERIFY(!readNativeOffer(QJsonArray{0, -1, false, true, 128}).valid());
+        const VideoOption encoders[]{{VideoBackend::Qsv, 0, StreamProfile::HevcMain, 153, 511}};
+        const VideoOption decoders[]{{VideoBackend::Dxva, 0, StreamProfile::HevcMain, 153, 257}};
+        QCOMPARE(videoRoutes(encoders, decoders, LastTier).front().tier, LastTier);
+        QCOMPARE(videoRoutes(encoders, decoders, LastTier - 1).front().tier, 0);
+        QVERIFY(videoRoutes(encoders, decoders, LastTier + 1).empty());
+    }
+
     void currentAdaptersBeforeOtherHevcDevices()
     {
         using B = VideoBackend;

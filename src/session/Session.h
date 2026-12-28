@@ -103,7 +103,7 @@ public:
     bool vp8Video() const { return videoReady_ && videoProfile_.codec == VideoCodec::Vp8Libvpx; }
     bool hardwareEncoding() const
     {
-        return role_ == Host && (isHardwareH264(videoProfile_.codec) || videoProfile_.codec == VideoCodec::H265Main41 ||
+        return role_ == Host && (isHardwareH264(videoProfile_.codec) || isHevc(videoProfile_.codec) ||
                                  videoProfile_.codec == VideoCodec::H264SoftwareDecode);
     }
     void submitVideo(const CaptureFrame &image, const CaptureTiming &timing);
@@ -244,6 +244,7 @@ private:
     ViewerVideo viewerVideo_ = ViewerVideo::Negotiated;
     VideoCodecs requestedDecoders_;
     bool h264Fallback_ = false;
+    int extraQualityTiers() const;
     VideoOffer nativeDecoders_;
     struct Recovery {
         enum Phase { Disabled, Armed, Pausing, Probing, AwaitSelection, Restarting, AwaitResume, Complete };
@@ -252,6 +253,7 @@ private:
         QDeadlineTimer deadline;
         NativePlan plan;
         VideoOffer remote;
+        bool extendedHevc = false;
         std::vector<VideoPath> excluded;
         Transcript media;
     } recovery_;

@@ -14,6 +14,7 @@ QByteArray VideoProfile::name() const
     if (codec == VideoCodec::None || (keyboard && !input))
         return {};
     QByteArray result = codec == VideoCodec::Vp8Libvpx ? "rtc-vp8"
+                      : codec == VideoCodec::H265Main51 ? "rtc-h265-main51"
                       : codec == VideoCodec::H265Main41 ? "rtc-h265-main41" : "rtc-h264";
     if (codec == VideoCodec::H264High51)
         result += "-high51";
@@ -25,7 +26,7 @@ QByteArray VideoProfile::name() const
         result += "-opus";
     if (input)
         result += keyboard ? "-keyboard-mouse" : "-input";
-    if (codec == VideoCodec::H265Main41)
+    if (isHevc(codec))
         return result + "-v3";
     return result + (softwareH264(codec) ? "-v2" : "-v1");
 }
@@ -46,15 +47,21 @@ VideoProfile VideoProfile::parse(const QString &name, VideoCodec codec)
 
 QJsonArray nativeOfferFields(const VideoOffer &offer)
 {
-    return {offer.avc, offer.hevc, offer.game, offer.software};
+    QJsonArray fields{offer.avc, offer.hevc, offer.game, offer.software};
+    if (offer.hevcTiers)
+        fields.append(offer.hevcTiers);
+    return fields;
 }
 
 VideoOffer readNativeOffer(const QJsonValue &value)
 {
     const auto fields = value.toArray();
-    if (fields.size() != 4 || !fields[2].isBool() || !fields[3].isBool())
+    if ((fields.size() != 4 && fields.size() != 5) || !fields[2].isBool() || !fields[3].isBool())
         return {};
-    const VideoOffer offer{fields[0].toInt(-2), fields[1].toInt(-2), fields[2].toBool(), fields[3].toBool()};
+    const int tiers = fields.size() == 5 ? fields[4].toInt(-1) : 0;
+    if (fields.size() == 5 && tiers <= 0)
+        return {};
+    const VideoOffer offer{fields[0].toInt(-2), fields[1].toInt(-2), fields[2].toBool(), fields[3].toBool(), tiers};
     return offer.valid() ? offer : VideoOffer{};
 }
 

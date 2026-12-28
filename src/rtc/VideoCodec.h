@@ -1,5 +1,6 @@
 #pragma once
 
+#include "api/VideoQuality.h"
 #include <QFlags>
 
 namespace remote {
@@ -7,7 +8,7 @@ namespace remote {
 enum class VideoCodec {
     None = 0, Vp8Libvpx = 1, H264Hardware = 2, H264High51 = 4, H264Software = 8,
     // Mixed directions are selection results, never capability bits.
-    H264SoftwareEncode = 16, H264SoftwareDecode = 32, H265Main41 = 64
+    H264SoftwareEncode = 16, H264SoftwareDecode = 32, H265Main41 = 64, H265Main51 = 128
 };
 Q_DECLARE_FLAGS(VideoCodecs, VideoCodec)
 Q_DECLARE_OPERATORS_FOR_FLAGS(VideoCodecs)
@@ -19,10 +20,12 @@ struct VideoOffer {
     int hevc = -1;
     bool game = false;
     bool software = false;
+    int hevcTiers = 0; // Optional signed mask, only for tested tiers above 1080p60.
 
     constexpr bool valid() const
     {
         return avc >= -1 && avc < 16 && hevc >= -1 && hevc < 16 &&
+               (!hevcTiers || (hevc >= 0 && !(hevcTiers & ~ExtendedHevcTiers))) &&
                (!game || avc >= 0) && (avc >= 0 || hevc >= 0 || software);
     }
 
@@ -35,6 +38,8 @@ struct VideoOffer {
             result |= VideoCodec::H264High51;
         if (hevc >= 0)
             result |= VideoCodec::H265Main41;
+        if (hevcTiers)
+            result |= VideoCodec::H265Main51;
         if (software)
             result |= VideoCodec::H264Software;
         return result;
@@ -42,6 +47,11 @@ struct VideoOffer {
 };
 
 constexpr auto HardwareCodecs = VideoCodec::H264Hardware | VideoCodec::H264High51;
+
+constexpr bool isHevc(VideoCodec codec)
+{
+    return codec == VideoCodec::H265Main41 || codec == VideoCodec::H265Main51;
+}
 
 constexpr bool isHardwareH264(VideoCodec codec)
 {

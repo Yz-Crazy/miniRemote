@@ -25,7 +25,7 @@ $options += @("-DMINIREMOTE_M0_RTC_DIR=$PWD/out/rtc", "-DMINIREMOTE_NV_HEADERS=$
 
 ### Windows 原生会话窗口回归
 
-在 Windows `full` 构建目录下运行 `ctest -R '^m2-dxgi-preview(-scale-150)?$' -V --no-tests=error`。准备待测硬件编解码器，保持桌面已解锁、测试窗口可见且无遮挡。核对两轮的 `nativeSessionWindow` 和 `dxgiPreview` 都实际执行并通过。缺硬件导致跳过时对应硬件检查记为 `NOT_RUN`。
+在 Windows `full` 构建目录下运行 `ctest -R '^m2-dxgi-preview(-session)?(-scale-150)?$' -V --no-tests=error`。准备待测硬件编解码器，保持桌面已解锁、测试窗口可见且无遮挡。核对两轮的 `nativeSessionWindow` 和 `dxgiPreview` 都实际执行并通过。缺硬件导致跳过时对应硬件检查记为 `NOT_RUN`。
 
 本机回环用红色合成帧检查普通窗口和最大化窗口进出全屏、鼠标位置，以及打开会话信息、切换画质、关闭面板后两处采样点的颜色。静止帧用例单独检查裁剪恢复，不依赖下一帧到达。150% 用例通过 Qt 缩放因子运行。跨屏 DPI 变化、双机延迟与物理显示帧率需要另测。
 
@@ -53,7 +53,7 @@ cmake -S . -B $b "-DMINIREMOTE_OPENH264_HEADERS=$PWD/out/openh264-2.6.0/codec/ap
 cmake --build $b --parallel 4
 Copy-Item out/downloads/openh264-2.6.0-win64.dll $b
 Copy-Item out/ffmpeg-sdk/bin/avcodec-62.dll,out/ffmpeg-sdk/bin/avutil-60.dll,out/ffmpeg-sdk/bin/swscale-9.dll $b
-ctest --test-dir $b -R '^(m1-core|m1-software-h264|m2-dxgi-preview(-scale-150)?)$' -V --no-tests=error
+ctest --test-dir $b -R '^(m1-core|m1-software-h264|m2-dxgi-preview(-session)?(-scale-150)?)$' -V --no-tests=error
 ```
 
 - 仅软件编码需要 OpenH264，软件解码需要三个 FFmpeg DLL。使用应用目录和 System32 搜索，核对加载版本。安装测试时把所需文件放在暂存目录的 `bin`。默认安装脚本和 CI 不打包这些运行库。发布前需单独核对 Cisco 二进制许可、专利条件、FFmpeg 构建配置、许可文本和对应源码的提供方式。
@@ -322,7 +322,7 @@ Select-String -Path .\capture-cpu.log,.\capture-auto.log -Pattern "capture_path=
 
 ## Windows 运行中编解码恢复
 
-1. 在原生 v3 构建上用 `dumpbin /exports miniremote_m0_rtc.dll` 核对 `remoteVideoCreateHevcV1`、`remoteVideoCreateRoutedV1` 和 `remoteVideoCodecFailed`。运行 `ctest --test-dir out/build/codec-001 -R '^(video-recovery|m1-video|m2-dxgi-preview)$' --output-on-failure`，按本地构建目录调整路径。
+1. 在原生 v3 构建上用 `dumpbin /exports miniremote_m0_rtc.dll` 核对 `remoteVideoCreateHevcV1`、`remoteVideoCreateRoutedV1` 和 `remoteVideoCodecFailed`。运行 `ctest --test-dir out/build/codec-001 -R '^(video-recovery|m1-video|m2-dxgi-preview(-session)?)$' --output-on-failure`，按本地构建目录调整路径。
 2. `video-recovery` 通过测试替身覆盖编码、解码、同卡 DXVA、换卡、High 5.1 回到 High 4.2、OpenH264、FFmpeg、音频线程重启、同时失败、选定设备消失、普通 RTC 错误、恢复超时、候选耗尽、撤销、断开、旧端及无效签名。检查旧轮次按键包被拒、首帧确认前不能控制、成功后再次失效会断开。
 3. 设置 `$env:MINIREMOTE_VIDEO_TRACE='1'`，运行 `.\m2-dxgi-tests.exe nativeSessionWindow:default`。默认选择 H.265 且双方首选卡均支持 H.264 时，窗口出画后会注入一次编码器致命错误。按 `session_id` 和 `attempt_id` 对齐两端 `video_pause`、下一轮 `video_start` 和 `video_recovered`，检查 `media_round` 递增、画质归零、两端 `elapsed_ms` 不超过 10000。没有恢复事件时只记录窗口测试结果。换用缺少新增导出的旧 DLL 验证正常出画。
 4. 双机使用正常 Qt 入口，在授权的故障测试环境复查真实编解码失效、按键和按钮释放、音频重启、撤销、应用退出和手动重新勾选控制。普通网络故障不应触发编解码重选。合成画面、回环和注入错误均不能替代真机设备故障及 A2、A3、A7、A8、A9 验收。
@@ -331,8 +331,10 @@ Select-String -Path .\capture-cpu.log,.\capture-auto.log -Pattern "capture_path=
 
 新版 Windows full 两端均支持原生协商 v3 时，检查 DLL 导出 `remoteVideoCreateHevcV1`。设置 `MINIREMOTE_VIDEO_TRACE=1` 核对两端 `video_start.hardware_h265` 和主控 `video_first_present.gpu_texture`。
 
-- 运行 `bin/m1-h264-tests.exe --hevc`，记录各适配器的 DXVA HEVC 样本结果及通过的收发组合。检查 720p、1080p 的 NV12 与 RGBA 红色画面、丢帧后 IDR 恢复、调速和 NVIDIA 纹理输入。无可用组合返回 77。
-- `m1-video` 中的 `nativeHevcBridgeLoopback` 使用固定 IDR 和 4096 字节填充数据验证 RTP 分片重组及 SDP 校验。`m2-dxgi-preview` 中检查默认窗口、禁用 HEVC 编码后回到 H.264 及软件回退。使用旧 DLL 复测默认和 High 4.2 窗口。合成图回环与双机性能分开验收。
+- 运行 `bin/m1-h264-tests.exe --hevc`，记录各适配器的 DXVA HEVC 样本结果及通过的收发组合。检查各可用档位（含 1440p 和 4K）的 NV12 与 RGBA 红色画面、丢帧后 IDR 恢复、调速和 NVIDIA 纹理输入。无可用组合返回 77。单档提示 unavailable 时该档记为 `NOT_RUN`。
+- 在两端检查 `remoteVideoCreateHevc51V1` 导出，运行 `m1-video-tests.exe nativeHevc51BridgeLoopback` 核对 SDP、码率边界、错误参数及 4K120 拒绝。用 `m2-dxgi-tests.exe nativeSessionWindow:default` 核对 `video_start.hevc_tiers`、菜单与双方交集，并检查切档后实际收到的纹理尺寸。缺少扩展导出时应保留旧版协商。
+- 用两台 Windows 真机以相同步骤互换角色，合成测试图与真实桌面分开。逐档记录 1080p120、1440p30/60/120、4K30/60 的目标与实际像素、采集和呈现帧率、帧间隔及网络码率。双端确认 H.265 硬件路径，使用足够分辨率与刷新率的显示器。合成回环不计作持续性能通过。
+- `m1-video` 中的 `nativeHevcBridgeLoopback` 使用固定 IDR 和 4096 字节填充数据验证 RTP 分片重组及 SDP 校验。`m2-dxgi-preview-session` 检查默认窗口和禁用 HEVC 编码后回到 H.264，`m2-dxgi-preview` 检查软件回退与性能报告。使用旧 DLL 复测默认和 High 4.2 窗口。合成图回环与双机性能分开验收。
 
 兼容协商 v1 复用 WSS 握手。RTC 被控端在 `hello` 提示 `codec_version=1`。主控在 `request` 提交 `video_decoders`，被控端在 `approve` 返回 `video_encoders` 和选定的 `video`。能力位 1 代表 libvpx VP8，2 代表硬件 H.264，4 代表可选的 High 5.1 扩展且必须同时有位 2。拒绝未知位、非法值或协商中途缺失的字段。在 v1 下 Windows `full` 主控只请求 H.264，缺少硬解或无共同硬件格式时终止连接。
 
@@ -357,13 +359,13 @@ Windows `full` 被控端在已授权鼠标的 RTC 会话中通过签名的 `host
 
 - 控制包仍为 48 字节。桌面、键盘和释放沿用 v1。相对鼠标用 v2，在原会话与尝试 ID 后按大端写入版本和类型（各 8 位）、事件序号（32 位）、捕获编号（16 位）、按键或滚轮值（16 位）、本轮累计 X/Y（各 24 位）。进入捕获走可靠通道，编号从 1 递增，每次累计值从零开始。退出沿用可靠的 `ReleaseAll`。
 - 移动通过无序通道发送。按钮和滚轮通过可靠通道发送，携带发生时的累计位置和同一序列中的序号。接收端对较新的位置取模减法，单次有效差值范围为 −8388608 到 8388607。迟到的可靠按钮仍生效，已经应用的位移不重放。丢包后靠下一次位置更新补齐，末次移动丢失且没有后续更新时不保证补齐。
-- 在本机 Windows 桌面保持解锁，运行 `ctest -R '^(m1-core|m1-video|m2-dxgi-preview(-scale-150)?)$' -V`。窗口测试使用合成图和真实 RTC，短暂限制本地光标，在测试接收器检查相对移动、滚轮、右键、Esc、焦点转移和退出后的桌面点击。不会向系统注入远程按键。手工回环可用 `--test-picture` 检查圆点移动。
+- 在本机 Windows 桌面保持解锁，运行 `ctest -R '^(m1-core|m1-video|m2-dxgi-preview(-session)?(-scale-150)?)$' -V`。窗口测试使用合成图和真实 RTC，短暂限制本地光标，在测试接收器检查相对移动、滚轮、右键、Esc、焦点转移和退出后的桌面点击。不会向系统注入远程按键。手工回环可用 `--test-picture` 检查圆点移动。
 
 **双机实测（A3、A8）**
 
 1. 完成桌面键鼠基线后，两台 Windows 真机从相同构建的正常入口连接。被控端以普通权限运行 Xonotic 0.8.6 的 `xonotic.exe`，进入离线机器人对局。记录地图、机器人数量、画面模式、分辨率、刷新率、灵敏度和键位。固定回放 `demos/the-big-keybench.dem` 可另测画面，操作验收须进入实际对局。
 2. 主控先启用键盘和鼠标转发，再点击「游戏鼠标」。在 1080p60 检查连续同向转身多圈、反向微调、按住 W 同时转向、连击、右键和滚轮。对照本机操作，检查是否有边界停转、突然跳转或键鼠残留。仅授权鼠标时复测 Esc 退出。分别验证失焦、最小化、被控端撤销、断线和关窗，检查光标释放、旧输入丢弃和恢复后需手动重新开启。
-3. 按设计稿 A3 另测 1080p120、10 分钟实机对局和输入反馈，按 A8 记录释放时间。H.265 会话目前没有 120 帧档。单机回环和 60 帧对局均不能计作 A3 通过。
+3. 按设计稿 A3 另测 1080p120、10 分钟实机对局和输入反馈，按 A8 记录释放时间。H.265 Main 5.1 也要核对 1080p120 和 1440p120 的实际呈现。单机回环和 60 帧对局均不能计作 A3 通过。
 
 ## Windows 游戏档专项验证
 
@@ -373,7 +375,7 @@ Windows `full` 被控端在已授权鼠标的 RTC 会话中通过签名的 `host
 
 ## M1 会话内画质切换
 
-协议 v3 的签名 `host_info` 中 `quality_version=1` 表示支持基础三个档位。另有签名的 High 5.1 配置才允许请求游戏档（`tier=3`，1920×1080 / 120 fps / 16 Mbps）。仅在 WebRTC 画面就绪后请求切档。经当前 WSS 交换 `video_quality` 和 `video_quality_ack`，签名绑定会话、尝试、消息类型、递增的 `seq` 和 `tier`。同一时间只允许一个请求；答复返回实际应用的档位。发送端参数设置失败时尝试恢复原档，无法恢复或 5 秒未确认则结束会话。旧端没有协商能力时不发请求。切档不需要键鼠权限，也不授予任何权限。
+协议 v3 的签名 `host_info` 中 `quality_version=1` 表示支持基础三个档位。H.264 须有签名的 High 5.1 配置才允许请求游戏档（`tier=3`，1920×1080 / 120 fps / 16 Mbps）。仅在 WebRTC 画面就绪后请求切档。经当前 WSS 交换 `video_quality` 和 `video_quality_ack`，签名绑定会话、尝试、消息类型、递增的 `seq` 和 `tier`。同一时间只允许一个请求；答复返回实际应用的档位。发送端参数设置失败时尝试恢复原档，无法恢复或 5 秒未确认则结束会话。旧端没有协商能力时不发请求。切档不需要键鼠权限，也不授予任何权限。
 
 1. 使用同一提交的原生包，先用 `--test-picture`，再用 Windows 主屏。首次连接确认流畅（0：1280×720 / 30 fps / 3 Mbps），依次切换标准（1：1920×1080 / 30 fps / 5 Mbps）、高清（2：1920×1080 / 60 fps / 8 Mbps）、流畅。数值均为上限。在 High 5.1 会话中额外执行高清 → 游戏 → 高清，检查同分辨率跨档时重新发送 SPS/PPS 和 IDR。每档保持动态画面 10 秒，记录确认结果、实际尺寸、接收及呈现帧率、估算编码码率和上下行带宽。确认会话不重建、声音不中断。
 2. 在主屏静止时升档，检查能够从上次采集的原始画面重新缩放。用小尺寸及非 16:9 屏幕复查不放大、等比留边及鼠标定位。窗口缩小时仍能打开菜单。按住按键时打开画质菜单应释放键鼠，切档后不自动恢复转发。

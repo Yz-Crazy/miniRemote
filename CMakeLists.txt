@@ -562,11 +562,23 @@ if(BUILD_TESTING)
             enable_dxgi_preview(m2-dxgi-tests)
             qt_add_resources(m2-dxgi-tests viewer_ui PREFIX "/viewer"
                 FILES apps/qt/viewer/SessionWindow.qml apps/qt/viewer/SessionInfo.qml apps/qt/Theme.js)
-            add_test(NAME m2-dxgi-preview COMMAND m2-dxgi-tests -o -,txt)
-            add_test(NAME m2-dxgi-preview-scale-150 COMMAND m2-dxgi-tests -o -,txt)
-            set_tests_properties(m2-dxgi-preview m2-dxgi-preview-scale-150 PROPERTIES TIMEOUT 45 RESOURCE_LOCK lan_discovery
-                ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
-            set_property(TEST m2-dxgi-preview-scale-150 APPEND PROPERTY ENVIRONMENT "QT_SCALE_FACTOR=1.5")
+            # The routed session exercises hardware negotiation, reconnect,
+            # all common HEVC resolutions and recovery. Keep its own time budget.
+            set(dxgi_preview_cases sessionPreview unavailableSoftware nativePerformanceReport dxgiPreview)
+            if(MINIREMOTE_OPENH264_HEADERS AND MINIREMOTE_FFMPEG_HEADERS)
+                list(APPEND dxgi_preview_cases softwareSession)
+            endif()
+            foreach(scale IN ITEMS "" "-scale-150")
+                set(preview_test "m2-dxgi-preview${scale}")
+                set(session_test "m2-dxgi-preview-session${scale}")
+                add_test(NAME ${preview_test} COMMAND m2-dxgi-tests ${dxgi_preview_cases} -o -,txt)
+                add_test(NAME ${session_test} COMMAND m2-dxgi-tests nativeSessionWindow -o -,txt)
+                set_tests_properties(${preview_test} ${session_test} PROPERTIES TIMEOUT 45 RESOURCE_LOCK lan_discovery
+                    ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
+                if(scale)
+                    set_property(TEST ${preview_test} ${session_test} APPEND PROPERTY ENVIRONMENT "QT_SCALE_FACTOR=1.5")
+                endif()
+            endforeach()
         endif()
         if(TARGET remote-platform-apple)
             target_link_libraries(m1-viewer-tests PRIVATE remote-platform-apple)

@@ -5,9 +5,21 @@
 
 namespace remote {
 
+inline constexpr bool needsHevc51(int width, int height, int fps)
+{
+    return width > 1920 || height > 1080 || fps > 60;
+}
+
+inline constexpr bool validHevcRate(int width, int height, int fps, uint32_t bitrate)
+{
+    const bool uhd = width > 2560 || height > 1440;
+    return fps >= 1 && fps <= (uhd ? 60 : 120) && bitrate &&
+           bitrate <= (fps > 60 ? 30'000'000u : 40'000'000u);
+}
+
 // Check the single-layer Annex B contract before passing hardware output to RTP.
 // The first SPS byte is followed by general_profile_tier_level in the RBSP.
-inline bool validHevcUnit(const uint8_t *data, size_t size, bool key)
+inline bool validHevcUnit(const uint8_t *data, size_t size, bool key, int level = 123)
 {
     if (!data || size < 6 || size > 4 * 1024 * 1024)
         return false;
@@ -34,8 +46,9 @@ inline bool validHevcUnit(const uint8_t *data, size_t size, bool key)
                 zeros = data[j] ? 0 : zeros + 1;
                 header[count++] = data[j];
             }
-            // Main profile, Main tier, level 4.1. No temporal sublayers.
-            if (count != sizeof(header) || (header[0] & 14) || header[1] != 1 || header[12] != 123)
+            // Main profile, Main tier, level 4.1 or 5.1. No temporal sublayers.
+            if (count != sizeof(header) || (header[0] & 14) || header[1] != 1 || (level != 123 && level != 153) ||
+                header[12] != level)
                 return false;
             sps = true;
         } else if (type == 34) {

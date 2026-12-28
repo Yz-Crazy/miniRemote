@@ -113,7 +113,7 @@ struct Session {
                     // already been delivered and copied out of the decoder.
                     AMFSize size{};
                     if (!check(codec->GetProperty(AMF_VIDEO_DECODER_CURRENT_SIZE, &size), "size") ||
-                        !validH264Size(size.width, size.height) ||
+                        !validVideoSize(size.width, size.height, hevc) ||
                         !check(codec->Flush(), "resize_flush") ||
                         !check(codec->ReInit(size.width, size.height), "resize"))
                         return false;
@@ -166,7 +166,8 @@ public:
 
     bool open(const VideoAdapter &adapter, int width, int height, int fps, uint32_t rate)
     {
-        if (!validH264Size(width, height) || !validRate(fps, rate) || !create(adapter, true))
+        if (!validVideoSize(width, height, hevc) ||
+            !(hevc ? validHevcRate(width, height, fps, rate) : validRate(fps, rate)) || !create(adapter, true))
             return false;
         width_ = width;
         height_ = height;
@@ -175,7 +176,7 @@ public:
                 !set(AMF_VIDEO_ENCODER_HEVC_FRAMESIZE, AMFConstructSize(width, height)) ||
                 !set(AMF_VIDEO_ENCODER_HEVC_PROFILE, AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN) ||
                 !set(AMF_VIDEO_ENCODER_HEVC_TIER, AMF_VIDEO_ENCODER_HEVC_TIER_MAIN) ||
-                !set(AMF_VIDEO_ENCODER_HEVC_PROFILE_LEVEL, AMF_LEVEL_4_1) ||
+                !set(AMF_VIDEO_ENCODER_HEVC_PROFILE_LEVEL, needsHevc51(width, height, fps) ? AMF_LEVEL_5_1 : AMF_LEVEL_4_1) ||
                 !set(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD, AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CBR) ||
                 !set(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_SKIP_FRAME_ENABLE, false) ||
                 !set(AMF_VIDEO_ENCODER_HEVC_LOWLATENCY_MODE, true) ||
@@ -216,7 +217,8 @@ public:
 
     bool encode(int fps, uint32_t rate, bool key, void *opaque, FillNv12 fill, WriteH264 write)
     {
-        if (!validRate(fps, rate) || !fill || !write)
+        if (!(hevc ? validHevcRate(width_, height_, fps, rate) && (fps > 60) == (fps_ > 60)
+                   : validRate(fps, rate)) || !fill || !write)
             return false;
         if (fps != fps_ || rate != rate_) {
             if (!setRate(fps, rate))
@@ -262,8 +264,9 @@ public:
         const auto *data = static_cast<const uint8_t *>(packet->GetNative());
         const auto size = packet->GetSize();
         const bool idr = type == AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE_IDR;
-        const auto validate = hevc ? validHevcUnit : validAmfPacket;
-        if ((key && !idr) || !validate(data, size, idr) || !write(opaque, data, size, idr))
+        const bool valid = hevc ? validHevcUnit(data, size, idr, needsHevc51(width_, height_, fps) ? 153 : 123)
+                                : validAmfPacket(data, size, idr);
+        if ((key && !idr) || !valid || !write(opaque, data, size, idr))
             return false;
         first_ = false;
         return true;
@@ -316,7 +319,7 @@ public:
         D3D11_TEXTURE2D_DESC desc{};
         texture->GetDesc(&desc);
         // Never guess an array slice when a driver doesn't expose a single picture.
-        return desc.ArraySize == 1 && frames_.deliver(texture, 0, plane->GetWidth(), plane->GetHeight(), *out);
+        return desc.ArraySize == 1 && frames_.deliver(texture, 0, plane->GetWidth(), plane->GetHeight(), *out, hevc);
     }
 };
 

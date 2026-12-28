@@ -47,7 +47,13 @@ struct RemoteVideoRoute {
 
 inline constexpr size_t MaxH264FrameBytes = 4 * 1024 * 1024;
 
+inline bool validVideoSize(int width, int height, bool hevc51)
+{
+    return width >= 2 && height >= 2 && width <= (hevc51 ? 3840 : 1920) &&
+           height <= (hevc51 ? 2160 : 1080) && !(width % 2) && !(height % 2);
+}
+
 inline bool validH264Size(int width, int height)
 {
-    return width >= 2 && height >= 2 && width <= 1920 && height <= 1080 && !(width % 2) && !(height % 2);
+    return validVideoSize(width, height, false);
 }

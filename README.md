@@ -78,7 +78,7 @@ M0 的固定版本 WebRTC 构建入口、Qt 探针和验收步骤见 [实验手�
 
 新版 Windows `full` 包在 `bin` 中提供 DXGI 和 H.264 探针。用 Python 3.9 或更高版本在包根目录执行 `python scripts/run-video-m1.py --seconds 30` 检查本机采集、硬编和硬解。排查双机卡顿时，按[对照步骤](docs/lab.md#Windows-双机卡顿复测)用 `scripts/compare-video-m1.py` 启动两端并汇总 CPU 回读与 GPU 直通的分段耗时。
 
-每次连接时，被控端检查编码器、主控端检查解码器。两端 Windows `full` 的 RTC DLL 都导出 `remoteVideoCreateHevcV1` 时，同一显卡组合先试 H.265 Main 4.1，再试 H.264，随后换卡。硬件组合均不可用时可按方向使用 OpenH264 编码或 FFmpeg 解码，限制为 H.264 720p30。旧 DLL 沿用 H.264 协商。发送端按主屏优先选择 NVENC、AMD AMF 或 Intel QSV。接收端逐卡尝试，NVIDIA 先试 NVDEC，AMD 先试 AMF，Intel 先试 oneVPL，厂商硬解不可用时试本卡 DXVA，其他显卡直接试 DXVA。macOS 可用 VideoToolbox 硬解。双方均支持 Windows 游戏档时 v1 优先协商 High 5.1，仍使用 NVENC 和 NVDEC。Windows `clients` 和 macOS 保留各自既有的兼容协商。纯硬件路径无需安装 FFmpeg。
+每次连接时，被控端检查编码器、主控端检查解码器。两端 Windows `full` 的 RTC DLL 都导出 `remoteVideoCreateHevcV1` 时，同一显卡组合先试 H.265 Main 硬编硬解，再试 H.264，随后换卡。硬件组合均不可用时可按方向使用 OpenH264 编码或 FFmpeg 解码，限制为 H.264 720p30。旧 DLL 沿用 H.264 协商。发送端按主屏优先选择 NVENC、AMD AMF 或 Intel QSV。接收端逐卡尝试，NVIDIA 先试 NVDEC，AMD 先试 AMF，Intel 先试 oneVPL，厂商硬解不可用时试本卡 DXVA，其他显卡直接试 DXVA。macOS 可用 VideoToolbox 硬解。双方均支持 Windows 游戏档时 v1 优先协商 High 5.1，仍使用 NVENC 和 NVDEC。Windows `clients` 和 macOS 保留各自既有的兼容协商。纯硬件路径无需安装 FFmpeg。
 
 Windows 被控端协商到硬编且主屏直连 NVIDIA 显卡、未旋转时，默认尝试用 D3D11 缩放桌面纹理并转换为 NV12，直接交给 NVENC。纹理路径不可用时，回到 CPU 回读并保持原格式硬编。AMF 和 QSV 目前使用系统内存 NV12 输入。可在启动被控端前设置 `MINIREMOTE_FORCE_CPU_CAPTURE=1` 做对照。被控端日志的 `capture_path` 记录实际路径，主控端的「画面传递」只描述接收端呈现。详见[双机复测](docs/lab.md#Windows-双机卡顿复测)。
 
@@ -86,7 +86,7 @@ Windows 被控端协商到硬编且主屏直连 NVIDIA 显卡、未旋转时，�
 
 两端都支持[视频故障恢复](docs/lab.md#Windows-运行中编解码恢复)时，编解码器失效后会暂停键鼠、清除画面并重新协商。硬解优先尝试同卡 DXVA，同卡 H.265 不可用时尝试 H.264，再尝试其他显卡，最后按需启用已安装的软件编解码器。每次连接只自动恢复一次，所有候选共用 10 秒。恢复后画质回到流畅（720p30 上限），如需继续控制，请在授权仍有效时重新勾选键鼠转发。旧端、候选耗尽、超时或再次故障时需要重新连接。
 
-在主控会话窗口点「画质」，无需断开即可切换流畅（默认 720p30）、标准（1080p30）或高清（1080p60）。Windows 双端使用导出 `remoteVideoCreateHigh51` 的新版 WebRTC 库、通过硬件能力探测并协商到 High 5.1 后，菜单额外提供游戏档（1080p120，码率上限 16 Mbps）。H.265 和仅支持 V6 的硬件会话保留前三档，无法在会话中跨格式切换到游戏档。切换不改变被控端的显示设置。打开菜单会停止键鼠转发。被控端确认后更新目标，无法应用时回退，重连恢复流畅档。
+在主控会话窗口点「画质」，无需断开即可切换流畅（默认 720p30）、标准（1080p30）或高清（1080p60）。Windows 双端使用导出 `remoteVideoCreateHigh51` 的新版 WebRTC 库、通过硬件能力探测并协商到 High 5.1 后，菜单额外提供游戏档（1080p120，码率上限 16 Mbps）。Windows 两端使用带 `remoteVideoCreateHevc51V1` 的 RTC 库并协商到 H.265 Main 5.1 时，菜单按双方能力增加 1080p120、1440p30/60/120 和 4K30/60。4K 指 3840×2160，码率上限 40 Mbps。H.265 只走硬件，旧版 Main 4.1 与仅支持 V6 的硬件会话保留前三档。实际分辨率受采集尺寸限制，实际呈现帧率取决于两端性能、显示器刷新率和网络。切换不改变被控端的显示设置。打开菜单会停止键鼠转发。被控端确认后更新目标，无法应用时回退，重连恢复流畅档。
 
 档位是上限。画面保持比例，不放大小屏；静态桌面、CPU 性能和网络都会影响实际帧率。「会话信息」分别显示目标上限、实际接收尺寸、接收帧率、呈现帧率和估算编码码率。Windows 原生窗口统计 DXGI 提交，实际显示帧率和输入延迟须在双机环境测量。
 

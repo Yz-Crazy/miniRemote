@@ -97,7 +97,7 @@ bool allowed(const webrtc::SessionDescriptionInterface &description, const webrt
             continue;
         const char *expected = !hardware ? "VP8" : hardware->hevc ? "H265" : "H264";
         if (codec.clockrate != 90000 || codec.name != expected ||
-            (hardware && !miniremote::matchesHardwareFormat(codec.params, hardware->high51, hardware->hevc)))
+            (hardware && !miniremote::matchesHardwareFormat(codec.params, hardware->high51, hardware->hevc, hardware->extended)))
             return false;
         hasVideo = true;
     }
@@ -283,9 +283,9 @@ struct RemoteVideo {
         dependencies.audio_decoder_factory = webrtc::CreateOpusAudioDecoderFactory();
         if (hardware) {
             dependencies.video_encoder_factory = std::make_unique<miniremote::H264EncoderFactory>(
-                sending ? hardware : nullptr, hardware->high51, hardware->hevc);
+                sending ? hardware : nullptr, hardware->high51, hardware->hevc, hardware->extended);
             dependencies.video_decoder_factory = std::make_unique<miniremote::H264DecoderFactory>(
-                sending ? nullptr : hardware, hardware->high51, hardware->hevc);
+                sending ? nullptr : hardware, hardware->high51, hardware->hevc, hardware->extended);
         } else {
             dependencies.video_encoder_factory = std::make_unique<EncoderFactory>();
             dependencies.video_decoder_factory = std::make_unique<DecoderFactory>();
@@ -469,7 +469,7 @@ bool remoteVideoSupportsVp8(bool sending)
 
 static RemoteVideo *createVideo(bool sending, uint32_t localIp, uint32_t peerIp, bool audio, bool input,
                                 const RemoteH264 *hardware, bool high51, bool hevc = false,
-                                const RemoteVideoRoute *route = nullptr)
+                                const RemoteVideoRoute *route = nullptr, bool extended = false)
 {
     auto video = std::make_unique<RemoteVideo>(sending, localIp, peerIp, audio, input);
     if (hardware) {
@@ -482,6 +482,7 @@ static RemoteVideo *createVideo(bool sending, uint32_t localIp, uint32_t peerIp,
             video->hardware->route = *route;
         video->hardware->high51 = high51;
         video->hardware->hevc = hevc;
+        video->hardware->extended = extended;
     }
 #ifdef WEBRTC_WIN
     if (video->winsock.error())
@@ -522,6 +523,15 @@ RemoteVideo *remoteVideoCreateRoutedV1(bool sending, uint32_t localIp, uint32_t 
         (sending ? !route->openEncoder : !route->openDecoder))
         return nullptr;
     return createVideo(sending, localIp, peerIp, audio, input, &route->api, route->high51, route->hevc, route);
+}
+
+RemoteVideo *remoteVideoCreateHevc51V1(bool sending, uint32_t localIp, uint32_t peerIp,
+                                       bool audio, bool input, const RemoteVideoRoute *route)
+{
+    if (!route || !route->context || !route->hevc || route->high51 ||
+        (sending ? !route->openEncoder : !route->openDecoder))
+        return nullptr;
+    return createVideo(sending, localIp, peerIp, audio, input, &route->api, false, true, route, true);
 }
 
 bool remoteVideoCodecFailed(const RemoteVideo *video)
@@ -588,9 +598,10 @@ int remoteVideoPoll(RemoteVideo *video, const char **description)
 
 bool remoteVideoSetQuality(RemoteVideo *video, int fps, int maxBitrate)
 {
-    const bool game = fps == 120 && video->hardware && video->hardware->high51;
+    const bool extended = video->hardware && video->hardware->extended;
+    const bool game = fps == 120 && video->hardware && (extended || video->hardware->high51);
     if (!video->sending || !video->ready || (fps != 30 && fps != 60 && !game) ||
-        maxBitrate <= 0 || maxBitrate > (game ? 16'000'000 : 8'000'000))
+        maxBitrate <= 0 || maxBitrate > (extended ? (game ? 30'000'000 : fps == 30 ? 20'000'000 : 40'000'000) : game ? 16'000'000 : 8'000'000))
         return false;
     return video->signaling->BlockingCall([&] {
         const auto tracks = video->peer->GetTransceivers();
@@ -614,7 +625,7 @@ bool remoteVideoSetQuality(RemoteVideo *video, int fps, int maxBitrate)
             applied.degradation_preference != parameters.degradation_preference)
             return false;
         if (video->hardware)
-            video->hardware->gameTier = game;
+            video->hardware->targetFps = (extended || game) ? fps : 0;
         return true;
     });
 }
@@ -653,7 +664,9 @@ bool remoteVideoSendTexture(RemoteVideo *video, const RemoteTexture *texture)
 {
     if (!video || !video->sending || !video->ready || !video->hardware || !video->hardware->api.openTextureEncoder ||
         !video->hardware->api.encodeTexture || !texture || !texture->bgra || !texture->handle ||
-        !texture->release || !texture->complete || !validH264Size(texture->width, texture->height))
+        !texture->release || !texture->complete ||
+        (video->hardware->targetFps == 120 && (texture->width > 2560 || texture->height > 1440)) ||
+        !video->hardware->validSize(texture->width, texture->height))
         return false;
     video->source->tick(webrtc::make_ref_counted<miniremote::TextureBuffer>(*texture));
     return true;
@@ -661,13 +674,16 @@ bool remoteVideoSendTexture(RemoteVideo *video, const RemoteTexture *texture)
 
 bool remoteVideoSend(RemoteVideo *video, const uint8_t *pixels, int width, int height, int stride)
 {
-    if (!video->sending || !video->ready || !pixels || width <= 0 || width > 1920 || height <= 0 || height > 1080
+    const bool extended = video->hardware && video->hardware->extended;
+    if (!video->sending || !video->ready || !pixels || width <= 0 || width > (extended ? 3840 : 1920)
+        || height <= 0 || height > (extended ? 2160 : 1080)
+        || (extended && video->hardware->targetFps == 120 && (width > 2560 || height > 1440))
         || stride < width * 4)
         return false;
     if (video->hardware) {
         width -= width % 2;
         height -= height % 2;
-        if (!validH264Size(width, height))
+        if (!video->hardware->validSize(width, height))
             return false;
     }
     const auto buffer = webrtc::I420Buffer::Create(width, height);
@@ -684,12 +700,14 @@ bool remoteVideoTakeFrame(RemoteVideo *video, RemoteFrame *out)
     if (!video || !out)
         return false;
     auto frame = video->sink.take();
-    if (!frame || frame->width() <= 0 || frame->width() > 1920 || frame->height() <= 0 || frame->height() > 1080)
+    const bool extended = video->hardware && video->hardware->extended;
+    if (!frame || frame->width() <= 0 || frame->width() > (extended ? 3840 : 1920) ||
+        frame->height() <= 0 || frame->height() > (extended ? 2160 : 1080))
         return false;
     using Buffer = webrtc::VideoFrameBuffer;
     *out = {frame->width(), frame->height(), frame.get(),
             [](void *handle) { static_cast<Buffer *>(handle)->Release(); }, nullptr, nullptr};
-    // The only native producer in this peer is our hardware H.264 decoder.
+    // The only native producer in this peer is our hardware decoder.
     if (video->hardware && frame->type() == Buffer::Type::kNative) {
         const auto &surface = static_cast<miniremote::SurfaceBuffer *>(frame.get())->surface();
         if (surface.texture) {

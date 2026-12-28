@@ -65,6 +65,7 @@ class Decoder {
     D3D11DecodedFrames frames_;
     ComPtr<IMFDXGIDeviceManager> manager_;
     ComPtr<IMFTransform> transform_;
+    bool hevc_ = false;
     UINT width_ = 0, height_ = 0;
     LONGLONG time_ = 0;
 
@@ -90,7 +91,7 @@ class Decoder {
                 h = area.Area.cy;
             }
             MFT_OUTPUT_STREAM_INFO info{};
-            if (!validH264Size(w, h) || FAILED(transform_->SetOutputType(0, type.Get(), 0)) ||
+            if (!validVideoSize(w, h, hevc_) || FAILED(transform_->SetOutputType(0, type.Get(), 0)) ||
                 FAILED(transform_->GetOutputStreamInfo(0, &info)) ||
                 !(info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)))
                 return false;
@@ -110,7 +111,7 @@ class Decoder {
         if (FAILED(sample->GetBufferByIndex(0, &buffer)) || FAILED(buffer.As(&dxgi)) ||
             FAILED(dxgi->GetResource(IID_PPV_ARGS(&texture))) || FAILED(dxgi->GetSubresourceIndex(&index)))
             return false;
-        return frames_.deliver(texture.Get(), index, width_, height_, out);
+        return frames_.deliver(texture.Get(), index, width_, height_, out, hevc_);
     }
 
     bool createTransform(bool hevc)
@@ -144,6 +145,7 @@ class Decoder {
 public:
     bool open(const VideoAdapter &adapter, bool hevc = false)
     {
+        hevc_ = hevc;
         UINT token = 0;
         ComPtr<ID3D11VideoDevice> video;
         ComPtr<ID3D10Multithread> threads;

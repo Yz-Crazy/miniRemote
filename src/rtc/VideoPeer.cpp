@@ -10,6 +10,7 @@
 #include <utility>
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
 #include "windows/media/WindowsH264.h"
+#include "windows/media/DxvaProbe.h"
 #ifdef MINIREMOTE_SOFTWARE_H264
 #include "windows/media/SoftwareVideo.h"
 #endif
@@ -21,6 +22,8 @@ namespace {
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
 const auto routedFactory = reinterpret_cast<decltype(&remoteVideoCreateRoutedV1)>(
     GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCreateRoutedV1"));
+const auto hevc51Factory = reinterpret_cast<decltype(&remoteVideoCreateHevc51V1)>(
+    GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCreateHevc51V1"));
 const auto codecFailed = reinterpret_cast<decltype(&remoteVideoCodecFailed)>(
     GetProcAddress(GetModuleHandleW(L"miniremote_m0_rtc.dll"), "remoteVideoCodecFailed"));
 
@@ -207,6 +210,50 @@ auto hevcFactory() -> decltype(&remoteVideoCreateHevcV1)
 }
 
 #if defined(Q_OS_WIN) && defined(MINIREMOTE_HARDWARE_H264)
+bool probeEncoder(const VideoAdapter &adapter, const VideoQuality &q, bool hevc)
+{
+    const std::span single(&adapter, 1);
+    auto *encoder = openWindowsEncoder(single, q.limit.width, q.limit.height, q.fps, q.maxBitrate, hevc);
+    if (!encoder)
+        return false;
+    const auto &api = windowsH264Sender(hevc);
+    // NVIDIA opens without a sample. Verify an actual IDR before advertising.
+    const auto fill = [](void *context, uint8_t *y, int pitch, uint8_t *uv, int uvPitch) {
+        const auto size = *static_cast<VideoSize *>(context);
+        for (int row = 0; row < size.height; ++row)
+            std::memset(y + row * pitch, 16, size.width);
+        for (int row = 0; row < size.height / 2; ++row)
+            std::memset(uv + row * uvPitch, 128, size.width);
+        return true;
+    };
+    auto size = q.limit;
+    const bool ok = adapter.desc.VendorId != 0x10de ||
+        api.encode(encoder, q.fps, q.maxBitrate, true, &size, fill,
+                   [](void *, const uint8_t *, size_t size, bool idr) { return size && idr; });
+    api.closeEncoder(encoder);
+    return ok;
+}
+
+int probeHevcTiers(const VideoAdapter &adapter, bool sending)
+{
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    Microsoft::WRL::ComPtr<ID3D11VideoDevice> video;
+    if (!sending && (FAILED(D3D11CreateDevice(adapter.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                                              D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+                                              &device, nullptr, nullptr)) || FAILED(device.As(&video))))
+        return 0;
+    int tiers = 0;
+    for (int tier = GameTier; tier <= LastTier; ++tier) {
+        const auto &quality = VideoQualities[tier];
+        // Decoder startup already tested a real IDR. Check NV12 allocation at
+        // each target size separately. Sustained frame rate needs a live run.
+        if (sending ? probeEncoder(adapter, quality, true)
+                    : SUCCEEDED(probeDxvaDecoder(*video.Get(), D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, quality.limit)))
+            tiers |= 1 << tier;
+    }
+    return tiers;
+}
+
 NativePlan probeNative(bool sending, std::span<const VideoPath> excluded, bool allowCache)
 {
     NativePlan plan, cached;
@@ -262,27 +309,15 @@ NativePlan probeNative(bool sending, std::span<const VideoPath> excluded, bool a
                 return false;
             if (hit(path))
                 return true;
-            auto *encoder = openWindowsEncoder(single, q.limit.width, q.limit.height, q.fps, q.maxBitrate, hevc);
-            if (!encoder)
-                return false;
-            const auto &api = windowsH264Sender(hevc);
-            // NVIDIA opens without a sample. Verify an actual IDR before advertising.
-            const auto fill = [](void *, uint8_t *y, int pitch, uint8_t *uv, int uvPitch) {
-                const auto size = VideoQualities[2].limit;
-                for (int row = 0; row < size.height; ++row)
-                    std::memset(y + row * pitch, 16, size.width);
-                for (int row = 0; row < size.height / 2; ++row)
-                    std::memset(uv + row * uvPitch, 128, size.width);
-                return true;
-            };
-            const bool ok = devices[i].desc.VendorId != 0x10de ||
-                api.encode(encoder, q.fps, q.maxBitrate, true, nullptr, fill,
-                           [](void *, const uint8_t *, size_t size, bool idr) { return size && idr; });
-            api.closeEncoder(encoder);
-            return ok;
+            return probeEncoder(devices[i], q, hevc);
         };
-        if (offer.hevc < 0 && available(true))
+        const int previousHits = plan.cacheHits;
+        if (offer.hevc < 0 && available(true)) {
             offer.hevc = i;
+            if (hevc51Factory)
+                offer.hevcTiers = previousHits != plan.cacheHits ? cached.offer.hevcTiers
+                                                               : probeHevcTiers(devices[i], sending);
+        }
         if (offer.avc < 0 && available(false)) {
             offer.avc = i;
             if (plan.avc.kind == VideoPath::Vendor && devices[i].desc.VendorId == 0x10de && high51Factory() &&
@@ -326,7 +361,9 @@ NativePlan probeNative(bool sending, std::span<const VideoPath> excluded, bool a
 
 VideoOffer nativeOffer(bool sending)
 {
-    return probeNative(sending, {}, false).offer;
+    auto offer = probeNative(sending, {}, false).offer;
+    offer.hevcTiers = 0; // Non-routed peers only have the Main 4.1 factory.
+    return offer;
 }
 #endif
 
@@ -417,9 +454,10 @@ std::unique_ptr<VideoPeer> createRouted(bool sending, const QHostAddress &local,
     deviceMissing = false;
     if (sending ? softwareEncoder(codec) : softwareDecoder(codec))
         return createVideoPeer(sending, local, remote, audio, input, codec);
-    if (!routedFactory || local.protocol() != QAbstractSocket::IPv4Protocol ||
+    const auto create = codec == VideoCodec::H265Main51 ? hevc51Factory : routedFactory;
+    if (!create || local.protocol() != QAbstractSocket::IPv4Protocol ||
         remote.protocol() != QAbstractSocket::IPv4Protocol || path.kind == VideoPath::Software ||
-        path.hevc != (codec == VideoCodec::H265Main41))
+        path.hevc != isHevc(codec))
         return {};
     const auto devices = videoAdapters();
     for (const auto &adapter : devices) {
@@ -445,7 +483,7 @@ std::unique_ptr<VideoPeer> createRouted(bool sending, const QHostAddress &local,
             return openWindowsDecoder(std::span(&r.adapter, 1), r.path.hevc,
                 r.path.kind == VideoPath::Dxva ? DecoderMode::Dxva : DecoderMode::Vendor);
         };
-        if (auto *peer = routedFactory(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, &route))
+        if (auto *peer = create(sending, local.toIPv4Address(), remote.toIPv4Address(), audio, input, &route))
             return std::make_unique<NativeVideoPeer>(peer, std::move(context));
         return {};
     }

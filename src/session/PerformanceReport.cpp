@@ -59,7 +59,7 @@ QString profile(const QJsonObject &machine, const QJsonArray &rows, bool host)
         if (row.contains("route"))
             routes.append(text(row, "route"));
         const auto index = row.value("quality_index").toInt(-1);
-        if (index >= 0 && index <= GameTier) {
+        if (index >= 0 && index <= LastTier) {
             const auto &q = VideoQualities[index];
             tiers.append(QString("%1p%2").arg(q.limit.height).arg(q.fps));
         }

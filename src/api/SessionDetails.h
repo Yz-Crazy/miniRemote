@@ -19,6 +19,7 @@ struct SessionDetails {
     bool relativeMouse = false;
     bool qualitySupported = false;
     bool gameSupported = false;
+    int extraQualityTiers = 0;
     bool rtc = false;
     bool videoReady = false;
     bool qualityPending = false;

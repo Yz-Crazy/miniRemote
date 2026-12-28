@@ -91,7 +91,8 @@ public:
 
     bool open(int width, int height, int fps, uint32_t bitrate, void *texture, const VideoAdapter *adapter, bool hevc)
     {
-        if (!validH264Size(width, height) || fps < 1 || fps > (hevc ? 60 : 120) || !bitrate ||
+        if (!validVideoSize(width, height, hevc) || fps < 1 || fps > 120 || !bitrate ||
+            (hevc && !validHevcRate(width, height, fps, bitrate)) ||
             nvenc_load_functions(&library_, nullptr))
             return false;
         api_.version = NV_ENCODE_API_FUNCTION_LIST_VER;
@@ -146,7 +147,7 @@ public:
         config_.frameIntervalP = 1;
         if (hevc) {
             auto &main = config_.encodeCodecConfig.hevcConfig;
-            main.level = NV_ENC_LEVEL_HEVC_41;
+            main.level = needsHevc51(width, height, fps) ? NV_ENC_LEVEL_HEVC_51 : NV_ENC_LEVEL_HEVC_41;
             main.tier = NV_ENC_TIER_HEVC_MAIN;
             main.chromaFormatIDC = 1;
             main.idrPeriod = NVENC_INFINITE_GOPLENGTH;
@@ -207,6 +208,7 @@ public:
     {
         // Crossing the level boundary requires reopening the encoder with a fresh SPS.
         if (fps < 1 || fps > 120 || (fps > 60) != (params_.frameRateNum > 60) ||
+            (hevc_ && !validHevcRate(params_.encodeWidth, params_.encodeHeight, fps, bitrate)) ||
             !bitrate || !write || (texture ? !registered_ : (!input_ || !fill)))
             return false;
         if (params_.frameRateNum != uint32_t(fps) || config_.rcParams.averageBitRate != bitrate) {
@@ -271,7 +273,8 @@ private:
         const bool copied = packet.bitstreamBufferPtr && packet.bitstreamSizeInBytes &&
             packet.bitstreamSizeInBytes <= MaxH264FrameBytes && packet.pictureType != NV_ENC_PIC_TYPE_B &&
             (!hevc_ || validHevcUnit(static_cast<const uint8_t *>(packet.bitstreamBufferPtr),
-                                    packet.bitstreamSizeInBytes, packet.pictureType == NV_ENC_PIC_TYPE_IDR)) &&
+                                    packet.bitstreamSizeInBytes, packet.pictureType == NV_ENC_PIC_TYPE_IDR,
+                                    config_.encodeCodecConfig.hevcConfig.level)) &&
             write(context, static_cast<const uint8_t *>(packet.bitstreamBufferPtr), packet.bitstreamSizeInBytes,
                   packet.pictureType == NV_ENC_PIC_TYPE_IDR);
         return api_.nvEncUnlockBitstream(session_, output_) == NV_ENC_SUCCESS && copied;
@@ -546,7 +549,7 @@ private:
 #endif
         if (format->codec != self.codec_ || !format->progressive_sequence ||
             format->chroma_format != cudaVideoChromaFormat_420 || format->bit_depth_luma_minus8 ||
-            format->bit_depth_chroma_minus8 || area.left || area.top || !validH264Size(area.right, area.bottom) ||
+            format->bit_depth_chroma_minus8 || area.left || area.top || !validVideoSize(area.right, area.bottom, self.codec_ == cudaVideoCodec_HEVC) ||
             !self.validExtent(area.right, format->coded_width) || !self.validExtent(area.bottom, format->coded_height) ||
             !surfaces || surfaces > 32)
             return 0;

@@ -333,10 +333,12 @@ int hevcLoopback()
     const auto &tx = windowsH264Sender(true);
     const auto &rx = windowsH264Receiver(true);
     auto sample = QByteArray(reinterpret_cast<const char *>(HevcRedIdr), sizeof(HevcRedIdr));
-    const auto valid = [](const QByteArray &unit, bool key) {
-        return validHevcUnit(reinterpret_cast<const uint8_t *>(unit.constData()), size_t(unit.size()), key);
+    const auto valid = [](const QByteArray &unit, bool key, int level = 123) {
+        return validHevcUnit(reinterpret_cast<const uint8_t *>(unit.constData()), size_t(unit.size()), key, level);
     };
-    if (!valid(sample, true) || valid(sample, false) || valid(sample.first(40), true) ||
+    if (validHevcRate(3840, 2160, 120, 30'000'000) || validHevcRate(3840, 2160, 60, 40'000'001) ||
+        validVideoSize(3842, 2160, true) || validVideoSize(3840, 2162, true) || validH264Size(3840, 2160) ||
+        valid(sample, true, 153) || !valid(sample, true) || valid(sample, false) || valid(sample.first(40), true) ||
         valid(test::redIdr320x180(), true) || valid(sample.sliced(sample.indexOf(QByteArray::fromHex("00000126"))), true))
         return 1;
     sample.replace(QByteArray::fromHex("42010101"), QByteArray::fromHex("42010102"));
@@ -384,9 +386,21 @@ int hevcLoopback()
                 return pixelsOk && textureOk;
             };
             qInfo() << "HEVC" << sender.dxgiIndex << "->" << receiver.dxgiIndex;
-            for (const auto &quality : {VideoQualities[0], VideoQualities[2]}) {
+            for (const auto &quality : VideoQualities) {
                 const auto [w, h] = quality.limit;
-                Handle encoder(openWindowsEncoder(single, w, h, 30, 2'000'000, true), tx.closeEncoder);
+                const int fps = quality.fps == 120 ? 120 : 30;
+                const int level = needsHevc51(w, h, fps) ? 153 : 123;
+                qInfo() << "HEVC tier" << w << h << quality.fps << quality.maxBitrate;
+                Handle encoder(openWindowsEncoder(single, w, h, fps, 2'000'000, true), tx.closeEncoder);
+                if (!encoder && level == 153) {
+                    encoder.reset(openWindowsEncoder(single, w, h, quality.fps, quality.maxBitrate, true));
+                    if (encoder) {
+                        qWarning() << "HEVC failed to start at low rate" << w << h << fps;
+                        return 1;
+                    }
+                    qInfo() << "HEVC tier unavailable" << sender.dxgiIndex;
+                    continue;
+                }
                 if (!encoder)
                     return 1;
                 struct Job { QSize size; QByteArray bytes; bool key; } job{{w, h}, {}, false};
@@ -399,14 +413,14 @@ int hevcLoopback()
                     job.bytes = QByteArray(reinterpret_cast<const char *>(data), qsizetype(size));
                     return true;
                 };
-                if (tx.encode(encoder.get(), 120, 16'000'000, true, &job, fill, write))
+                if (tx.encode(encoder.get(), fps == 120 ? 60 : 120, 16'000'000, true, &job, fill, write))
                     return 1;
                 // Drop a delta, then recover with a requested IDR and new rate.
                 for (int i = 0; i < 5; ++i) {
                     job.bytes.clear();
                     const bool key = i == 0 || i == 3;
-                    if (!tx.encode(encoder.get(), i < 3 ? 30 : quality.fps, i < 3 ? 2'000'000 : quality.maxBitrate,
-                                   key, &job, fill, write) || job.key != key || !valid(job.bytes, key) ||
+                    if (!tx.encode(encoder.get(), i < 3 ? fps : quality.fps, i < 3 ? 2'000'000 : quality.maxBitrate,
+                                   key, &job, fill, write) || job.key != key || !valid(job.bytes, key, level) ||
                         (i != 2 && !decode(job.bytes, job.size))) {
                         qWarning() << "HEVC failure" << w << h << i << job.key << job.bytes.size();
                         return 1;
@@ -416,7 +430,7 @@ int hevcLoopback()
             if (sender.desc.VendorId == 0x10de && !checkTextureEncoder(tx, decode))
                 return 1;
             ++pairs;
-            qInfo() << "PASS HEVC Main 4.1" << sender.dxgiIndex << "->" << receiver.dxgiIndex;
+            qInfo() << "PASS HEVC Main supported tiers" << sender.dxgiIndex << "->" << receiver.dxgiIndex;
         }
     }
     return pairs ? 0 : 77;
@@ -704,7 +718,7 @@ int main(int argc, char **argv)
 #ifdef MINIREMOTE_HAS_AMF
         qInfo("Use --amf for AMD hardware loopback or --amf-checks for packet and fallback checks.");
 #endif
-        qInfo("Use --hevc for HEVC Main 4.1 adapter and texture loopbacks.");
+        qInfo("Use --hevc for HEVC Main adapter and texture loopbacks.");
         qInfo("Use --probe-dxva to check H.265/H.264 decoder creation on each Windows adapter.");
         qInfo("Use --decode-dxva to test H.264 decoding, resizing and texture leases on each adapter.");
 #endif

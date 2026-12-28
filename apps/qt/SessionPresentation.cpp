@@ -54,6 +54,7 @@ QVariantMap SessionPresentation::sessionInfo() const
         {"relativeMouse", details.relativeMouse},
         {"qualitySupported", details.qualitySupported},
         {"gameSupported", details.gameSupported},
+        {"extraQualityTiers", details.extraQualityTiers},
         {"viewerIp", QString::fromStdString(details.viewerAddress)},
         {"hostIp", QString::fromStdString(details.hostAddress)},
         {"loopback", details.loopback},

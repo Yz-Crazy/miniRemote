@@ -38,7 +38,7 @@ struct NativePlan {
     {
         if (sending ? softwareEncoder(codec) : softwareDecoder(codec))
             return {0, VideoPath::Software};
-        auto selected = codec == VideoCodec::H265Main41 ? hevc : avc;
+        auto selected = isHevc(codec) ? hevc : avc;
         selected.high51 = codec == VideoCodec::H264High51;
         return selected;
     }

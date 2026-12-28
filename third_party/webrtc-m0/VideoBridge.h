@@ -54,6 +54,9 @@ MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateHevcV1(bool sending, uint32_t
 // Optional Windows extensions for per-peer adapter selection and failure classification.
 MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateRoutedV1(bool sending, uint32_t localIp, uint32_t peerIp,
                                                           bool audio, bool input, const RemoteVideoRoute *route);
+// Same route ABI, explicitly opt into HEVC Main 5.1 on both peers.
+MINIREMOTE_VIDEO_API RemoteVideo *remoteVideoCreateHevc51V1(bool sending, uint32_t localIp, uint32_t peerIp,
+                                                           bool audio, bool input, const RemoteVideoRoute *route);
 MINIREMOTE_VIDEO_API bool remoteVideoCodecFailed(const RemoteVideo *video);
 MINIREMOTE_VIDEO_API bool remoteInputSend(RemoteVideo *video, const RemoteInputPacket *packet);
 MINIREMOTE_VIDEO_API bool remoteInputRead(RemoteVideo *video, RemoteInputPacket *packet);

@@ -269,8 +269,10 @@ private slots:
         if (factory.nativeOffer) {
             factory.nativeOffer = [offers, disableHevc](bool sending) {
                 auto offer = nativeVideoFactory.nativeOffer(sending);
-                if (sending && disableHevc)
+                if (sending && disableHevc) {
                     offer.hevc = -1;
+                    offer.hevcTiers = 0;
+                }
                 (*offers)[sending] = offer;
                 return offer;
             };
@@ -278,8 +280,10 @@ private slots:
         if (factory.canRecover()) {
             factory.probe = [offers, hits, disableHevc](bool sending, std::span<const VideoPath> excluded, bool initial) {
                 auto plan = nativeVideoFactory.probe(sending, excluded, initial);
-                if (sending && disableHevc)
+                if (sending && disableHevc) {
                     plan.offer.hevc = -1;
+                    plan.offer.hevcTiers = 0;
+                }
                 if (initial) {
                     (*offers)[sending] = plan.offer;
                     (*hits)[sending] = plan.cacheHits;
@@ -289,7 +293,7 @@ private slots:
             factory.createRouted = [](bool sending, const QHostAddress &local, const QHostAddress &peer, bool audio,
                                       bool input, VideoCodec codec, VideoPath path, bool &missing) -> std::unique_ptr<VideoPeer> {
                 auto rtc = nativeVideoFactory.createRouted(sending, local, peer, audio, input, codec, path, missing);
-                if (rtc && codec == VideoCodec::H265Main41)
+                if (rtc && isHevc(codec))
                     return std::make_unique<FailingEncoder>(std::move(rtc));
                 return rtc;
             };
@@ -334,7 +338,7 @@ private slots:
         if (factory.canRecover() && !disableHevc) {
             const auto &[rx, tx] = *offers;
             const auto cold = selectNativeCodec(tx, rx);
-            QCOMPARE(viewer.details().videoCodec, std::string(cold == VideoCodec::H265Main41 ? "H.265" : "H.264"));
+            QCOMPARE(viewer.details().videoCodec, std::string(isHevc(cold) ? "H.265" : "H.264"));
             viewer.disconnectPeer();
             QTRY_COMPARE(host.state(), Session::Idle);
             QVERIFY(!preview->dxgiActive() && !viewer.hasPreviewFrame());
@@ -351,11 +355,14 @@ private slots:
         const auto &[decoders, encoders] = *offers;
         const auto expectedCodec = factory.nativeOffer ? selectNativeCodec(encoders, decoders) : VideoCodec::H264Hardware;
         QVERIFY(expectedCodec != VideoCodec::None);
-        const bool hevc = expectedCodec == VideoCodec::H265Main41;
+        const bool hevc = isHevc(expectedCodec);
         const bool testRecovery = factory.canRecover() && hevc && encoders.avc == 0 && decoders.avc == 0;
         QCOMPARE(viewer.details().videoCodec, std::string(hevc ? "H.265" : "H.264"));
-        if (hevc)
-            QVERIFY(!viewer.details().gameSupported && !viewer.requestQuality(3));
+        if (hevc) {
+            QCOMPARE(viewer.details().extraQualityTiers, encoders.hevcTiers & decoders.hevcTiers);
+            if (!viewer.details().gameSupported)
+                QVERIFY(!viewer.requestQuality(3));
+        }
         qInfo() << "session codec" << QString::fromStdString(viewer.details().videoCodec)
                 << "session decoder" << preview->decoderName();
         QVERIFY(!preview->decoderName().isEmpty());
@@ -451,6 +458,19 @@ private slots:
         QTRY_VERIFY(standard && standard->isVisible() && standard->width() > 0);
         const auto menuArea = preview->property("menuArea").toRectF();
         QVERIFY(!menuArea.isEmpty());
+        const int tiers = viewer.details().extraQualityTiers;
+        int count = 3;
+        for (int index = GameTier; index <= LastTier; ++index) {
+            if (!(tiers & (1 << index))) {
+                QVERIFY(!viewer.requestQuality(index));
+                continue;
+            }
+            QQuickItem *option = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, option), Q_ARG(int, count)));
+            QVERIFY(option && option->objectName() == QString("qualityTier%1").arg(index));
+            ++count;
+        }
+        QCOMPARE(menu->property("count").toInt(), count);
         click(standard);
         QTRY_COMPARE(viewer.details().qualityIndex, 1);
         QTRY_VERIFY(preview->property("menuArea").toRectF().isEmpty());
@@ -478,6 +498,26 @@ private slots:
         click(full);
         QTRY_COMPARE(window->visibility(), QWindow::Maximized);
         QTRY_VERIFY(matchesWindow());
+        if (expectedCodec == VideoCodec::H265Main51) {
+            for (int index : {3, 4, 5, 6, 7, 8, 0}) {
+                if (index && !(tiers & (1 << index)))
+                    continue;
+                const auto &q = VideoQualities[index];
+                const QSize expected(q.limit.width, q.limit.height);
+                qInfo() << "HEVC RTC target" << expected << q.fps << q.maxBitrate;
+                QVERIFY(viewer.requestQuality(index));
+                QTRY_COMPARE(viewer.details().qualityIndex, index);
+                picture = QImage(expected, QImage::Format_RGB32);
+                picture.fill(Qt::red);
+                QTRY_COMPARE(preview->frameSize(), expected);
+                QVERIFY(preview->gpuTexture() && preview->dxgiActive());
+                QCOMPARE(viewer.details().videoCodec, std::string("H.265"));
+                // Force another size before testing a same-resolution fps switch.
+                picture = QImage(320, 180, QImage::Format_RGB32);
+                picture.fill(Qt::red);
+                QTRY_COMPARE(preview->frameSize(), picture.size());
+            }
+        }
         if (testRecovery) {
             click(mouse);
             QTRY_VERIFY(game->isEnabled());

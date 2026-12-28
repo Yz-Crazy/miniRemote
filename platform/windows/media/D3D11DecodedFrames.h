@@ -119,9 +119,9 @@ public:
         return SUCCEEDED(device_.As(&video_)) && SUCCEEDED(immediate_.As(&context_));
     }
 
-    bool deliver(ID3D11Texture2D *texture, UINT index, UINT width, UINT height, RemoteSurface &out)
+    bool deliver(ID3D11Texture2D *texture, UINT index, UINT width, UINT height, RemoteSurface &out, bool hevc)
     {
-        if (!validH264Size(width, height))
+        if (!validVideoSize(width, height, hevc))
             return false;
         if (width != width_ || height != height_) {
             width_ = width;

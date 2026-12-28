@@ -122,7 +122,9 @@ class Encoder : private HardwareSession {
         const auto &frame = actual.FrameInfo;
         const auto fps = wanted.FrameInfo.FrameRateExtN;
         const int tier = fps > 30 ? 2 : frame.CropW > 1280 || frame.CropH > 720 ? 1 : 0;
-        const auto limit = unsigned(VideoQualities[tier].maxBitrate / 1000);
+        const auto limit = hevc && wanted.CodecLevel == MFX_LEVEL_HEVC_51
+            ? std::max<unsigned>(wanted.TargetKbps, VideoQualities[tier].maxBitrate / 1000)
+            : unsigned(VideoQualities[tier].maxBitrate / 1000);
         const unsigned multiplier = std::max<unsigned>(1, actual.BRCParamMultiplier);
         const unsigned kbps = multiplier * actual.TargetKbps;
         std::fprintf(stderr, "oneVPL stage=%s status=%d requested_kbps=%u actual_kbps=%u\n",
@@ -149,7 +151,8 @@ public:
 
     bool open(const VideoAdapter &adapter, int width, int height, int fps, uint32_t bitrate)
     {
-        if (!validH264Size(width, height) || !validRate(fps, bitrate) || !api.encodeInit || !api.encodeReset ||
+        if (!validVideoSize(width, height, hevc) ||
+            !(hevc ? validHevcRate(width, height, fps, bitrate) : validRate(fps, bitrate)) || !api.encodeInit || !api.encodeReset ||
             !api.encode || !api.encodeClose || !HardwareSession::open(adapter))
             return false;
         params_.AsyncDepth = 1;
@@ -157,7 +160,8 @@ public:
         auto &codec = params_.mfx;
         codec.CodecId = hevc ? MFX_CODEC_HEVC : MFX_CODEC_AVC;
         codec.CodecProfile = hevc ? MFX_PROFILE_HEVC_MAIN : MFX_PROFILE_AVC_HIGH;
-        codec.CodecLevel = hevc ? MFX_LEVEL_HEVC_41 : MFX_LEVEL_AVC_42;
+        codec.CodecLevel = hevc ? (needsHevc51(width, height, fps) ? MFX_LEVEL_HEVC_51 : MFX_LEVEL_HEVC_41)
+                                : MFX_LEVEL_AVC_42;
         codec.TargetUsage = MFX_TARGETUSAGE_BALANCED;
         codec.RateControlMethod = MFX_RATECONTROL_CBR;
         codec.TargetKbps = mfxU16((bitrate + 999) / 1000);
@@ -182,7 +186,9 @@ public:
         surface_.Data.Y = pixels_.data();
         surface_.Data.UV = pixels_.data() + info.Width * info.Height;
         surface_.Data.Pitch = info.Width;
-        bytes_.resize(MaxH264FrameBytes);
+        // QSV checks the capacity against its VBV before writing even a tiny
+        // IDR. The scratch space can exceed the access unit limit on the wire.
+        bytes_.resize(hevc && codec.CodecLevel == MFX_LEVEL_HEVC_51 ? 16 * 1024 * 1024 : MaxH264FrameBytes);
         // Verify the real first access unit before offering this adapter.
         firstFrame_ = encode(fps, bitrate, true, nullptr,
                              [](void *, uint8_t *, int, uint8_t *, int) { return true; },
@@ -192,7 +198,9 @@ public:
 
     bool encode(int fps, uint32_t bitrate, bool key, void *context, FillNv12 fill, WriteH264 write)
     {
-        if (!ready_ || !validRate(fps, bitrate) || !fill || !write || surface_.Data.Locked)
+        if (!ready_ || !(hevc ? validHevcRate(surface_.Info.CropW, surface_.Info.CropH, fps, bitrate) &&
+                                (fps > 60) == (surface_.Info.FrameRateExtN > 60)
+                              : validRate(fps, bitrate)) || !fill || !write || surface_.Data.Locked)
             return false;
         auto &codec = params_.mfx;
         const auto kbps = mfxU16((bitrate + 999) / 1000);
@@ -235,7 +243,7 @@ public:
             shutdown();
             return false;
         }
-        if (!output.DataLength || output.DataOffset > bytes_.size() ||
+        if (!output.DataLength || output.DataLength > MaxH264FrameBytes || output.DataOffset > bytes_.size() ||
             output.DataLength > bytes_.size() - output.DataOffset)
             return false;
         const auto *data = output.Data + output.DataOffset;
@@ -243,7 +251,7 @@ public:
         if (key && !idr)
             return false;
         if (hevc) {
-            if (!validHevcUnit(data, output.DataLength, idr))
+            if (!validHevcUnit(data, output.DataLength, idr, codec.CodecLevel == MFX_LEVEL_HEVC_51 ? 153 : 123))
                 return false;
         } else if (idr) {
             bool high42 = false;
@@ -272,6 +280,7 @@ class Decoder : private HardwareSession {
     std::vector<mfxMemId> ids_;
     std::vector<mfxHDLPair> handles_;
     D3D11DecodedFrames frames_;
+    mfxU16 level_ = 0;
     bool ready_ = false;
 
     void clear()
@@ -298,14 +307,22 @@ class Decoder : private HardwareSession {
             return coded == ((visible + 15) & ~15) ||
                    (hevc && (coded == ((visible + 31) & ~31) || coded == ((visible + 63) & ~63)));
         };
-        if (!validH264Size(info.CropW, info.CropH) || info.CropX || info.CropY ||
+        if (!validVideoSize(info.CropW, info.CropH, hevc) || info.CropX || info.CropY ||
             !aligned(info.Width, info.CropW) || !aligned(info.Height, info.CropH) ||
             info.FourCC != MFX_FOURCC_NV12 || info.ChromaFormat != MFX_CHROMAFORMAT_YUV420 ||
             info.PicStruct != MFX_PICSTRUCT_PROGRESSIVE)
             return false;
-        if (ready_ && surfaces_[0].Info.CropW == info.CropW && surfaces_[0].Info.CropH == info.CropH &&
-            surfaces_[0].Info.Width == info.Width && surfaces_[0].Info.Height == info.Height)
-            return true;
+        // A 60 -> 120 fps transition can change the HEVC level even at the
+        // same picture size. The old decoder then rejects the first IDR.
+        if (ready_) {
+            const auto &current = surfaces_.front().Info;
+            const bool sameTiming = current.FrameRateExtN == info.FrameRateExtN &&
+                                    current.FrameRateExtD == info.FrameRateExtD;
+            if ((!hevc || (level_ == params.mfx.CodecLevel && sameTiming)) &&
+                current.CropW == info.CropW && current.CropH == info.CropH &&
+                current.Width == info.Width && current.Height == info.Height)
+                return true;
+        }
         clear();
         params.AsyncDepth = 1;
         params.IOPattern = MFX_IOPATTERN_OUT_VIDEO_MEMORY;
@@ -332,6 +349,7 @@ class Decoder : private HardwareSession {
             surfaces_[i].Info = info;
             surfaces_[i].Data.MemId = ids_[i];
         }
+        level_ = params.mfx.CodecLevel;
         const auto status = api.decodeInit(session, &params);
         ready_ = status >= MFX_ERR_NONE;
         if (!accepted(status, "decode_init"))
@@ -437,7 +455,7 @@ public:
         if (found == ids_.end() || info.CropX || info.CropY || info.PicStruct != MFX_PICSTRUCT_PROGRESSIVE ||
             info.FourCC != MFX_FOURCC_NV12)
             return false;
-        return frames_.deliver(pictures_.Get(), UINT(found - ids_.begin()), info.CropW, info.CropH, *out);
+        return frames_.deliver(pictures_.Get(), UINT(found - ids_.begin()), info.CropW, info.CropH, *out, hevc);
     }
 };
 

@@ -32,6 +32,16 @@ struct VideoOption {
         if (profile != StreamProfile::HevcMain && profile != StreamProfile::AvcHigh &&
             profile != StreamProfile::AvcConstrainedBaseline)
             return false;
+        if (profile == StreamProfile::HevcMain) {
+            for (int i = GameTier; i <= LastTier; ++i) {
+                const auto &q = VideoQualities[i];
+                const auto samples = q.limit.width * q.limit.height * q.fps;
+                if ((tiers & (1u << i)) && level < (samples > 267'386'880 ? 153 : 150))
+                    return false;
+            }
+        } else if (tiers >> (GameTier + 1)) {
+            return false;
+        }
         if (software())
             return adapter == -1 && profile != StreamProfile::HevcMain &&
                    backend == (sending ? VideoBackend::OpenH264 : VideoBackend::FFmpeg);
@@ -66,7 +76,7 @@ inline VideoCodec selectNativeCodec(const VideoOffer &encoders, const VideoOffer
     if (encoders.hevc >= 0 && decoders.hevc >= 0 &&
         (encoders.avc < 0 || decoders.avc < 0 ||
          adapterPriority(encoders.hevc, decoders.hevc, true) < adapterPriority(encoders.avc, decoders.avc, false)))
-        return VideoCodec::H265Main41;
+        return (encoders.hevcTiers & decoders.hevcTiers) ? VideoCodec::H265Main51 : VideoCodec::H265Main41;
     return selectVideoCodec(encoders.codecs(), decoders.codecs());
 }
 
@@ -77,7 +87,7 @@ inline std::vector<VideoRoute> videoRoutes(std::span<const VideoOption> encoders
                                            int ceiling, bool requestGame = false)
 {
     std::vector<VideoRoute> routes;
-    if (ceiling < 0 || ceiling > GameTier)
+    if (ceiling < 0 || ceiling > LastTier)
         return routes;
     for (const auto &encoder : encoders) {
         if (!encoder.valid(true))

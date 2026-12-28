@@ -607,8 +607,10 @@ void Session::acceptConnections()
             message.insert("h264_high51", true);
             if (videoFactory_.nativeOffer)
                 message.insert("native_video_version", 3);
-            if (videoFactory_.canRecover())
+            if (videoFactory_.canRecover()) {
                 message.insert("video_recovery", 1);
+                message.insert("hevc_tiers_version", 1);
+            }
             if (videoFactory_.h264Fallback)
                 message.insert("h264_fallback_version", 2);
         }
@@ -950,11 +952,12 @@ SessionDetails Session::details() const
     current.audio = videoProfile_.audio;
     if (videoReady_) {
         current.videoCodec = videoProfile_.codec == VideoCodec::Vp8Libvpx ? "VP8"
-                           : videoProfile_.codec == VideoCodec::H265Main41 ? "H.265" : "H.264";
-        current.hardwareVideo = isHardwareH264(videoProfile_.codec) || videoProfile_.codec == VideoCodec::H265Main41;
+                           : isHevc(videoProfile_.codec) ? "H.265" : "H.264";
+        current.hardwareVideo = isHardwareH264(videoProfile_.codec) || isHevc(videoProfile_.codec);
         current.openH264Encoder = softwareEncoder(videoProfile_.codec);
         current.ffmpegDecoder = softwareDecoder(videoProfile_.codec);
-        current.gameSupported = current.qualitySupported && videoProfile_.codec == VideoCodec::H264High51;
+        current.extraQualityTiers = current.qualitySupported ? extraQualityTiers() : 0;
+        current.gameSupported = current.extraQualityTiers & (1 << GameTier);
     }
     return current;
 }
@@ -1390,7 +1393,10 @@ void Session::probeVideo(std::function<void(NativePlan)> complete)
             finish(tr("设备连接验证超时。"), "close");
             return;
         }
-        const auto plan = watcher->result();
+        auto plan = watcher->result();
+        // Retain the four-field v3 wire format for older peers, including recovery.
+        if (!recovery_.extendedHevc)
+            plan.offer.hevcTiers = 0;
         if (videoTrace_)
             traceVideo("video_probe", {{"elapsed_ms", elapsed.elapsed()}, {"cache_hits", plan.cacheHits},
                                        {"initial", initial}, {"available", plan.offer.valid()}});
@@ -1486,7 +1492,7 @@ bool Session::receiveRecovery(QJsonObject message)
     if (type == "video_recover_decoders" && role_ == Host && r.phase == Recovery::Probing &&
         !r.remote.valid() && fields.size() == 1) {
         r.remote = readNativeOffer(fields.value("offer"));
-        if (!r.remote.valid())
+        if (!r.remote.valid() || (r.remote.hevcTiers && !r.extendedHevc))
             return false;
         selectRecovery();
         return true;
@@ -1495,8 +1501,10 @@ bool Session::receiveRecovery(QJsonObject message)
         fields.size() == 3 && fields.value("decoders") == nativeOfferFields(r.plan.offer)) {
         const auto encoders = readNativeOffer(fields.value("encoders"));
         const auto codec = selectNativeCodec(encoders, r.plan.offer);
-        if (codec == VideoCodec::None || fields.value("codec").toInt() != int(codec))
+        if ((encoders.hevcTiers && !r.extendedHevc) || codec == VideoCodec::None ||
+            fields.value("codec").toInt() != int(codec))
             return false;
+        r.remote = encoders;
         videoProfile_.codec = codec;
         r.phase = Recovery::Restarting;
         startVideo();
@@ -1618,12 +1626,19 @@ bool Session::receiveVideoDescription(const QJsonObject &message)
     return true;
 }
 
+int Session::extraQualityTiers() const
+{
+    if (videoProfile_.codec == VideoCodec::H265Main51)
+        return recovery_.plan.offer.hevcTiers & recovery_.remote.hevcTiers;
+    return videoProfile_.codec == VideoCodec::H264High51 ? 1 << GameTier : 0;
+}
+
 bool Session::requestQuality(int index)
 {
     if (role_ != Viewer || recoveringVideo() || softwareH264(videoProfile_.codec) ||
         state() != Connected || !videoReady_ || !hasPreviewFrame() ||
         !hostDetails_.qualitySupported || heartbeatDeadline_.hasExpired() ||
-        (index == GameTier && videoProfile_.codec != VideoCodec::H264High51) || !qualityState_.canRequest(index))
+        !qualityState_.canRequest(index) || (index >= GameTier && !(extraQualityTiers() & (1 << index))))
         return false;
     qualityState_.beginRequest(index);
     if (!sendQuality("video_quality", index)) {
@@ -1649,7 +1664,7 @@ bool Session::receiveQuality(const QJsonObject &message)
     const int index = message.value("tier").toInt(-1);
     const int sequence = message.value("seq").toInt();
     if (softwareH264(videoProfile_.codec) || !VideoQualityState::validTier(index) || sequence <= 0 ||
-        (index == GameTier && videoProfile_.codec != VideoCodec::H264High51))
+        (index >= GameTier && !(extraQualityTiers() & (1 << index))))
         return false;
     const auto purpose = qualityPurpose(message.value("type").toString(), sequence, index)
         + (recovery_.round ? "/" + mediaTranscript().attempt.toHex() : QByteArray{});
@@ -1742,13 +1757,14 @@ void Session::pollVideo()
         }
         if (videoTrace_)
             traceVideo("video_start", {{"hardware_h264", isHardwareH264(videoProfile_.codec)},
-                                       {"hardware_h265", videoProfile_.codec == VideoCodec::H265Main41},
+                                       {"hardware_h265", isHevc(videoProfile_.codec)},
+                                       {"hevc_tiers", isHevc(videoProfile_.codec) ? extraQualityTiers() : 0},
                                        {"h264_high51", videoProfile_.codec == VideoCodec::H264High51},
                                        {"openh264_encoder", softwareEncoder(videoProfile_.codec)},
                                        {"ffmpeg_decoder", softwareDecoder(videoProfile_.codec)},
                                        {"audio", videoProfile_.audio}, {"loopback", socket_->peerAddress().isLoopback()}});
         const auto codec = videoProfile_.codec == VideoCodec::Vp8Libvpx ? tr("VP8 软件编解码")
-            : videoProfile_.codec == VideoCodec::H265Main41 ? tr("H.265 硬件编解码")
+            : isHevc(videoProfile_.codec) ? tr("H.265 硬件编解码")
             : softwareH264(videoProfile_.codec) ? tr("H.264 · 720p30") : tr("H.264 硬件编解码");
         transition(Connected, recoveringVideo() ? tr("正在等待恢复后的新画面。") : videoProfile_.audio ? tr("WebRTC 视频已连接（%1 + Opus 系统声音）。").arg(codec)
                                                   : tr("WebRTC 视频已连接（%1）。").arg(codec));
@@ -1882,6 +1898,7 @@ void Session::receiveHello(const QJsonObject &message)
             message.value("native_video_version").toInt() == 3) {
             if (videoFactory_.canRecover() && message.value("video_recovery").toInt() == 1) {
                 recovery_.phase = Recovery::Armed;
+                recovery_.extendedHevc = message.value("hevc_tiers_version").toInt() == 1;
                 request.insert("video_recovery", 1);
             }
             probeVideo([this, request](NativePlan plan) mutable {
@@ -1966,6 +1983,7 @@ void Session::receiveRequest(const QJsonObject &message)
     const auto requestDomain = native ? nativeRequestPurpose(nativeDecoders, recovery) : requestPurpose(decoders, fallback);
     if (!validPasswordProof(proof) || transcript_.viewerNonce.isEmpty() ||
         (siteMode() && fingerprint(transcript_.viewerKey) != sitePeers_.value(socket_->peerAddress().toString()).fingerprint) ||
+        (nativeDecoders.hevcTiers && !recovery) ||
         (recovery && (!native || !videoFactory_.canRecover() || message.value("video_recovery").toInt() != 1)) ||
         (native && (!videoFactory_.nativeOffer || !nativeDecoders.valid() || fallback || message.contains("video_decoders"))) ||
         message.contains("native_encoders_v3") ||
@@ -1978,6 +1996,8 @@ void Session::receiveRequest(const QJsonObject &message)
     if (native) {
         if (recovery)
             recovery_.phase = Recovery::Armed;
+        recovery_.extendedHevc = nativeDecoders.hevcTiers != 0;
+        recovery_.remote = nativeDecoders;
         probeVideo([this, proof, nativeDecoders](NativePlan plan) {
             // A scheduled password refresh can run while the driver is busy.
             if (!validPasswordProof(proof)) {
@@ -2089,6 +2109,12 @@ void Session::receiveAuthorization(const QJsonObject &message)
     if (rtc) {
         const auto offered = message.value(h264Fallback_ ? "h264_encoders_v2" : "video_encoders");
         const auto nativeEncoders = readNativeOffer(message.value("native_encoders_v3"));
+        if (nativeEncoders.hevcTiers && (!recovery || !nativeDecoders_.hevcTiers)) {
+            finish(tr("视频编解码能力或协商结果不匹配。"), "close");
+            return;
+        }
+        recovery_.remote = nativeEncoders;
+        recovery_.extendedHevc = nativeDecoders_.hevcTiers != 0;
         const auto encoders = native ? nativeEncoders.codecs()
                             : requestedDecoders_ ? readVideoCodecs(offered, h264Fallback_)
                                                 : VideoCodecs(VideoCodec::Vp8Libvpx);

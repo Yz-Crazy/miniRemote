@@ -763,6 +763,13 @@ private slots:
             QSKIP("RTC DLL has no optional HEVC factory");
         bridgeLoopback<true>(false);
     }
+
+    void nativeHevc51BridgeLoopback()
+    {
+        if (!QLibrary::resolve("miniremote_m0_rtc", "remoteVideoCreateHevc51V1"))
+            QSKIP("RTC DLL has no optional HEVC Main 5.1 route");
+        bridgeLoopback<true>(true, true);
+    }
 #endif
 
 private:
@@ -777,7 +784,7 @@ private:
     }
 
     template<bool Hevc>
-    void bridgeLoopback(bool game)
+    void bridgeLoopback(bool game, bool extended = false)
     {
         struct Probe {
             std::atomic_int encoded{0};
@@ -843,8 +850,24 @@ private:
             QLibrary::resolve("miniremote_m0_rtc", Hevc ? "remoteVideoCreateHevcV1" : "remoteVideoCreateHigh51"))
             : &remoteVideoCreateV6;
         QVERIFY(create);
-        Peer host(create(true, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
-        Peer viewer(create(false, loopback, loopback, false, false, &fixture), remoteVideoDestroy);
+        RemoteVideoRoute route{};
+        route.context = &probe;
+        route.hevc = true;
+        route.api = fixture;
+        route.openEncoder = [](void *, int w, int h, int, uint32_t) -> void * {
+            return w == 320 && h == 180 ? new Pixels{} : nullptr;
+        };
+        route.openDecoder = [](void *) -> void * { return new Pixels{}; };
+        const auto open = [&](bool sending) {
+            if (extended) {
+                const auto routed = reinterpret_cast<decltype(&remoteVideoCreateHevc51V1)>(
+                    QLibrary::resolve("miniremote_m0_rtc", "remoteVideoCreateHevc51V1"));
+                return routed(sending, loopback, loopback, false, false, &route);
+            }
+            return create(sending, loopback, loopback, false, false, &fixture);
+        };
+        Peer host(open(true), remoteVideoDestroy);
+        Peer viewer(open(false), remoteVideoDestroy);
         QVERIFY(host && viewer);
         QVERIFY(!remoteVideoCanSubmit(host.get(), nullptr, nullptr));
         int leases = 0;
@@ -861,8 +884,8 @@ private:
         QImage input(321, 181, QImage::Format_RGB32);
         input.fill(Qt::red);
         QImage output;
-        const QByteArray level = Hevc ? "level-id=123" : game ? "profile-level-id=640033" : "profile-level-id=64002a";
-        const QByteArray wrongLevel = Hevc ? "level-id=120" : game ? "profile-level-id=64002a" : "profile-level-id=640033";
+        const QByteArray level = extended ? "level-id=153" : Hevc ? "level-id=123" : game ? "profile-level-id=640033" : "profile-level-id=64002a";
+        const QByteArray wrongLevel = extended ? "level-id=123" : Hevc ? "level-id=120" : game ? "profile-level-id=64002a" : "profile-level-id=640033";
         bool configured = false;
         QElapsedTimer timer;
         timer.start();
@@ -893,9 +916,20 @@ private:
             }
             if (sent && received) {
                 if (!configured) {
-                    QVERIFY(!remoteVideoSetQuality(host.get(), 120, 16'000'001));
-                    QVERIFY(!remoteVideoSetQuality(host.get(), 60, 8'000'001));
+                    if (extended) {
+                        QVERIFY(!remoteVideoSetQuality(host.get(), 120, 30'000'001));
+                        QVERIFY(!remoteVideoSetQuality(host.get(), 60, 40'000'001));
+                        for (const auto &q : VideoQualities)
+                            QVERIFY(remoteVideoSetQuality(host.get(), q.fps, q.maxBitrate));
+                    } else {
+                        QVERIFY(!remoteVideoSetQuality(host.get(), 120, 16'000'001));
+                        QVERIFY(!remoteVideoSetQuality(host.get(), 60, 8'000'001));
+                    }
                     QCOMPARE(remoteVideoSetQuality(host.get(), 120, 16'000'000), game);
+                    auto invalid = texture;
+                    invalid.width = 3840;
+                    invalid.height = 2160;
+                    QVERIFY(!remoteVideoSendTexture(host.get(), &invalid));
                     configured = true;
                 }
                 QVERIFY(!remoteVideoCanSubmit(viewer.get(), nullptr, nullptr));
