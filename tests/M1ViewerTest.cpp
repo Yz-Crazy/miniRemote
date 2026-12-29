@@ -669,7 +669,15 @@ private slots:
             frame.fill(Qt::blue);
             return frame;
         });
-        QVERIFY(host.setInputReceiver([&](const InputEvent &event) { events.append(event); }));
+        // The software renderer can generate hover moves on each preview update.
+        // Check the reliable stream independently, as in mouseForwarding().
+        int moves = 0;
+        QVERIFY(host.setInputReceiver([&](const InputEvent &event) {
+            if (event.type == InputEvent::Move)
+                ++moves;
+            else
+                events.append(event);
+        }));
         host.grantControl(true);
         QVERIFY2(host.startListening(0), qPrintable(host.status()));
         QQmlApplicationEngine engine;
@@ -727,7 +735,6 @@ private slots:
         QTRY_VERIFY(std::count_if(events.cbegin(), events.cend(), [](const InputEvent &event) {
             return event.type == InputEvent::ButtonUp;
         }) == 1);
-        events.removeIf([](const InputEvent &event) { return event.type == InputEvent::Move; });
         QCOMPARE(events.size(), 2);
         QCOMPARE(events.first().type, InputEvent::ButtonDown);
         QCOMPARE(events.last().type, InputEvent::ButtonUp);
@@ -762,6 +769,11 @@ private slots:
         QVERIFY(mouse->property("checked").toBool());
         QVERIFY(toggle->property("checked").toBool());
         QVERIFY(!preview->keyboardSession() && !preview->mouseSession());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QTRY_VERIFY(preview->hasActiveFocus() && preview->keyboardSession() && preview->mouseSession());
+        click(quality);
+        QTRY_VERIFY(menu->property("visible").toBool());
         auto *presets = menu->findChild<QObject *>("qualityPresets");
         auto *apply = menu->findChild<QQuickItem *>("qualityApply");
         QVERIFY(presets && apply);
@@ -780,12 +792,19 @@ private slots:
         QCOMPARE(preview->frameSize(), QSize(320, 180));
         QVERIFY(toggle->property("checked").toBool() && mouse->property("checked").toBool());
         events.clear();
-        if (!toggle->property("checked").toBool())
-            click(toggle);
-        if (!mouse->property("checked").toBool())
-            click(mouse);
         QTRY_COMPARE(preview->keyboardSession(), &presentation);
         QTRY_COMPARE(preview->mouseSession(), &presentation);
+        moves = 0;
+        QTest::keyClick(window, Qt::Key_Semicolon);
+        QTRY_COMPARE(events.size(), 2);
+        qInfo() << "Post-quality keyboard events:" << events.size() << "mouse moves:" << moves;
+        QCOMPARE(events.first(), (InputEvent{InputEvent::KeyDown, 0xba}));
+        QCOMPARE(events.last(), (InputEvent{InputEvent::KeyUp, 0xba}));
+        QTest::mouseClick(window, Qt::LeftButton, {}, point);
+        QTRY_COMPARE(events.size(), 4);
+        QCOMPARE(events.at(2).type, InputEvent::ButtonDown);
+        QCOMPARE(events.at(3).type, InputEvent::ButtonUp);
+        events.clear();
         QTest::keyPress(window, Qt::Key_Shift);
         QTest::keyPress(window, Qt::Key_W);
         QTRY_COMPARE(events.size(), 2);
@@ -870,6 +889,22 @@ private slots:
             const auto background = marker();
             QVERIFY(viewer.sendInput({InputEvent::Move, 0, 32768, 16384}));
             QTRY_COMPARE(marker(), QColor(Qt::cyan));
+            if (attempt == 1) {
+                auto *hostWindow = qobject_cast<QQuickWindow *>(window);
+                QVERIFY(hostWindow);
+                // Hold each state longer than the session's two-second heartbeat deadline.
+                for (const auto state : {QWindow::Minimized, QWindow::Maximized, QWindow::Windowed}) {
+                    hostWindow->setVisibility(state);
+                    QTRY_COMPARE(hostWindow->visibility(), state);
+                    QTest::qWait(2300);
+                    QVERIFY2(host.state() == Session::Connected, qPrintable(host.status()));
+                    QVERIFY2(viewer.state() == Session::Connected, qPrintable(viewer.status()));
+                    QVERIFY(viewer.sendInput({InputEvent::Move, 0, 0, 0}));
+                    QTRY_COMPARE(marker(), background);
+                    QVERIFY(viewer.sendInput({InputEvent::Move, 0, 32768, 16384}));
+                    QTRY_COMPARE(marker(), QColor(Qt::cyan));
+                }
+            }
             QVERIFY(viewer.sendInput({InputEvent::ButtonDown, 1, 32768, 16384}));
             QTRY_COMPARE(marker(), QColor(Qt::yellow));
             if (attempt == 1) {

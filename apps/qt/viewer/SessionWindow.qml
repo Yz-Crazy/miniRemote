@@ -167,6 +167,8 @@ ApplicationWindow {
             Button {
                 id: qualityButton
                 objectName: "qualityButton"
+                // A mouse press precedes the popup becoming visible.
+                focusPolicy: Qt.TabFocus
                 visible: remoteWindow.info.qualitySupported === true
                 enabled: visible && remoteWindow.info.videoReady && remoteWindow.presentation.hasPreviewFrame
                          && !remoteWindow.info.qualityPending
@@ -193,9 +195,11 @@ ApplicationWindow {
                     x: Math.max(-qualityButton.x - controls.x + 10, qualityButton.width - width)
                     y: qualityButton.height + 6
                     padding: 14
-                    // Keep the preview focused while changing quality so active
-                    // keyboard and mouse forwarding are not revoked by the popup.
-                    focus: false
+                    focus: true
+                    onClosed: {
+                        if (forwardKeyboard.enabled && forwardKeyboard.checked)
+                            preview.forceActiveFocus()
+                    }
                     closePolicy: Popup.CloseOnPressOutsideParent | Popup.CloseOnEscape
                     onAboutToShow: {
                         sessionInfo.close()
@@ -346,12 +350,9 @@ ApplicationWindow {
         // never reach the remote desktop.
         mouseSession: forwardMouse.enabled && forwardMouse.checked && !qualityMenu.visible
                       ? remoteWindow.presentation : null
-        keyboardSession: forwardKeyboard.enabled && forwardKeyboard.checked && !qualityMenu.visible
+        keyboardSession: forwardKeyboard.enabled && forwardKeyboard.checked && activeFocus && !qualityMenu.visible
                         ? remoteWindow.presentation : null
         onActiveFocusChanged: {
-            // Toolbar and quality controls may take focus while the session
-            // window remains active. Release input after leaving the session
-            // window, while preserving the choices during the quality popup.
             if (!activeFocus && !qualityMenu.visible) {
                 forwardKeyboard.checked = false
                 if (gameMouse)
