@@ -1,4 +1,5 @@
 .DS_Store
 /out/
 /artifacts/
+/双机测试日志/
 /CMakeUserPresets.json

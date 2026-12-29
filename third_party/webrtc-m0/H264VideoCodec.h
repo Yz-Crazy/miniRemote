@@ -6,6 +6,7 @@
 #include "api/make_ref_counted.h"
 #include "api/video/encoded_image.h"
 #include "api/video/i420_buffer.h"
+#include "api/video/video_timing.h"
 #include "api/video_codecs/video_decoder_factory.h"
 #include "api/video_codecs/video_encoder_factory.h"
 #include "modules/video_coding/codecs/interface/common_constants.h"
@@ -250,6 +251,8 @@ public:
         image._encodedWidth = width_;
         image._encodedHeight = height_;
         image.SetRtpTimestamp(frame.rtp_timestamp());
+        // Request immediate playout when the peer negotiated the RTP extension.
+        image.SetPlayoutDelay(webrtc::VideoPlayoutDelay::Minimal());
         image.capture_time_ms_ = frame.timestamp_us() / 1000;
         const bool key = image.IsKey();
         if (needKey_ && !key)

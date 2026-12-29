@@ -921,6 +921,7 @@ private:
         QImage input(321, 181, QImage::Format_RGB32);
         input.fill(Qt::red);
         QImage output;
+        constexpr auto playoutDelay = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay";
         const QByteArray level = Hevc ? "level-id=" + QByteArray::number(idc ? idc : extended ? 153 : 123)
                                        : "profile-level-id=6400" + QByteArray::number(idc ? idc : game ? 51 : 42, 16);
         const QByteArray wrongLevel = extended ? "level-id=123" : Hevc ? "level-id=120" : game ? "profile-level-id=64002a" : "profile-level-id=640033";
@@ -936,6 +937,7 @@ private:
             if (offer) {
                 QByteArray altered(offer);
                 QVERIFY(altered.contains(level));
+                QVERIFY(altered.contains(playoutDelay));
                 altered.replace(level, wrongLevel);
                 QVERIFY(!remoteVideoDescribe(viewer.get(), altered.constData()));
                 if constexpr (Hevc) {
@@ -950,6 +952,7 @@ private:
             }
             if (answer) {
                 QVERIFY(QByteArrayView(answer).contains(level));
+                QVERIFY(QByteArrayView(answer).contains(playoutDelay));
                 QVERIFY(remoteVideoDescribe(host.get(), answer));
             }
             if (sent && received) {
@@ -970,6 +973,8 @@ private:
                     QCOMPARE(remoteVideoSetQuality(host.get(), 90, 8'000'000), idc != 0);
                     QCOMPARE(remoteVideoSetQuality(host.get(), 144, 8'000'000), idc != 0);
                     QCOMPARE(remoteVideoSetQuality(host.get(), 120, 16'000'000), game);
+                    if (!game)
+                        QVERIFY(remoteVideoSetQuality(host.get(), 60, 8'000'000));
                     auto invalid = texture;
                     invalid.width = idc >= 156 ? 3842 : 3840;
                     invalid.height = 2160;
@@ -993,33 +998,32 @@ private:
         QCOMPARE(output.size(), QSize(320, 180));
         QVERIFY(output.pixelColor(50, 50).red() > 200);
         QVERIFY(probe.encoded > 0);
-        if (game) {
-            QCOMPARE(probe.fps.load(), 120);
-            if (idc) {
-                for (int fps : {90, 144}) {
-                    QVERIFY(remoteVideoSetQuality(host.get(), fps, 8'000'000));
-                    timer.restart();
-                    while (probe.fps != fps && timer.elapsed() < 3000) {
-                        if (remoteVideoCanSubmit(host.get(), nullptr, nullptr)) {
-                            QVERIFY(remoteVideoSendTexture(host.get(), &texture));
-                            ++leases;
-                        }
-                        QTest::qWait(10);
+        QCOMPARE(probe.fps.load(), game ? 120 : 60);
+        if (idc) {
+            for (int fps : {90, 144}) {
+                QVERIFY(remoteVideoSetQuality(host.get(), fps, 8'000'000));
+                timer.restart();
+                while (probe.fps != fps && timer.elapsed() < 3000) {
+                    if (remoteVideoCanSubmit(host.get(), nullptr, nullptr)) {
+                        QVERIFY(remoteVideoSendTexture(host.get(), &texture));
+                        ++leases;
                     }
-                    QCOMPARE(probe.fps.load(), fps);
+                    QTest::qWait(10);
                 }
+                QCOMPARE(probe.fps.load(), fps);
             }
-            QVERIFY(remoteVideoSetQuality(host.get(), 60, 8'000'000));
-            timer.restart();
-            while (probe.fps > 60 && timer.elapsed() < 3000) {
-                if (remoteVideoCanSubmit(host.get(), nullptr, nullptr)) {
-                    QVERIFY(remoteVideoSendTexture(host.get(), &texture));
-                    ++leases;
-                }
-                QTest::qWait(33);
-            }
-            QVERIFY(probe.fps > 0 && probe.fps <= 60);
         }
+        const int targetFps = game ? 60 : 30;
+        QVERIFY(remoteVideoSetQuality(host.get(), targetFps, 8'000'000));
+        timer.restart();
+        while (probe.fps != targetFps && timer.elapsed() < 3000) {
+            if (remoteVideoCanSubmit(host.get(), nullptr, nullptr)) {
+                QVERIFY(remoteVideoSendTexture(host.get(), &texture));
+                ++leases;
+            }
+            QTest::qWait(33);
+        }
+        QCOMPARE(probe.fps.load(), targetFps);
         QVERIFY(!probe.fallback);
         QVERIFY(!remoteVideoSendTexture(viewer.get(), &texture));
         texture.width = 321;

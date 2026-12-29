@@ -634,7 +634,9 @@ bool remoteVideoSetQuality(RemoteVideo *video, int fps, int maxBitrate)
             applied.encodings.front().scale_resolution_down_by != 1.0 ||
             applied.degradation_preference != parameters.degradation_preference)
             return false;
-        video->hardware->targetFps = (extended || game || video->hardware->software) ? fps : 0;
+        // A quiet desktop lowers WebRTC's measured input rate. Keep the negotiated
+        // encoder cadence so those fluctuations don't reset QSV and force IDRs.
+        video->hardware->targetFps = fps;
         return true;
     });
 }
