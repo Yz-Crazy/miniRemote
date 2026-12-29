@@ -45,6 +45,25 @@ public:
     }
 
 private:
+    bool reopenCapture(DxgiCapture &capture)
+    {
+        cached_.reset();
+        pool_ = {};
+        staging_.Reset();
+        context_.Reset();
+        rotation_ = 0;
+        const auto result = capture.open();
+        if (FAILED(result.code))
+            return false;
+        switch (capture.source().duplication.Rotation) {
+        case DXGI_MODE_ROTATION_ROTATE90: rotation_ = 90; break;
+        case DXGI_MODE_ROTATION_ROTATE180: rotation_ = 180; break;
+        case DXGI_MODE_ROTATION_ROTATE270: rotation_ = 270; break;
+        default: break;
+        }
+        return true;
+    }
+
     void fail(DxgiCapture::Result result)
     {
         {
@@ -162,6 +181,14 @@ private:
                 }
             });
             if (FAILED(result.code) && result.code != DXGI_ERROR_WAIT_TIMEOUT) {
+                // Desktop duplication is invalidated by display mode changes and
+                // some top-level window state transitions. Recreate the capture
+                // session while keeping the WebRTC session alive.
+                if (result.code == DXGI_ERROR_ACCESS_LOST || result.code == DXGI_ERROR_SESSION_DISCONNECTED ||
+                    result.code == DXGI_ERROR_INVALID_CALL) {
+                    if (reopenCapture(capture))
+                        continue;
+                }
                 fail(result);
                 return;
             }

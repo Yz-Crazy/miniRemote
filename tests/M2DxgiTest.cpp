@@ -643,7 +643,8 @@ private slots:
             }
         }
         if (testRecovery) {
-            click(mouse);
+            if (!mouse->property("checked").toBool())
+                click(mouse);
             QTRY_VERIFY(game->isEnabled());
             click(game);
             QTRY_VERIFY(preview->gameMouse());

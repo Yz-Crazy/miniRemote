@@ -759,6 +759,8 @@ private slots:
         QVERIFY(quality && menu && quality->isEnabled());
         click(quality);
         QTRY_VERIFY(menu->property("visible").toBool());
+        QVERIFY(mouse->property("checked").toBool());
+        QVERIFY(toggle->property("checked").toBool());
         QVERIFY(!preview->keyboardSession() && !preview->mouseSession());
         auto *presets = menu->findChild<QObject *>("qualityPresets");
         auto *apply = menu->findChild<QQuickItem *>("qualityApply");
@@ -772,13 +774,16 @@ private slots:
         click(apply);
         QTRY_COMPARE(presentation.sessionInfo().value("qualityIndex").toInt(), 1);
         QTRY_VERIFY(!menu->property("visible").toBool());
+        QTRY_VERIFY(preview->keyboardSession() && preview->mouseSession());
         QCOMPARE(host.videoQuality().limit.width, 1920);
         QCOMPARE(host.videoQuality().limit.height, 1080);
         QCOMPARE(preview->frameSize(), QSize(320, 180));
-        QVERIFY(!toggle->property("checked").toBool() && !mouse->property("checked").toBool());
+        QVERIFY(toggle->property("checked").toBool() && mouse->property("checked").toBool());
         events.clear();
-        click(toggle);
-        click(mouse);
+        if (!toggle->property("checked").toBool())
+            click(toggle);
+        if (!mouse->property("checked").toBool())
+            click(mouse);
         QTRY_COMPARE(preview->keyboardSession(), &presentation);
         QTRY_COMPARE(preview->mouseSession(), &presentation);
         QTest::keyPress(window, Qt::Key_Shift);

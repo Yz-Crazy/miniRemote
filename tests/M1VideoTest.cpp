@@ -200,6 +200,25 @@ private slots:
         QCOMPARE(sent, QList<int>({16, 87, 65, -87, -87, -87, -16, -87}));
     }
 
+    void desktopKeyboardMapsWindowsPunctuation()
+    {
+        QCOMPARE(DesktopKeyboard::virtualKey(Qt::Key_Semicolon), 0xba);
+        QCOMPARE(DesktopKeyboard::virtualKey(Qt::Key_Plus), 0xbb);
+        QCOMPARE(DesktopKeyboard::virtualKey(Qt::Key_Comma), 0xbc);
+        QCOMPARE(DesktopKeyboard::virtualKey(Qt::Key_Minus), 0xbd);
+        QCOMPARE(DesktopKeyboard::virtualKey(Qt::Key_Period), 0xbe);
+        QCOMPARE(DesktopKeyboard::virtualKey(Qt::Key_Slash), 0xbf);
+        QCOMPARE(DesktopKeyboard::virtualKey(Qt::Key_QuoteLeft), 0xc0);
+        QCOMPARE(DesktopKeyboard::virtualKey(Qt::Key_BracketLeft), 0xdb);
+        QCOMPARE(DesktopKeyboard::virtualKey(Qt::Key_Backslash), 0xdc);
+        QCOMPARE(DesktopKeyboard::virtualKey(Qt::Key_BracketRight), 0xdd);
+        QCOMPARE(DesktopKeyboard::virtualKey(Qt::Key_Apostrophe), 0xde);
+        for (const qint16 key : {qint16(0xba), qint16(0xbb), qint16(0xbc), qint16(0xbd), qint16(0xbe),
+                                 qint16(0xbf), qint16(0xc0), qint16(0xdb), qint16(0xdc), qint16(0xdd),
+                                 qint16(0xde)})
+            QVERIFY(DesktopKeyboard::supported(key));
+    }
+
     void desktopMouseLoopbackIsReadOnly()
     {
         QTemporaryDir data;

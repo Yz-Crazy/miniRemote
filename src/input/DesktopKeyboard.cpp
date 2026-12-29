@@ -18,6 +18,14 @@ constexpr Key SpecialKeys[] = {
     {Qt::Key_PageDown, 0x22}, {Qt::Key_End, 0x23}, {Qt::Key_Home, 0x24},
     {Qt::Key_Left, 0x25}, {Qt::Key_Up, 0x26}, {Qt::Key_Right, 0x27},
     {Qt::Key_Down, 0x28}, {Qt::Key_Insert, 0x2d}, {Qt::Key_Delete, 0x2e},
+    // Windows OEM virtual keys. The actual key event supplies these through
+    // nativeVirtualKey on Windows, while the Qt mapping keeps the test path
+    // deterministic on every platform.
+    {Qt::Key_Semicolon, 0xba}, {Qt::Key_Plus, 0xbb}, {Qt::Key_Comma, 0xbc},
+    {Qt::Key_Minus, 0xbd}, {Qt::Key_Period, 0xbe}, {Qt::Key_Slash, 0xbf},
+    {Qt::Key_QuoteLeft, 0xc0}, {Qt::Key_BracketLeft, 0xdb},
+    {Qt::Key_Backslash, 0xdc}, {Qt::Key_BracketRight, 0xdd},
+    {Qt::Key_Apostrophe, 0xde},
 };
 
 bool alphanumeric(int key)
